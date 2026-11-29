@@ -1696,7 +1696,8 @@ export async function apply(ctx, config) {
   function driveStateFor(agent) {
     let s = goalDrives.get(agent)
     if (!s) {
-      s = { attempt: undefined, requested: false, run: undefined, stopping: false }
+      // agent 必须存在 live state 上：driveGoal(state) 从这里取 agent（对齐官方 DriverState）。
+      s = { agent, attempt: undefined, requested: false, run: undefined, stopping: false }
       goalDrives.set(agent, s)
     }
     return s
@@ -1800,8 +1801,11 @@ export async function apply(ctx, config) {
           state.requested = false
           try {
             await driveGoal(state)
-          } catch (_err) {
-            // 单轮失败静默，不阻断后续
+          } catch (err) {
+            // 单轮失败不阻断后续，但必须留痕：静默吞掉会让「设了目标却不续轮」无从排查。
+            try {
+              ctx.logger?.warn?.(`progress-union: goal round drive failed: ${err instanceof Error ? err.stack || err.message : String(err)}`)
+            } catch (_logErr) {}
           }
         }
       })()

@@ -61,8 +61,12 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
   const systemPrompt = {}
 
   const appends = []
+  const followups = []
   const agent = {
     id: SESSION,
+    // /progress-goal 续轮驱动器经 agent.followup 排队；这里记录被派发的轮次消息。
+    followups,
+    followup(message) { followups.push(message) },
     // v0.3.0：todo 镜像写通道。默认记录调用；测试可覆写 append 注入失败。
     // v0.5.0：cwd 放在 session **顶层**（实测 shape，不是 header.cwd）——plan 扫描靠它。
     session: {
@@ -140,6 +144,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     config,
     agent,
     appends,
+    followups,
     records,
     routes,
     toolMap,

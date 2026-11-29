@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.2 (2026-11-29)
+
+**fix(/progress-goal 自动续轮彻底不工作)：`driveGoal` 拿不到 agent，每轮派发都抛 TypeError 被静默吞掉。**
+
+起因：用户报「已经用 /progress-goal 设了规则，还是没检查完成就中途停止」。回查 session-`3353b1ac`：`/progress-goal` 建目标成功（`Status: active` / `Activation: armed` / `Rounds: 0/256`），但此后**没有任何一轮被派发** —— 会话日志里没有一条 `<progress_goal_round>`，持久化状态里 `roundsStarted` 恒为 `0`，轮次预算却一直显示满额。
+
+- **根因**：`driveGoal(state)` 第一行 `const { agent } = state` 期望拿到官方 driver 的 `DriverState`（其带 `agent` 字段），而本插件实际传入的是 `driveStateFor()` 的 live state —— `{ attempt, requested, run, stopping }`，**没有 `agent`**。于是 `String(agent.session?.id ?? agent.id)` 必然抛 `TypeError: Cannot read properties of undefined (reading 'session')`，而 `requestGoalDrive` 的 `catch` 原本是静默的 → 续轮驱动器从落地起就 100% 空转，表面一切正常（目标 active/armed），实际永不续轮。
+- **fix**：`driveStateFor()` 在 live state 上带 `agent`（对齐官方 `DriverState` 形状），`driveGoal` 解构即得。
+- **fix(可观测)**：`requestGoalDrive` 的单轮失败不再静默，改走 `ctx.logger.warn`（带 stack）——这正是本次事故「无日志、无报错、状态还像对的」的成因。
+- **test(回归)**：新增 `test/goal-drive.test.mjs`（5 例）——idle 边沿必须派发一轮带 `plugin:progress-goal-goal` source 的续轮消息并落盘 `roundsStarted=1`、无目标时不派发、pre-step 身份栅栏放行自己/reject 伪造轮次、预算到顶转 blocked、官方目标 active 时让路。旧代码在本测试第一例即失败。
+- 全量 `npm test` **87/87** 绿。
+
 ## 0.5.1 (2026-11-26)
 
 **fix(头部图标反色)：板样式改为 apply 阶段注入 document.head + 按钮内联兜底。**
