@@ -28,6 +28,9 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
 // 只会空空如也），所以必须每个叶子单独标——与 dsh-llm-openai-completions 同式。
 export const Config = z.object({
   protocolHint: z.boolean().default(true).volatile(),
+  // /progress-goal 重启自愈：宿主重启/崩溃后，armed 目标在会话重新挂载时补一次续轮点火。
+  // 设 false 则恢复成「必须有人发消息产生回合收尾边沿」才动（旧行为，目标会静默停摆）。
+  goalResumeOnLoad: z.boolean().default(true).volatile(),
   assistant: z.object({
     mode: z.union(['', 'registered', 'direct']).default('').volatile(),
     provider: z.string().default('').volatile(),
@@ -798,6 +801,7 @@ function flushStats() {
 
 const DEFAULT_CONFIG = {
   protocolHint: true, // 板关闭会话的文件上报协议注入开关
+  goalResumeOnLoad: true, // 重启/重新挂载会话时给 armed 目标补一次续轮点火
   pollMs: 1000,
   doneHoldMs: 30000,
   doneKeepMs: 120000,
@@ -886,6 +890,12 @@ export async function apply(ctx, config) {
   })
   // assistant 的每个字段都是 volatile：保留原始 ref（整对象或逐叶子皆可），
   // 每次读取时解包，设置页改完下一次审查即生效，无需重启。
+  const goalResumeRaw = config && typeof config === 'object' ? config.goalResumeOnLoad : undefined
+  Object.defineProperty(cfg, 'goalResumeOnLoad', {
+    get: () => readVolatile(goalResumeRaw, DEFAULT_CONFIG.goalResumeOnLoad),
+    configurable: true,
+    enumerable: true,
+  })
   const assistantRaw = config && typeof config === 'object' ? config.assistant : undefined
   function assistantNow() {
     const base = DEFAULT_CONFIG.assistant
@@ -1559,8 +1569,17 @@ export async function apply(ctx, config) {
 
   async function createGoal(sessionId, objective) {
     const state = ensureState(sessionId)
-    if (state.goal.phase === 'active' || state.goal.phase === 'paused' || state.goal.phase === 'blocked') {
-      throw new Error(`目标当前为 ${goalPhaseLabel(state.goal.phase)}；先用 /progress-goal clear 清除，或 edit 改目标。`)
+    const phase = state.goal.phase
+    if (phase === 'active' || phase === 'paused' || phase === 'blocked') {
+      // active 不是死路：重启/崩溃后目标还活着但驱动器没跑，正是最常见的「回不去」现场。
+      // 同目标一律按「重新武装 + 点火」处理，而不是逼用户 clear 掉重来。
+      const clean = text(objective, 600)
+      if (clean && clean !== state.goal.objective) {
+        const err = new Error(`目标当前为 ${goalPhaseLabel(phase)}；要换目标用 /progress-goal edit <新目标>，要继续用 /progress-goal resume。`)
+        err.reason = 'goal-exists'
+        throw err
+      }
+      return resumeGoal(sessionId)
     }
     const clean = text(objective, 600)
     if (!clean) throw new Error('目标内容不能为空')
@@ -1571,6 +1590,7 @@ export async function apply(ctx, config) {
       activation: 'armed',
     }
     await saveGoal(sessionId)
+    kickGoalDrive(agentOfSession.get(sessionId))
     return goalView(sessionId)
   }
 
@@ -1588,6 +1608,7 @@ export async function apply(ctx, config) {
       state.goal.blockedReason = null
     }
     await saveGoal(sessionId)
+    kickGoalDrive(agentOfSession.get(sessionId))
     return goalView(sessionId)
   }
 
@@ -1614,8 +1635,9 @@ export async function apply(ctx, config) {
 
   async function resumeGoal(sessionId) {
     const state = ensureState(sessionId)
-    if (state.goal.phase !== 'paused' && state.goal.phase !== 'blocked') {
-      throw new Error(`只有 paused/blocked 目标可恢复（当前 ${goalPhaseLabel(state.goal.phase)}）`)
+    const phase = state.goal.phase
+    if (phase !== 'paused' && phase !== 'blocked' && phase !== 'active') {
+      throw new Error(`只有 active/paused/blocked 目标可恢复（当前 ${goalPhaseLabel(phase)}）`)
     }
     if (state.goal.roundsStarted >= state.goal.maxRounds) {
       state.goal.roundsStarted = 0 // 预算已耗尽时恢复 = 新的一轮预算
@@ -1625,6 +1647,8 @@ export async function apply(ctx, config) {
     state.goal.blockedStreak = 0
     state.goal.blockedReason = null
     await saveGoal(sessionId)
+    // 恢复不只是改状态：顺手点火，否则「恢复成功」但没回合边沿仍然不动。
+    kickGoalDrive(agentOfSession.get(sessionId))
     return goalView(sessionId)
   }
 
@@ -1763,6 +1787,25 @@ export async function apply(ctx, config) {
       await saveGoal(sessionId)
       return
     }
+    // 已有一轮还在 inbox 里排队：要么是本进程刚排的（等它跑，别连排两轮），
+    // 要么是上一次进程留下的孤儿（宿主 resume 时不会唤醒 durable inbox，
+    // 它既不会被执行、又会挡住新轮 → 清掉它，按当前进度重排一轮）。
+    try {
+      const inbox = agent.inbox
+      const lists = inbox ? [inbox.nextTurn, inbox.nextStep] : []
+      const pending = []
+      for (const list of lists) {
+        if (!Array.isArray(list)) continue
+        for (const m of list) if (isGoalRoundMessage(m)) pending.push(m)
+      }
+      if (pending.length > 0) {
+        const ours = Boolean(state.attempt && pending.some((m) => m.id === state.attempt.messageId))
+        if (ours || typeof inbox.remove !== 'function') return
+        for (const m of pending) {
+          if (!inbox.remove(m.id)) return
+        }
+      }
+    } catch (_err) {}
     const round = g.roundsStarted + 1
     const revision = current.revision
     const content = renderGoalRoundContent(sessionId, round, goalView(sessionId))
@@ -1819,6 +1862,46 @@ export async function apply(ctx, config) {
       if (state.requested && !state.stopping) requestGoalDrive(agent)
     }
     run.then(retire, retire)
+  }
+
+  // —— 点火（重启自愈）：驱动器只挂在 running→idle 边沿上，而宿主重启后 agent
+  //    由构造器以 idle 起家、不再产生该边沿；崩溃时已排队的一轮又只在内存 attempt
+  //    里有效。于是「目标 active+armed」和「驱动器在跑」之间没有任何桥。
+  //    这里给会话重新挂载/目标刚建好的场景补一次派发，桥接起来。
+  const GOAL_KICK_DELAY_MS = 2500
+  const goalKickTimers = new Map() // agent -> timer（同 agent 只留一个，避免连排两轮）
+
+  function goalDrivable(sessionId) {
+    const goal = states.get(sessionId)?.goal
+    return Boolean(goal && goal.phase === 'active' && goal.activation === 'armed')
+  }
+
+  function kickGoalDrive(agent, delayMs = 0) {
+    if (!agent || !agent.id) return
+    const pending = goalKickTimers.get(agent)
+    if (pending) clearTimeout(pending)
+    const fire = () => {
+      goalKickTimers.delete(agent)
+      try {
+        if (!cfg.goalResumeOnLoad) return
+        const sid = String(agent.session?.id ?? agent.id)
+        if (!goalDrivable(sid)) return
+        // 回合正在跑：交给它自己的 running→idle 边沿，别插队。
+        if (agent.status && agent.status !== 'idle') return
+        const liveAgent = ctx.get('agents')?.get?.(agent.id)
+        if (liveAgent && liveAgent !== agent) return
+        requestGoalDrive(agent)
+      } catch (_err) {}
+    }
+    if (delayMs > 0) {
+      // 多个会话同时挂载时错开点火，别在启动瞬间同时开十几个回合。
+      const queueDelay = delayMs + Math.min(goalKickTimers.size, 20) * 400
+      const timer = setTimeout(fire, queueDelay)
+      if (typeof timer?.unref === 'function') timer.unref()
+      goalKickTimers.set(agent, timer)
+      return
+    }
+    fire()
   }
 
   // ==========================================================================
@@ -2352,26 +2435,48 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         const stepMessages = ((payload && payload.messages) || [])
 
         // /progress-goal 身份栅栏：目标续轮消息必须精确匹配 attempt，否则拒绝本步。
+        // 但拒绝要精确到「这一条」：整步 reject 会把同一步里用户真正说的话一起丢掉。
         const goalRound = stepMessages.find((m) => isGoalRoundMessage(m))
+        let orphanRound = false
         if (goalRound) {
           const ds = driveStateFor(agent)
           const attempt = ds.attempt
           const src = goalRound.source
           const current = states.get(sid)
           const g = current && current.goal
-          const valid = Boolean(
-            attempt && sameGoalSource(goalRound, attempt) && !attempt.stale &&
+          // 与目标本体的一致性：同一目标 + 仍 active/armed + 轮次正好等于已派发计数。
+          const goalCurrent = Boolean(
             g && g.id === src.goalId && g.phase === 'active' && g.activation === 'armed' &&
-            src.round === g.roundsStarted && src.round === attempt.round
+            src.round === g.roundsStarted
           )
-          if (!valid) {
+          const valid = Boolean(attempt && sameGoalSource(goalRound, attempt) && !attempt.stale && goalCurrent)
+          if (valid) attempt.phase = 'claimed'
+          else if (goalCurrent && !attempt) {
+            // 重启自愈：宿主重启后内存 attempt 丢了，但这一轮在持久化 inbox 里还在，
+            // 且来源绑定本目标、轮次对齐 → 收养它（重建 attempt），别把排队中的一轮静默吞掉。
+            ds.attempt = {
+              goalId: src.goalId,
+              revision: src.revision,
+              round: src.round,
+              messageId: goalRound.id,
+              phase: 'claimed',
+              stale: false,
+            }
+          } else {
+            // 孤儿轮次：目标已 clear/换目标/轮次已推进（或显式 stale）。
             if (attempt && attempt.goalId === src.goalId) { attempt.stale = true; ds.attempt = undefined }
-            return { kind: 'reject' }
+            orphanRound = true
           }
-          attempt.phase = 'claimed'
         }
 
         const decision = await next()
+
+        if (orphanRound) {
+          if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
+          const kept = decision.messages.filter((m) => !isGoalRoundMessage(m))
+          if (kept.length === 0) return { kind: 'reject' }
+          return { ...decision, messages: kept }
+        }
         try {
           if (!cfg.protocolHint) return decision
           // /progress-goal 续轮消息绝不注入协议消息：避免重蹈 /goal 身份污染覆辙。
@@ -2394,6 +2499,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         }
       })
     } catch (_err) {}
+    // 重启/新开会话：会话一挂载就给 armed 目标补点火（延迟等宿主把这回合的基础设施铺好）。
+    kickGoalDrive(agent, GOAL_KICK_DELAY_MS)
   }
 
   // ==========================================================================
@@ -3611,6 +3718,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
 
   ctx.effect(() => () => {
     clearInterval(sweepTimer)
+    for (const timer of goalKickTimers.values()) clearTimeout(timer)
+    goalKickTimers.clear()
     for (const dispose of disposers.splice(0)) {
       try {
         dispose()

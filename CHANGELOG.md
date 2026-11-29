@@ -2,6 +2,24 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.3 (2026-11-29)
+
+**fix(/progress-goal 出不来重启死循环)：异常退出后没有任何回到目标循环的路径。**
+
+起因：用户贴出 `/progress-goal` 的回执「目标当前为 active；先用 clear 清除，或 edit 改目标」，问「目前的情况无法从异常退出回到 goal 循环中吧」。核对代码后确认：**确实没有自愈路径**，而且是三重锁。
+
+1. **没有点火源**：续轮驱动器只挂在 `agent/status` 的 `running→idle` 边沿上。宿主重启后 agent 由构造器以 `idle` 起家（`setPhase` 只在状态**变化**时 emit），这个边沿永远不会发生 → 目标保持 `active/armed` 但一轮都不派发。同时建目标本身也不点火，`/progress-goal X` 之后如果没有下一条用户消息，同样空转。
+2. **命令面把门焊死**：`createGoal` 对 `active/paused/blocked` 一律抛错（就是截图那句），`resumeGoal` 只认 `paused/blocked` → 用户唯一能试的两条路都被拒；`clear` + 重建虽然能绕，但既不清预算也不点火。
+3. **排队中的一轮会被静默吞掉**：inbox 是持久化 projection，崩溃前 `followup` 的那一轮重启后还在 `next-turn` 里；但内存 `attempt` 没了，pre-step 身份栅栏判 `attempt && ...` 为假 → `{kind:'reject'}` 丢掉整步，而 `roundsStarted` 在排队时就已 +1 → 白烧一轮预算。更糟的是宿主 resume 时**不会**唤醒 durable inbox，这一轮既不会被执行、又挡住新轮。
+
+- **fix(建目标即点火)**：`createGoal` / `editGoal` / `resumeGoal` 落盘后立刻 `kickGoalDrive()` 派发，不再等回合边沿。
+- **fix(重启自愈)**：新增 `kickGoalDrive()` 点火器。会话重新挂载（`installAgentHook`，覆盖 `agent/created` 与存量 agent）时，对 `active+armed` 目标延迟 2.5s 补点火；多会话同时挂载按 400ms 错开，避免启动瞬间齐开回合。存活校验对齐官方 driver（`ctx.agents.get(id) !== agent` 即放弃）。设置项 `goalResumeOnLoad`（`Config` 新叶子，默认 `true`）可关。
+- **fix(resume 接受 active)**：`/progress-goal resume` 现在接受 `active`（重新武装 + 点火）；同目标再敲一次 `/progress-goal <同一 objective>` 也按 resume 处理，只有换目标才要求 `edit`。
+- **fix(孤儿轮次)**：`driveGoal` 遇到 inbox 里的遗留轮次——本进程排的就等它跑；上一次进程留下的若 `inbox.remove` 可用就撤掉并按当前进度重排（`roundsStarted` 顺势 +1，不重复执行旧轮）。
+- **fix(pre-step 栅栏双修)**：① 重启后 `attempt` 为空但来源绑定本目标且轮次对齐 → **收养**该轮（重建 attempt）而不是 reject；② 真孤儿只摘掉这一条消息，同一步里的用户消息不再被连坐 `reject`。
+- **test**：`test/goal-drive.test.mjs` 扩到 11 例，新增「建目标即点火」「同轮未消费不得连排两轮」「孤儿轮次只丢自己」「重启收养排队轮」「重启清掉遗留轮并重排」「resume 接受 active」等；harness 补齐宿主 `inbox`（含 `remove`）。旧码在「建目标即点火」「重启自愈」等例上全红。
+- 全量 `npm test` **93/93** 绿。
+
 ## 0.5.2 (2026-11-29)
 
 **fix(/progress-goal 自动续轮彻底不工作)：`driveGoal` 拿不到 agent，每轮派发都抛 TypeError 被静默吞掉。**

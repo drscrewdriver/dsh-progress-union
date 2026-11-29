@@ -62,11 +62,28 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
 
   const appends = []
   const followups = []
+  // 宿主 inbox 形状（durable projection）：followup 排进 nextTurn，被取走才算消费。
+  // 驱动器靠它判断「已有一轮还没跑」，避免补点火与 idle 边沿撞车连排两轮。
+  const nextTurn = []
+  const nextStep = []
   const agent = {
     id: SESSION,
+    status: 'idle',
+    inbox: {
+      nextTurn,
+      nextStep,
+      // 宿主 Inbox 契约：撤回一条排队消息（驱动器用它在重启清理孤儿轮次）。
+      remove(id) {
+        for (const list of [nextTurn, nextStep]) {
+          const i = list.findIndex((m) => m && m.id === id)
+          if (i >= 0) { list.splice(i, 1); return true }
+        }
+        return false
+      },
+    },
     // /progress-goal 续轮驱动器经 agent.followup 排队；这里记录被派发的轮次消息。
     followups,
-    followup(message) { followups.push(message) },
+    followup(message) { followups.push(message); nextTurn.push(message) },
     // v0.3.0：todo 镜像写通道。默认记录调用；测试可覆写 append 注入失败。
     // v0.5.0：cwd 放在 session **顶层**（实测 shape，不是 header.cwd）——plan 扫描靠它。
     session: {
@@ -145,6 +162,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     agent,
     appends,
     followups,
+    inbox: agent.inbox,
     records,
     routes,
     toolMap,
@@ -156,6 +174,12 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     provided,
     projections,
     run: () => apply(ctx, config),
+    /** 模拟宿主 claim：把一条排队消息从 nextTurn 取走（consume=true 才算消费）。 */
+    claim(message) {
+      const i = nextTurn.indexOf(message)
+      if (i >= 0) nextTurn.splice(i, 1)
+      return message
+    },
     /** 按 (session, {type, data}) 派发一条 session/event */
     emit(type, data, session) {
       // 默认 session 带顶层 cwd（实测 shape）：plan 扫描靠事件流里的 session。

@@ -80,6 +80,17 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, isAnchor, anchorLine } from 'dsh-progres
 - 单协议收敛：板启用的会话不再注入鲸程的文件上报协议（`progress_update` 是唯一写通道）；板关闭时文件上报层、`$DSH_HOME/dsh-progress/` 读取与 `/dsh-progress/status` 全部按鲸程原行为保留。
 - ETA 学习样本沿用鲸程的 `$DSH_HOME/dsh-progress-stats.json`（≥20 条/桶即用本机分位），不迁移不损坏。
 
+### `/progress-goal`（长程目标自动续轮）
+
+- `/progress-goal <objective>` 建目标即点火：立刻派发第 1 轮，不用再发一条消息催它。
+- 每轮走同一会话：回合收尾（`agent/status → idle`）派发下一轮；模型用 `progress_goal_report` 报
+  `continue` / `complete`（须全板 done + evidence）/ `blocked`（同因连续 3 轮落 `blocked`）。
+- 预算用尽自动落 `blocked`；`/progress-goal budget <n>` 改上限，`/progress-goal resume` 重新武装并点火
+  （**active 也能 resume**：重启/崩溃后目标还活着但驱动器没跑时，这是回到循环的那条路）。
+- **重启自愈**：宿主重启或崩溃后，armed 目标在会话重新挂载时会自动补一次点火（延迟约 2.5s，多会话
+  错开排队）。上一次进程遗留的排队轮次会被撤掉重排，不会「既不执行又挡住新轮」；重启前已在 inbox
+  里的轮次也会被 pre-step 栅栏收养而不是静默拒绝。设置项 `goalResumeOnLoad`（默认开）可关掉自动点火。
+
 ## 观察者（辅助主工作模型）
 
 板上还有活干（enabled 且存在未完成项）时，每请求注入一个重建式观察块 `<progress-observer>`（不进历史累积）：

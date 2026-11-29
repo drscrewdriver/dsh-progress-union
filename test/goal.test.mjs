@@ -38,10 +38,11 @@ test('create/status/budget/pause/resume/clear 全命令链', async () => {
   let r = await cmd(h, '把插件改完并测试')
   assert.equal(r.kind, 'success')
   assert.match(r.text, /Status: active/)
-  assert.match(r.text, /Rounds: 0\/256/)
+  // v0.5.3：建目标即点火派发第 1 轮，轮次计数立刻为 1（旧版要等下一次回合收尾才动）。
+  assert.match(r.text, /Rounds: 1\/256/)
 
   r = await cmd(h, 'budget 3')
-  assert.match(r.text, /Rounds: 0\/3/)
+  assert.match(r.text, /Rounds: 1\/3/)
 
   r = await cmd(h, 'status')
   assert.match(r.text, /Objective: "把插件改完并测试"/)
