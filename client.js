@@ -693,10 +693,11 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
         font-family: inherit; font-size: 13px; line-height: 1.45;
       }
-      .pb-side-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 14px; }
+      .pb-side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .pb-side-head-actions { display: flex; align-items: center; gap: 4px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
       .pb-side-title { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
-      .pb-side-sub { margin: 3px 0 0; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; }
+      /* 副标题单独占满整行：窄栏里不再被右侧按钮挤成竖排，而是用到按钮下方的空白铺开 */
+      .pb-side-sub { margin: 5px 0 14px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; max-width: none; }
       .pb-side-section { margin-top: 15px; }
       .pb-side-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--dsw-alias-label-secondary); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
       .pb-side-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); padding: 9px 10px; }
@@ -2170,12 +2171,7 @@ window.__ModuleLoader__.load({
           h(
             'div',
             { className: 'pb-side-head' },
-            h(
-              'div',
-              null,
-              h('h2', { className: 'pb-side-title' }, t('nav')),
-              h('p', { className: 'pb-side-sub' }, t('subtitle')),
-            ),
+            h('h2', { className: 'pb-side-title' }, t('nav')),
             h(
               'div',
               { className: 'pb-side-head-actions' },
@@ -2200,6 +2196,7 @@ window.__ModuleLoader__.load({
               h('button', { type: 'button', className: 'pb-btn', onClick: collapse }, t('sideCollapse')),
             ),
           ),
+          h('p', { className: 'pb-side-sub' }, t('subtitle')),
           readError ? h('div', { className: 'pb-side-error' }, `${t('readError')}${readError}`) : null,
           h(LlmAssistNotice, { assistant: snapshot?.assistant, t: props.t }),
           actionError ? h('div', { className: 'pb-side-error' }, `${t('saveError')}${actionError}`) : null,

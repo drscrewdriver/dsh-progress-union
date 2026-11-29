@@ -12,6 +12,10 @@
 - **fix**：`driveStateFor()` 在 live state 上带 `agent`（对齐官方 `DriverState` 形状），`driveGoal` 解构即得。
 - **fix(可观测)**：`requestGoalDrive` 的单轮失败不再静默，改走 `ctx.logger.warn`（带 stack）——这正是本次事故「无日志、无报错、状态还像对的」的成因。
 - **test(回归)**：新增 `test/goal-drive.test.mjs`（5 例）——idle 边沿必须派发一轮带 `plugin:progress-goal-goal` source 的续轮消息并落盘 `roundsStarted=1`、无目标时不派发、pre-step 身份栅栏放行自己/reject 伪造轮次、预算到顶转 blocked、官方目标 active 时让路。旧代码在本测试第一例即失败。
+- **fix(侧栏排版)**：进度板侧栏头部里，副标题原本和标题同属左侧块、与右侧三个按钮同行；
+  按钮 `flex: none` 把文字列压到约 8em，中文说明被折成每列 2~3 字（335px 侧栏实测截图）。
+  改为 `.pb-side-sub` 脱离 `pb-side-head`、作为其兄弟节点独占整行（`max-width: none` + 自带 14px 下边距，
+  接替旧 head 的 `margin-bottom`），可用宽度回到整个面板内容宽。新增 `test/layout-squeeze.test.mjs`（3 例）钉住契约。
 - 全量 `npm test` **87/87** 绿。
 
 ## 0.5.1 (2026-11-26)
