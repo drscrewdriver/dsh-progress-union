@@ -21,8 +21,8 @@ window.__ModuleLoader__.load({
 (function () {
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
-  var STAR_GEN = "v1"; /* ladder:gen */
-  var STAR_VERSION = "0.5.5-rc.1"; /* ladder:ver */
+  var STAR_GEN = "v2"; /* ladder:gen */
+  var STAR_VERSION = "0.5.5-rc.2"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
