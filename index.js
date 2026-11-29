@@ -1590,7 +1590,7 @@ export async function apply(ctx, config) {
       activation: 'armed',
     }
     await saveGoal(sessionId)
-    kickGoalDrive(agentOfSession.get(sessionId))
+    await kickGoalDrive(liveAgentOf(sessionId))
     return goalView(sessionId)
   }
 
@@ -1608,7 +1608,7 @@ export async function apply(ctx, config) {
       state.goal.blockedReason = null
     }
     await saveGoal(sessionId)
-    kickGoalDrive(agentOfSession.get(sessionId))
+    await kickGoalDrive(liveAgentOf(sessionId))
     return goalView(sessionId)
   }
 
@@ -1630,6 +1630,16 @@ export async function apply(ctx, config) {
     state.goal.activation = 'disarmed'
     state.goal.currentRound = 0
     await saveGoal(sessionId)
+    // 暂停时撤掉内存 attempt：否则恢复后同一轮会被栅栏判 stale 而平白丢一轮。
+    try {
+      const agent = liveAgentOf(sessionId)
+      const ds = agent ? driveStateFor(agent) : undefined
+      if (ds) {
+        const attempt = ds.attempt
+        ds.attempt = undefined
+        if (attempt && agent.inbox && typeof agent.inbox.remove === 'function') agent.inbox.remove(attempt.messageId)
+      }
+    } catch (_err) {}
     return goalView(sessionId)
   }
 
@@ -1648,7 +1658,8 @@ export async function apply(ctx, config) {
     state.goal.blockedReason = null
     await saveGoal(sessionId)
     // 恢复不只是改状态：顺手点火，否则「恢复成功」但没回合边沿仍然不动。
-    kickGoalDrive(agentOfSession.get(sessionId))
+    // 等点火落地再返回 —— 浮窗点「继续」后刷新到的必须已经是「下一轮已排队」的状态。
+    await kickGoalDrive(liveAgentOf(sessionId))
     return goalView(sessionId)
   }
 
@@ -1834,9 +1845,9 @@ export async function apply(ctx, config) {
 
   function requestGoalDrive(agent) {
     const state = driveStateFor(agent)
-    if (state.stopping) return
+    if (state.stopping) return state.run
     state.requested = true
-    if (state.run !== undefined) return
+    if (state.run !== undefined) return state.run
     let run
     try {
       run = (async () => {
@@ -1854,7 +1865,7 @@ export async function apply(ctx, config) {
       })()
     } catch (_err) {
       state.run = undefined
-      return
+      return undefined
     }
     state.run = run
     const retire = () => {
@@ -1862,6 +1873,7 @@ export async function apply(ctx, config) {
       if (state.requested && !state.stopping) requestGoalDrive(agent)
     }
     run.then(retire, retire)
+    return run
   }
 
   // —— 点火（重启自愈）：驱动器只挂在 running→idle 边沿上，而宿主重启后 agent
@@ -1877,21 +1889,23 @@ export async function apply(ctx, config) {
   }
 
   function kickGoalDrive(agent, delayMs = 0) {
-    if (!agent || !agent.id) return
+    if (!agent || !agent.id) return undefined
     const pending = goalKickTimers.get(agent)
     if (pending) clearTimeout(pending)
     const fire = () => {
       goalKickTimers.delete(agent)
       try {
-        if (!cfg.goalResumeOnLoad) return
+        if (!cfg.goalResumeOnLoad) return undefined
         const sid = String(agent.session?.id ?? agent.id)
-        if (!goalDrivable(sid)) return
+        if (!goalDrivable(sid)) return undefined
         // 回合正在跑：交给它自己的 running→idle 边沿，别插队。
-        if (agent.status && agent.status !== 'idle') return
+        if (agent.status && agent.status !== 'idle') return undefined
         const liveAgent = ctx.get('agents')?.get?.(agent.id)
-        if (liveAgent && liveAgent !== agent) return
-        requestGoalDrive(agent)
-      } catch (_err) {}
+        if (liveAgent && liveAgent !== agent) return undefined
+        return requestGoalDrive(agent)
+      } catch (_err) {
+        return undefined
+      }
     }
     if (delayMs > 0) {
       // 多个会话同时挂载时错开点火，别在启动瞬间同时开十几个回合。
@@ -1899,9 +1913,59 @@ export async function apply(ctx, config) {
       const timer = setTimeout(fire, queueDelay)
       if (typeof timer?.unref === 'function') timer.unref()
       goalKickTimers.set(agent, timer)
-      return
+      return undefined
     }
-    fire()
+    return fire()
+  }
+
+  // 会话 → 活着的 agent。agentOfSession 只在 hook 时装一次；插件热装/重启后可能缺项，
+  // 所以兜底扫一遍 agents.list()，找不到就返回 undefined（不硬猜）。
+  function liveAgentOf(sessionId) {
+    if (!sessionId) return undefined
+    try {
+      const known = agentOfSession.get(sessionId)
+      if (known && (!known.session || String(known.session.id ?? known.id) === sessionId)) {
+        const live = agents?.list?.() ?? []
+        if (live.length === 0 || live.includes(known)) return known
+      }
+      for (const agent of agents?.list?.() ?? []) {
+        if (sessionOfAgent(agent) === sessionId) {
+          agentOfSession.set(sessionId, agent)
+          return agent
+        }
+      }
+    } catch (_err) {}
+    return undefined
+  }
+
+  // —— 浮窗/面板的暂停·继续（HTTP 控制面）——
+  // pause：落 paused 并撤回本轮（排队中的续轮一起撤掉，不让它暂停后偷偷再跑一轮）；
+  //        回合正在跑时中断它——「暂停」就该立刻停手，而不是等这一轮自己跑完。
+  // resume：重新武装 + 立刻点火（不等用户再发一条消息来制造 idle 边沿）。
+  async function controlGoal(sessionId, action) {
+    if (action === 'status') return goalView(sessionId)
+    if (action === 'pause') {
+      const view = await pauseGoal(sessionId)
+      const agent = liveAgentOf(sessionId)
+      if (agent) {
+        try {
+          const ds = driveStateFor(agent)
+          const attempt = ds.attempt
+          ds.attempt = undefined
+          if (attempt && agent.inbox && typeof agent.inbox.remove === 'function') {
+            agent.inbox.remove(attempt.messageId)
+          }
+        } catch (_err) {}
+        try {
+          if (agent.status === 'running' && typeof agent.cancel === 'function') {
+            agent.cancel({ kind: 'user' }, { keepInbox: true })
+          }
+        } catch (_err) {}
+      }
+      return view
+    }
+    if (action === 'resume') return resumeGoal(sessionId)
+    throw new Error(`未知的目标控制动作：${action}`)
   }
 
   // ==========================================================================
@@ -3375,6 +3439,41 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 error: error instanceof Error ? error.message : String(error),
                 ...(error && error.snapshot ? { snapshot: error.snapshot } : {}),
               })
+            }
+          },
+        }),
+      )
+      // 目标控制面（浮窗暂停/继续按钮）：{sessionId, action:'pause'|'resume'|'status'}
+      routeDisposers.push(
+        webServer.register({
+          kind: 'exact',
+          path: `${base}/goal`,
+          handler: async (req, res) => {
+            if (req.method !== 'POST') {
+              res.writeHead(405, { allow: 'POST' })
+              res.end()
+              return
+            }
+            if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+              sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
+              return
+            }
+            try {
+              const body = await readJson(req)
+              const sessionId = body.sessionId
+              if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 240) {
+                sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' })
+                return
+              }
+              const action = String(body.action || '').toLowerCase()
+              if (!['pause', 'resume', 'status'].includes(action)) {
+                sendJson(res, 400, { ok: false, error: 'action 必须是 pause/resume/status' })
+                return
+              }
+              const goal = await controlGoal(sessionId, action)
+              sendJson(res, 200, { ok: true, goal })
+            } catch (error) {
+              sendJson(res, 400, { ok: false, error: error instanceof Error ? error.message : String(error) })
             }
           },
         }),

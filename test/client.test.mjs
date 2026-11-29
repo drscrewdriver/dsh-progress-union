@@ -27,6 +27,22 @@ test('client.js 命名空间已切到 union，无 progress-board API 残留', ()
   assert.match(src, /useUnionTiming/, '迷你条时间面钩子必须在')
 })
 
+test('迷你条暂停/继续按钮接线齐全（渲染 + 请求 + 状态门控）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8')
+  // 渲染：两个按钮都在 dock actions 区
+  assert.match(src, /className: 'pb-dock-btn pb-dock-goal pb-dock-goal-pause'/, '暂停按钮必须在')
+  assert.match(src, /className: 'pb-dock-btn pb-dock-goal pb-dock-goal-resume'/, '继续按钮必须在')
+  // 请求面：走 /progress-union/goal 控制路由
+  assert.match(src, /fetch\(`\$\{API\}\/goal`/, '必须调用目标控制路由')
+  assert.match(src, /action: 'pause'|onGoalControl\('pause'\)/, '暂停必须接线')
+  assert.match(src, /onGoalControl\('resume'\)/, '继续必须接线')
+  // 门控：只有目标 active 才给暂停，只有 paused/blocked 才给继续
+  assert.match(src, /goalActive = goalPhase === 'active'/, '暂停按钮必须按 phase 门控')
+  assert.match(src, /goalStopped = goalPhase === 'paused' \|\| goalPhase === 'blocked'/, '继续按钮必须按 phase 门控')
+  // 按钮样式必须真的存在（否则是裸浏览器按钮）
+  assert.match(src, /\.pb-dock-goal-resume \{[^}]*background: var\(--dsw-alias-brand-primary\)/, '继续按钮需要有主色实心样式')
+})
+
 test('宿主 snapshot/status 两路由的客户端消费形状', async () => {
   const harness = createHarness()
   await harness.run()

@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.4 (2026-11-29)
+
+**feat(浮窗暂停/继续)：迷你条加目标控制按钮，暂停真停、继续真跑。**
+
+起因：用户要「浮窗应该有一个暂停/继续按钮，接线 pause/resume，重新 resume 会话应该主动继续」。
+
+- **feat(HTTP 控制面)**：新增 `POST /progress-union/goal` `{sessionId, action:'pause'|'resume'|'status'}` → `{ok, goal}`；非法 action 或缺 sessionId 一律 400。`/progress-board` 旧前缀同样可用。
+- **feat(pause 真停)**：`pauseGoal` 落 `paused/disarmed` 后**撤回已排队的下一轮**（`inbox.remove`），并清掉内存 attempt —— 否则暂停后那一轮还会照跑、或恢复后被栅栏判 stale 平白丢一轮。回合正在跑时 `controlGoal` 会中断它（`agent.cancel({kind:'user'}, {keepInbox:true})`，用户排队输入不丢）。
+- **feat(resume 真跑)**：`resumeGoal` 重新武装后**等点火落地才返回**（`kickGoalDrive` 现在返回 run promise，`create/edit/resume` 全部 await）。所以浮窗点「继续」→ 下一轮立刻进 inbox，不是只改了个 phase 等人来推。
+- **feat(迷你条按钮)**：`ProgressDock` 动作区按 phase 门控——`active` 显示「暂停」（品牌色描边），`paused`/`blocked` 显示「继续」（品牌色实心，全条唯一强调色）；请求在飞时禁用防连点。副标题插入「目标已暂停 / 目标已受阻」。zh/en 双语文案。
+- **fix(liveAgentOf)**：`agentOfSession` 只在 hook 时记录一次，插件热装/重启后可能缺项；新增兜底扫 `agents.list()`，控制面不再因为查不到 agent 而静默不中断。
+- **test**：新增 `test/goal-control.test.mjs`（6 例：pause 撤队列 / resume 立刻派发 / resume 后循环继续 / status 只读 / 400 分支 / 运行中中断且 keepInbox）+ `client.test.mjs` 增加按钮接线守卫（渲染+请求+phase 门控+样式）。
+- 全量 `npm test` **100/100** 绿。
 ## 0.5.3 (2026-11-29)
 
 **fix(/progress-goal 出不来重启死循环)：异常退出后没有任何回到目标循环的路径。**

@@ -91,6 +91,14 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, isAnchor, anchorLine } from 'dsh-progres
   错开排队）。上一次进程遗留的排队轮次会被撤掉重排，不会「既不执行又挡住新轮」；重启前已在 inbox
   里的轮次也会被 pre-step 栅栏收养而不是静默拒绝。设置项 `goalResumeOnLoad`（默认开）可关掉自动点火。
 
+- **浮窗暂停 / 继续**：composer 上方的迷你条右侧按钮直连目标控制面。
+  - 目标 `active` → 显示「暂停」：落 `paused`，**撤回已排队的下一轮**，回合正在跑就中断它
+    （`keepInbox: true`，不会把你排队中的输入一起丢）。暂停后不会再偷偷跑一轮。
+  - 目标 `paused` / `blocked` → 显示「继续」：重新武装 **并立刻派发下一轮**（不等你再发消息），
+    所以点完就真继续跑，恢复的是循环而不是一次性。
+  - 副标题会带「目标已暂停 / 目标已受阻」；HTTP 面 `POST /progress-union/goal`
+    `{sessionId, action:'pause'|'resume'|'status'}` → `{ok, goal}`（其它 action 400）。
+
 ## 观察者（辅助主工作模型）
 
 板上还有活干（enabled 且存在未完成项）时，每请求注入一个重建式观察块 `<progress-observer>`（不进历史累积）：

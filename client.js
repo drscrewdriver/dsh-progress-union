@@ -209,6 +209,13 @@ window.__ModuleLoader__.load({
       dockEdit: '编辑',
       dockOpenFull: '打开完整进度板',
       dockAllDone: '全部完成',
+      dockPause: '暂停',
+      dockResume: '继续',
+      dockPauseHint: '暂停这个长程目标：立即停止当前回合，之后不再自动续轮',
+      dockResumeHint: '继续这个长程目标：重新武装并立刻派发下一轮',
+      goalPaused: '目标已暂停',
+      goalBlocked: '目标已受阻',
+      goalRunning: '目标推进中',
       llmTitle: '进度辅助 LLM（审查/槽位/轮次）',
       llmOn: '已启用',
       llmOff: '未启用：观察者为规则版（零 LLM 费用）。启用后由辅助模型管理任务槽位、产出续轮建议。',
@@ -376,6 +383,13 @@ window.__ModuleLoader__.load({
       dockEdit: 'Edit',
       dockOpenFull: 'Open full board',
       dockAllDone: 'All done',
+      dockPause: 'Pause',
+      dockResume: 'Resume',
+      dockPauseHint: 'Pause this long goal: stop the live turn now and stop auto-continuing',
+      dockResumeHint: 'Resume this long goal: re-arm and dispatch the next round immediately',
+      goalPaused: 'Goal paused',
+      goalBlocked: 'Goal blocked',
+      goalRunning: 'Goal running',
       llmTitle: 'Progress assistant LLM (audit/slots/rounds)',
       llmOn: 'Enabled',
       llmOff: 'Disabled: the observer is rule-based (zero LLM cost). When enabled, the assistant manages task slots and produces round suggestions.',
@@ -676,6 +690,12 @@ window.__ModuleLoader__.load({
         padding: 2px 7px; font: inherit; font-size: 11px; line-height: 1.4; cursor: pointer;
       }
       .pb-dock-btn:hover { border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); }
+      .pb-dock-btn:disabled { opacity: .45; cursor: not-allowed; }
+      /* 目标暂停/继续：唯一强调色落在这里，其余动作保持中性灰。 */
+      .pb-dock-goal { font-weight: 600; }
+      .pb-dock-goal-pause { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
+      .pb-dock-goal-resume { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
+      .pb-dock-goal-resume:hover { color: var(--dsw-alias-bg-base); filter: brightness(1.06); }
       .pb-dock-expanded {
         display: flex; flex-direction: column; gap: 3px; margin-top: 7px; padding-top: 7px;
         border-top: 1px solid var(--dsw-alias-border-l1); max-height: 180px; overflow: auto;
@@ -807,6 +827,23 @@ window.__ModuleLoader__.load({
     async function setAgentEnabled(sessionId, enabled) {
       const body = await setPanelActive(sessionId, enabled, 'user')
       return body && body.ok === true ? body : null
+    }
+
+    /** 浮窗/面板的目标控制面：pause | resume | status（宿主 /progress-union/goal）。 */
+    async function controlGoal(sessionId, action) {
+      try {
+        const response = await fetch(`${API}/goal`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, action }),
+        })
+        const body = await response.json().catch(() => null)
+        return body && body.ok === true ? body : null
+      } catch (_error) {
+        // The board still works; only the goal control is unavailable.
+        return null
+      }
     }
 
     function ProgressNavIcon({ size = 20 }) {
@@ -1343,6 +1380,8 @@ window.__ModuleLoader__.load({
       const timing = useUnionTiming(sessionId)
       const usageView = usageSummary(useSessionUsage(sessionId, props.usage))
       const [expanded, setExpanded] = useState(false)
+      // 浮窗暂停/继续：请求在飞时禁用按钮，避免连点排两轮或反复切状态。
+      const [goalBusy, setGoalBusy] = useState(false)
 
       useEffect(() => {
         setExpanded(false)
@@ -1368,6 +1407,11 @@ window.__ModuleLoader__.load({
       else if (timing && timing.etaMin > 0) sub.push(`${t('etaLeft')} ${timing.etaMin} min`)
       if (snapshot.pendingUserChanges) sub.push(`${snapshot.pendingUserChanges} ${t('dockPending')}`)
       if (snapshot.enabled === false) sub.push(t('autoOff'))
+      const goalPhase = snapshot.goal && snapshot.goal.phase ? String(snapshot.goal.phase) : ''
+      const goalActive = goalPhase === 'active'
+      const goalStopped = goalPhase === 'paused' || goalPhase === 'blocked'
+      if (goalPhase === 'paused') sub.splice(1, 0, t('goalPaused'))
+      else if (goalPhase === 'blocked') sub.splice(1, 0, t('goalBlocked'))
       if (usageView) sub.splice(1, 0, usageLabel(usageView))
       if (readError) sub.push(t('syncFailed'))
       sub.push(t('dockHint'))
@@ -1375,6 +1419,18 @@ window.__ModuleLoader__.load({
       const enableAuto = async () => {
         await setAgentEnabled(sessionId, true)
         refresh()
+      }
+
+      const onGoalControl = async (action) => {
+        if (goalBusy) return
+        setGoalBusy(true)
+        try {
+          await controlGoal(sessionId, action)
+        } finally {
+          // 以宿主状态为准刷新，不靠本地猜停在哪个 phase。
+          refresh()
+          setGoalBusy(false)
+        }
       }
 
       const openPanel = () => {
@@ -1455,6 +1511,34 @@ window.__ModuleLoader__.load({
                       onClick: enableAuto,
                     },
                     t('autoEnable'),
+                  )
+                : null,
+              goalActive
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pb-dock-btn pb-dock-goal pb-dock-goal-pause',
+                      title: t('dockPauseHint'),
+                      'aria-label': t('dockPause'),
+                      disabled: goalBusy,
+                      onClick: () => onGoalControl('pause'),
+                    },
+                    t('dockPause'),
+                  )
+                : null,
+              goalStopped
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'pb-dock-btn pb-dock-goal pb-dock-goal-resume',
+                      title: t('dockResumeHint'),
+                      'aria-label': t('dockResume'),
+                      disabled: goalBusy,
+                      onClick: () => onGoalControl('resume'),
+                    },
+                    t('dockResume'),
                   )
                 : null,
               h(
