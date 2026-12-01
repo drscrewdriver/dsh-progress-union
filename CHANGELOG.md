@@ -2,6 +2,22 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.13 (2026-12-02)
+
+**release(重新切包)：0.5.12 内容复验 + 发版双向校验 —— 无运行时代码变更。**
+
+起因：桌面 profile 一直钉在 **0.5.7**，而那版 `client.js` 第 16 行 `const PROGRESS_EVENT = 'progress-union:changed'` 漏分号，
+紧随其后的 star IIFE 以 `(function () {` 开头，被 ASI 拼成「对字符串的调用」（`TypeError: "progress-union:changed" is not a function`），
+factory(require) 物化即抛错 → 整个浏览器半边（头部图标 / 输入框迷你条 / 右栏页签 / better-sidebar 页签 / 设置分节）一起消失，
+而宿主半边照常工作，现场只剩「入口没了」。0.5.9 已修，但 profile 钉的是 0.5.7，任何一次重装都会把修好的版本顶回旧版 ——
+本次发版即为把这条例行链路切断：先复核 0.5.12 已发布包与仓库 HEAD 逐字节一致（仅 CRLF→LF 归一，`client.js` 分号在位），
+再把「发版前后各验一遍」固化成动作。
+
+- **发版前**：`node --check index.js client.js anchor.js` + `npm test`（123 例，含 `test/client-materialize.test.mjs` 真的在 vm 里物化一次 client.js 锁死 ASI 路径）+ `npm pack --dry-run` 清单核对。
+- **发版后（registry 回填校验）**：从 npmjs 拉回正式 tgz，断言 ①`client.js` 的 `PROGRESS_EVENT` 行分号在位、②`package.json`/`dsh.plugin.json`/`STAR_VERSION` 三处版本恒等、③tgz 内每个文件与仓库工作树逐字节一致（去 EOL）、④在解包目录原地跑 `node --check` 与全量测试。
+- **事实**：npm 上 `dsh-progress-union@0.5.12` 的 tgz 与仓库 `v0.5.12` 标签逐字节一致（仅 CRLF→LF 归一），无 stale-build、无漏文件。
+- 桌面 profile 侧已把钉版从 `0.5.7` 升到 `0.5.12` 并复核 123/123 绿；本次 0.5.13 为同一内容的干净重切，便于一次性把各机器上的旧钉版推平。
+
 ## 0.5.12 (2026-12-01)
 
 **fix(快捷入口)：板在右栏时点头部图标 = 模拟点掉页签上的 ×，再收起整栏——不再出现「收起后展开右栏，板还摊在那儿」。**
