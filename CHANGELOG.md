@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.6 (2026-12-01)
+
+**fix(迷你条)：主色按钮文字改用 on-color 令牌 —— 玻璃/壁纸皮肤下「继续」不再是一块空色块。**
+
+起因：用户截图里 100% 完成态的迷你条，「继续」只剩一块主色实心，看不到文字（看起来像被颜色盖住）。
+
+- **根因**：`.pb-dock-goal-resume` 用 `color: var(--dsw-alias-bg-base)` 当**前景色**。该令牌是「页面底色」语义（宿主 `design-platform.css:177`），`@smalltailqwq/dsh-client-ui-skin-maid-atelier` 等玻璃皮肤会把它设成 `transparent` → 文字透明；默认主题下它恰好是白色，所以平时看不出来，切皮肤/切变体才时好时坏。
+- **fix(前景色)**：`.pb-dock-goal-resume`（含 `:hover`）与 `.pb-btn-primary` 统一改 `var(--dsw-alias-label-on-color, #fff)`——宿主给「有色底上的文字」用的语义令牌（`design-platform.css:254/406`）。
+- **fix(设置卡选中态)**：`.dsu-seg > button[data-on="true"]` 底板 `bg-base` → `bg-layer-1`，玻璃皮肤下分段控件选中段不再"消失"。
+- **fix(双目标辨识)**：文案改「板目标已暂停 / 板目标已受阻 / 板目标推进中」，悬停提示标注「进度板目标，独立于宿主的 /goal」。官方 GoalBar（`ui-goal`，order 10）与 `/progress-goal`（order 5）是两套独立状态机、同挂 `conversation.input.dock`，并排出现时必须能分清谁控制谁。
+- **fix(完成态)**：`done === total` 时不再拼接「预计剩 / 已超预估 / 中断」，只留计数与令牌用量。
+- **test**：新增守卫——全文禁止 `color: var(--dsw-alias-bg-base)`、主按钮/继续按钮的「背景=主色 + 前景=on-color」双断言、板目标文案与 `allDone` 断言；`node --test` 107 用例全绿。
+
 ## 0.5.4 (2026-11-29)
 
 **feat(浮窗暂停/继续)：迷你条加目标控制按钮，暂停真停、继续真跑。**
