@@ -17,6 +17,7 @@ const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.m
 // 必须用 fileURLToPath：`new URL(...).pathname` 在 Windows 得到 `/E:/...`（需去前导斜杠），
 // 但 Linux 的 `/` 是根目录，`.replace(/^[/]/,'')` 会把它变成相对路径 → CI 上 ENOENT。
 const clientFile = fileURLToPath(new URL('../client.js', import.meta.url))
+const packageFile = fileURLToPath(new URL('../package.json', import.meta.url))
 
 test('client.js 命名空间已切到 union，无 progress-board API 残留', () => {
   const src = fs.readFileSync(clientFile, 'utf8')
@@ -61,6 +62,63 @@ test('目标文案区分「板目标」与宿主 goal，完成态不报时间面
   assert.match(src, /goalPaused: 'Board goal paused'/, 'en 文案需带 Board goal 前缀')
   assert.match(src, /独立于宿主的 \/goal/, '悬停提示需说明与宿主 /goal 的关系')
   assert.match(src, /const allDone = summary\.total > 0 && summary\.done === summary\.total/, '完成态需跳过时间面')
+})
+
+test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
+  // 仓内文件是 CRLF：多行断言前先归一，否则 \n 永远匹配不到 \r\n。
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  // 入口本体：槽位 + id + 顺序（5 = 排在宿主自带入口之后、其余插件之前，窄窗口不会被裁掉）
+  assert.match(src, /name: 'conversation\.session\.header\.utilities'/, '头部工具区槽位注册必须在')
+  assert.match(src, /id: 'progress-union-header'/, '头部入口 id 必须在')
+  assert.match(src, /order: 5,/, '头部入口顺序必须提前到 5')
+  // 渲染兜底：组件抛错只让这一枚消失，不拖垮整排 utilities
+  assert.match(src, /class HeaderEntryBoundary extends React\.Component/, '头部入口必须有错误边界')
+  assert.match(src, /getDerivedStateFromError/, '错误边界必须真的降级渲染')
+  assert.match(src, /function ProgressHeaderButton\(props\) \{\n      return h\(HeaderEntryBoundary/, '导出组件必须包在错误边界里')
+  // 分面隔离：任一入口注册失败不得中止 apply（否则图标/迷你条/右栏页签一起消失）
+  assert.match(src, /const safeEffect = \(label, register\) =>/, '必须有分面隔离助手')
+  const safeCalls = src.match(/^\s+safeEffect\($/gm) || []
+  assert.equal(safeCalls.length, 7, '七个入口面都必须经 safeEffect 注册')
+  const bare = src.match(/ctx\.effect\(\s*\n\s*\(\) =>\s*\n\s*ctx\.(slots|sidebarRightTabs)/g) || []
+  assert.equal(bare.length, 0, '不得残留裸 ctx.effect 入口注册')
+})
+
+test('W2: better-sidebar 页签是独立入口，内容仍是自有板子', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /const BS_TAB_ID = 'dsh-progress-union:board'/, 'better-sidebar 页签 id 必须在')
+  assert.doesNotMatch(src, /const BS_TAB_ID = 'progress-union'|const BS_TAB_ID = 'dsh-progress-union'\n/, '页签 id 不得与原生 kind 混用')
+  // 服务可能晚于 apply 就绪 → 必须 deferred inject，不能一次性 ctx.get
+  assert.match(src, /ctx\.inject\(\['betterSidebar'\], \(bs\) => \{/, '必须用 deferred inject 等待 betterSidebar')
+  assert.match(src, /typeof service\.registerTab !== 'function'/, '调用前必须探测 registerTab')
+  // 描述符字段齐全
+  assert.match(src, /id: BS_TAB_ID,/)
+  assert.match(src, /title: \(\) => t\('nav'\),/)
+  assert.match(src, /description: \(\) => t\('bsDesc'\),/)
+  assert.match(src, /icon: \(size\) => h\(ProgressNavIcon, \{ size: size \|\| 16 \}\)/)
+  assert.match(src, /order: 120,/)
+  assert.match(src, /single: true,/)
+  // 内容是自有板子，且拿到当前会话
+  assert.match(src, /h\(ProgressSidePanel, \{/, '页签正文必须是自有 ProgressSidePanel')
+  assert.match(src, /sessionId: tabProps && tabProps\.scope \? tabProps\.scope\.sessionId : undefined/)
+  // 不传 collapse / toggleFullscreen，避免 better-sidebar 里出现死按钮
+  const block = src.slice(src.indexOf("ctx.inject(['betterSidebar']"), src.indexOf("'progress-union: better-sidebar tab'"))
+  assert.doesNotMatch(block, /collapse:/, '不得向 better-sidebar 页签传 collapse')
+  assert.doesNotMatch(block, /toggleFullscreen:/, '不得向 better-sidebar 页签传 toggleFullscreen')
+  // 明确不复用 better-sidebar 的「任务管理」
+  assert.doesNotMatch(block, /task.?manage|subagent|后台命令/iu, '不得复用 better-sidebar 的任务管理视图')
+})
+
+test('W2: better-sidebar 只是软依赖（未装者必须照常加载）', () => {
+  const pkg = JSON.parse(fs.readFileSync(packageFile, 'utf8'))
+  const declared = pkg.dsh?.client?.inject ?? []
+  assert.equal(declared.includes('dsh-better-sidebar'), false, 'dsh.client.inject 不得声明 dsh-better-sidebar')
+  assert.equal('dsh-better-sidebar' in (pkg.dependencies ?? {}), false, 'dependencies 不得声明 dsh-better-sidebar')
+})
+
+test('S2: bsDesc 在 zh/en 两个字典里都存在', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /bsDesc: '任务串联的进度板（不是 better-sidebar 的「任务管理」）'/, 'zh 文案必须在')
+  assert.match(src, /bsDesc: 'Linked-task progress board \(not better-sidebar task manager\)'/, 'en 文案必须在')
 })
 
 test('宿主 snapshot/status 两路由的客户端消费形状', async () => {

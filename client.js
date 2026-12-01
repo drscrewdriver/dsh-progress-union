@@ -11,6 +11,8 @@ window.__ModuleLoader__.load({
     const PANEL_ID = 'progress-union'
     const RIGHT_TAB_ID = 'dsh-progress-union'
     const RIGHT_TAB_KIND = 'progress-union'
+    // better-sidebar 独立页签的 id（= SidebarTab.type）。与 RIGHT_TAB_KIND 是两个不同的入口面。
+    const BS_TAB_ID = 'dsh-progress-union:board'
     const PROGRESS_EVENT = 'progress-union:changed'
 
 /* __STAR_INLINE_BEGIN__ — 手写内联 star 面板（v1→v2→v3 阶梯，_tools/star-row 计划）。
@@ -22,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.5"; /* ladder:ver */
+  var STAR_VERSION = "0.5.7"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -312,6 +314,7 @@ window.__ModuleLoader__.load({
     const zh = {
       nav: '进度板',
       title: '进度板',
+      bsDesc: '任务串联的进度板（不是 better-sidebar 的「任务管理」）',
       subtitle: '你可以直接修改；Agent 只会在下一步读取你改动的那一部分。',
       live: '实时同步',
       saving: '保存中…',
@@ -486,6 +489,7 @@ window.__ModuleLoader__.load({
     const en = {
       nav: 'Progress board',
       title: 'Progress board',
+      bsDesc: 'Linked-task progress board (not better-sidebar task manager)',
       subtitle: 'Edit anything directly; the agent reads only the changed part at its next step.',
       live: 'Live sync',
       saving: 'Saving…',
@@ -1071,7 +1075,7 @@ window.__ModuleLoader__.load({
       font: 'inherit',
     }
 
-    function ProgressHeaderButton(props) {
+    function ProgressHeaderButtonInner(props) {
       const t = makeT(props)
       // 内联样式优先级高于样式表，hover 变色只能自己管：样式表没到场也要有反馈。
       const [hovered, setHovered] = useState(false)
@@ -1102,6 +1106,34 @@ window.__ModuleLoader__.load({
         },
         h(ProgressNavIcon, { size: 17 }),
       )
+    }
+
+    /*
+     * 渲染期兜底：宿主的 utilities 是一行内联渲染的列表，本组件若在渲染中抛错
+     * 会连带整排图标一起消失。错误边界把异常挡在入口内部（失败就渲染空），
+     * 最坏表现是「这一枚不出现」，而不是「一排都不出现」。
+     */
+    class HeaderEntryBoundary extends React.Component {
+      constructor(props) {
+        super(props)
+        this.state = { failed: false }
+      }
+
+      static getDerivedStateFromError() {
+        return { failed: true }
+      }
+
+      componentDidCatch(error) {
+        console.warn('[progress-union] header entry render failed', error)
+      }
+
+      render() {
+        return this.state.failed ? null : this.props.children
+      }
+    }
+
+    function ProgressHeaderButton(props) {
+      return h(HeaderEntryBoundary, null, h(ProgressHeaderButtonInner, props))
     }
 
     function EditableText({ value, placeholder, onCommit, multiline, className, disabled, ariaLabel }) {
@@ -3029,6 +3061,22 @@ window.__ModuleLoader__.load({
 
         const t = ctx.locale.bind(NS)
 
+        /*
+         * 分面隔离：一个入口注册失败不得拖垮其余面。
+         * 之前各面直接串在 apply 里，任何一处同步抛错都会中止 apply ——
+         * 用户看到的是「头部图标、迷你条、右栏页签一起没了」，现场只剩一条报错。
+         * 现在每面各自 try/catch 并留一行 console.warn，能直接看出坏的是哪一面。
+         */
+        const safeEffect = (label, register) =>
+          ctx.effect(() => {
+            try {
+              return register()
+            } catch (error) {
+              console.warn('[progress-union] ' + label + ' 注册失败', error)
+              return () => {}
+            }
+          }, 'progress-union: ' + label)
+
         // 双座位注册：顶层设置分节（settings.section）+ 插件详情页配置卡
         // （plugins.bundle.config，keyed by **包名**）。
         // configForms 可能在 apply 之后才就绪 → 走 deferred inject 捕获句柄，
@@ -3050,13 +3098,13 @@ window.__ModuleLoader__.load({
               ProgressUnionSettings,
             ),
           )
-        ctx.effect(
+        safeEffect(
+          'settings section',
           () => registerSettingsSeat('settings.section', { id: 'dsh-progress-union', order: 215, label: () => t('setTitle') }),
-          'progress-union: settings section',
         )
-        ctx.effect(
+        safeEffect(
+          'bundle config card',
           () => registerSettingsSeat('plugins.bundle.config', { key: 'dsh-progress-union', order: 15 }),
-          'progress-union: bundle config card',
         )
 
         const wakeAgent = (sessionId, text) => {
@@ -3130,7 +3178,8 @@ window.__ModuleLoader__.load({
           if (target) ctx.sidebarRight.toggleFullscreen(target)
         }
 
-        ctx.effect(
+        safeEffect(
+          'right sidebar type',
           () =>
             ctx.sidebarRightTabs.register({
               id: RIGHT_TAB_ID,
@@ -3138,10 +3187,10 @@ window.__ModuleLoader__.load({
               priority: 'extension',
               title: () => t('nav'),
             }),
-          'progress-union: right sidebar type',
         )
 
-        ctx.effect(
+        safeEffect(
+          'right sidebar body',
           () =>
             ctx.slots.inject('sidebar.right.pane.tab', () =>
               ctx.slots.register(
@@ -3160,10 +3209,10 @@ window.__ModuleLoader__.load({
                 ProgressSidePanel,
               ),
             ),
-          'progress-union: right sidebar body',
         )
 
-        ctx.effect(
+        safeEffect(
+          'full panel',
           () =>
             ctx.slots.inject('main', () =>
               ctx.slots.register(
@@ -3176,27 +3225,30 @@ window.__ModuleLoader__.load({
                 ProgressPanel,
               ),
             ),
-          'progress-union: full panel',
         )
 
-        ctx.effect(
+        safeEffect(
+          'header button',
           () =>
             ctx.slots.inject('conversation.session.header.utilities', () =>
               ctx.slots.register(
                 {
                   name: 'conversation.session.header.utilities',
                   id: 'progress-union-header',
-                  order: 12,
+                  // 5：排在宿主自带的 utilities（session-panel toggle, order 0 起）之后、
+                  // 其余插件入口之前——窄窗口下 utilities 行的溢出裁切从尾部开始，
+                  // 靠前才能保证这枚图标始终在可视区内。
+                  order: 5,
                   locale: NS,
                   inject: () => ({ openPanel: togglePanel }),
                 },
                 ProgressHeaderButton,
               ),
             ),
-          'progress-union: header button',
         )
 
-        ctx.effect(
+        safeEffect(
+          'composer dock',
           () =>
             ctx.slots.inject('conversation.input.dock', () =>
               ctx.slots.register(
@@ -3210,8 +3262,48 @@ window.__ModuleLoader__.load({
                 ProgressDock,
               ),
             ),
-          'progress-union: composer dock',
         )
+
+        /*
+         * W2：better-sidebar 上的独立页签（与 W1 的原生右栏页签互不替代）。
+         *
+         * 内容仍是本插件自有的 ProgressSidePanel（任务串联 + 进度条），不复用
+         * better-sidebar 的「任务管理」—— 那是子代理/后台命令的编排视图，与本板的
+         * 任务串联设计不是一回事。
+         *
+         * 软依赖：用 deferred inject 等它出现，package.json 的 dsh.client.inject 与
+         * dependencies 都不写它；未安装时此块保持 PENDING → 静默跳过，不影响 W1。
+         */
+        try {
+          ctx.inject(['betterSidebar'], (bs) => {
+            const service = bs.betterSidebar
+            if (!service || typeof service.registerTab !== 'function') return
+            bs.effect(
+              () =>
+                service.registerTab({
+                  id: BS_TAB_ID,
+                  title: () => t('nav'),
+                  description: () => t('bsDesc'),
+                  icon: (size) => h(ProgressNavIcon, { size: size || 16 }),
+                  order: 120,
+                  single: true,
+                  // collapse / toggleFullscreen 故意不传：ProgressSidePanel 里都是 ?. 调用，
+                  // 传了反而会在 better-sidebar 里出现点了没反应的全屏/收起按钮。
+                  component: (tabProps) =>
+                    h(ProgressSidePanel, {
+                      sessionId: tabProps && tabProps.scope ? tabProps.scope.sessionId : undefined,
+                      t,
+                      usage: usageApi,
+                      wakeAgent,
+                      openFullPanel,
+                    }),
+                }),
+              'progress-union: better-sidebar tab',
+            )
+          })
+        } catch (error) {
+          console.warn('[progress-union] better-sidebar tab 注册失败', error)
+        }
       },
     }
   },

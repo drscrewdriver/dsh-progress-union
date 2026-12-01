@@ -2,6 +2,24 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.7 (2026-12-01)
+
+**fix(头部入口找回) + feat(better-sidebar 独立页签) —— 两条互不合并的工作流。**
+
+W1 头部图标（`conversation.session.header.utilities`，右栏开关左侧那排）：
+
+- **fix(分面隔离)**：apply 里 7 个入口面（设置分节 / 配置卡 / 右栏类型 / 右栏正文 / 整页面板 / 头部图标 / 迷你条）改为各自 `safeEffect` 注册，任一面的同步抛错只 `console.warn` 一行、不再中止整个 apply。此前一处失败会连带头部图标、迷你条、右栏页签一起消失——用户看到的就是「入口没了」。
+- **fix(渲染兜底)**：`ProgressHeaderButton` 拆出内层组件并套 `HeaderEntryBoundary`（`getDerivedStateFromError` → 渲染 null）。组件渲染期抛错只会让这一枚图标不出现，不会拖垮整条 utilities 行。
+- **fix(顺序)**：`order: 12 → 5`，排在宿主自带 utilities 之后、其余插件入口之前；窄窗口从尾部裁切时就裁不到它。
+- 宿主侧核对：`slots`/`locale`/`layout`/`sidebarRight`/`sidebarRightTabs`/`sessions` 六个服务在当前宿主 bundle 里都存在（`app.asar` 字符串统计 9~134 次），硬 inject 不是本次的失败面，因此保留静态 inject（cordis 的等待语义比运行期探测更可靠），只加隔离与兜底。
+
+W2 better-sidebar 页签（`ctx.betterSidebar.registerTab`）：
+
+- **feat(独立页签)**：新增 `BS_TAB_ID = 'dsh-progress-union:board'`，用 `ctx.inject(['betterSidebar'], …)` 延迟注册，描述符字段齐全（`id/title/description/icon/order:120/single/component`）。正文仍是本插件自有的 `ProgressSidePanel`（任务串联 + 进度条），**不用** better-sidebar 的「任务管理」（那是子代理/后台命令编排视图）。
+- **软依赖**：`package.json` 的 `dsh.client.inject` 与 `dependencies` 都没加 `dsh-better-sidebar`；未安装时该块保持 PENDING，静默跳过，W1 与其它面不受影响。不传 `collapse`/`toggleFullscreen`，避免出现点了没反应的全屏/收起按钮。
+- **文案**：zh/en 各加 `bsDesc`（「任务串联的进度板（不是 better-sidebar 的「任务管理」）」/ "Linked-task progress board (not better-sidebar task manager)"）。
+- **test**：`test/client.test.mjs` 新增 4 组契约守卫——头部入口仍在且带错误边界、7 面无裸 `ctx.effect`、better-sidebar 描述符字段齐全且正文为自有板子、软依赖不落 `package.json`、`bsDesc` 双字典齐全。
+
 ## 0.5.6 (2026-12-01)
 
 **fix(迷你条)：主色按钮文字改用 on-color 令牌 —— 玻璃/壁纸皮肤下「继续」不再是一块空色块。**
