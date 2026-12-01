@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.10"; /* ladder:ver */
+  var STAR_VERSION = "0.5.11"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -1089,7 +1089,10 @@ window.__ModuleLoader__.load({
           onMouseLeave: () => setHovered(false),
           onClick: () => {
             try {
-              props.openPanel?.()
+              // 快捷入口是开关：板已经在右栏展开时先收起，其余情况才打开。
+              // togglePanel 缺失时退回旧行为（只打开），入口不因此变哑。
+              const activate = props.togglePanel || props.openPanel
+              activate?.()
             } catch (_error) {
               // The mini bar and sidebar remain available.
             }
@@ -2745,12 +2748,56 @@ window.__ModuleLoader__.load({
           },
         }
 
-        const togglePanel = () => {
+        /*
+         * 板可能住在两个面：宿主右侧边栏（sidebar.right.pane.tab）和
+         * better-sidebar 的底部工作台（W2 页签）。右栏被接管后两边状态互不可见，
+         * 所以判可见性时两处都问一遍；问不出来就当作「没展开」，入口只会打开。
+         */
+        const betterSidebarRef = { service: null }
+
+        const activeBetterSidebarTabId = () => {
+          const service = betterSidebarRef.service
+          if (!service || typeof service.getSnapshot !== 'function') return ''
+          let state = null
+          try {
+            const snapshot = service.getSnapshot()
+            state = snapshot && snapshot.state ? snapshot.state : null
+          } catch (_error) {
+            return ''
+          }
+          if (!state || state.bottomOpen !== true) return ''
+          const walk = (node) => {
+            if (!node || typeof node !== 'object') return ''
+            if (node.kind === 'leaf') return typeof node.active === 'string' ? node.active : ''
+            return walk(node.a) || walk(node.b)
+          }
+          return walk(state.bottomSplits)
+        }
+
+        /*
+         * 快捷入口的第二问：板此刻是不是已经在眼前。命中就收起并返回 true，
+         * 让入口表现得像开关，而不是「点了没反应」（0.5.10 的现场）。
+         */
+        const hideBoardIfShown = () => {
+          const service = betterSidebarRef.service
+          try {
+            if (service && activeBetterSidebarTabId() === BS_TAB_ID && typeof service.closeTab === 'function') {
+              service.closeTab(BS_TAB_ID)
+              return true
+            }
+          } catch (_error) {
+            // 软依赖：better-sidebar 的半面坏了也不该堵住宿主右栏那一路。
+          }
           const active = ctx.sidebarRight.active()
           if (ctx.sidebarRight.isExpanded() && active?.kind === RIGHT_TAB_KIND) {
             ctx.sidebarRight.toggleExpanded()
-            return
+            return true
           }
+          return false
+        }
+
+        const togglePanel = () => {
+          if (hideBoardIfShown()) return
           ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
         }
 
@@ -2812,7 +2859,7 @@ window.__ModuleLoader__.load({
                   locale: NS,
                   // 头部入口只把右栏页签切到本板：主区那个「完整面板」是全屏大页、
                   // 自身没有收拢入口，全屏/收起一律交给右侧边栏自己的 chrome。
-                  inject: () => ({ openPanel }),
+                  inject: () => ({ openPanel, togglePanel }),
                 },
                 ProgressHeaderButton,
               ),
@@ -2850,6 +2897,7 @@ window.__ModuleLoader__.load({
           ctx.inject(['betterSidebar'], (bs) => {
             const service = bs.betterSidebar
             if (!service || typeof service.registerTab !== 'function') return
+            betterSidebarRef.service = service
             bs.effect(
               () =>
                 service.registerTab({

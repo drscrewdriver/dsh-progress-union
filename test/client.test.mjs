@@ -155,7 +155,7 @@ test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
   // 事故：主区面板没有收拢入口，点进去就回不到会话（进去出不来）。
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   assert.match(src, /const openPanel = \(\) => ctx\.sidebarRight\.openTab\(RIGHT_TAB_KIND\)/, '头部/迷你条入口必须打开右栏页签')
-  assert.match(src, /inject: \(\) => \(\{ openPanel \}\)/, '头部入口注入的必须是右栏页签打开器')
+  assert.match(src, /inject: \(\) => \(\{ openPanel, togglePanel \}\)/, '头部入口注入的必须是右栏开关（可见则收起，不可见则打开）')
   assert.doesNotMatch(src, /ctx\.slots\.inject\('main'/, '不得再注册主区完整面板')
   assert.doesNotMatch(src, /layout\.selectPanel/, '不得再切主区面板')
   assert.doesNotMatch(src, /function ProgressPanel\(/, '完整面板组件应已移除')

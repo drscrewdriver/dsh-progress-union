@@ -2,6 +2,16 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.11 (2026-12-01)
+
+**fix(快捷入口)：头部图标改成开关——板已经在右侧边栏（或 better-sidebar 工作台）展开时先收起，而不是只会重复打开。**
+
+现象：0.5.10 把板收敛进右侧边栏后，右栏已经摊着进度板时再点头部图标，什么都不发生——看上去「点了没反应」。
+
+- **根因**：头部入口注入的是 `openPanel`（纯 `ctx.sidebarRight.openTab(RIGHT_TAB_KIND)`）。页签已打开且右栏已展开时，`openTab` 只是重新聚焦同一页签，没有任何收起路径；而输入框迷你条那一路（`togglePanel`）早就会收起，两个入口行为不一致。
+- **fix**：头部入口改注入 `openPanel + togglePanel`，点击走 `togglePanel`：右栏展开且正停在本板 → `toggleExpanded()` 收起；右栏展开但停在别的页签 → `openTab()` 把本板切到前台（不动展开态）；两处都没展开 → `openTab()` 打开。`openPanel` 保留为兜底，旧宿主/缺注入时仍是「只会打开」，不会变哑。
+- **fix(软面)**：`togglePanel` 现在同时问 better-sidebar 的底部工作台（`getSnapshot().state.bottomOpen` + 工作台当前 `active` 页签 === `dsh-progress-union:board`）；命中就 `closeTab()` 收起那一面，不误伤宿主右栏。读快照或关闭抛错时静默回落，软依赖坏了不拖累原生那一路。
+- **test**：新增 `test/entry-toggle.test.mjs`（7 条）——用 vm 真物化 client.js 并执行 `apply`，锁死四种点击语义 + 软面抛错回落；W3 守卫同步改为「头部入口必须注入右栏开关」。全量 122 条通过；`scripts/check-surface-classes.mjs` 的 3 条告警在 0.5.10 就存在（已用 HEAD 归档复现：检查器扫到自己的源码 + `pb-dock-enable` 未定义样式），本版未新增类名。
 ## 0.5.10 (2026-12-01)
 
 **fix(侧栏顶部)：删掉板子自带的「全面展开 / 恢复半开 / 收起」三个按钮——它们点了本来就没有反应，全屏与收起交给右侧边栏自己的 chrome。**
