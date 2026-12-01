@@ -3235,9 +3235,8 @@ window.__ModuleLoader__.load({
                 {
                   name: 'conversation.session.header.utilities',
                   id: 'progress-union-header',
-                  // 5：排在宿主自带的 utilities（session-panel toggle, order 0 起）之后、
-                  // 其余插件入口之前——窄窗口下 utilities 行的溢出裁切从尾部开始，
-                  // 靠前才能保证这枚图标始终在可视区内。
+                  // 5：比其它插件入口靠前（宿主自带入口更小）。窄窗口压缩 utilities 行时
+                  // 裁切方向未实测，靠前是安全侧——最坏也只是排在别人前面，不会先被挤掉。
                   order: 5,
                   locale: NS,
                   inject: () => ({ openPanel: togglePanel }),
