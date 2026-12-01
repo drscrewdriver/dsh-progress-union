@@ -78,7 +78,7 @@ test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
   // 分面隔离：任一入口注册失败不得中止 apply（否则图标/迷你条/右栏页签一起消失）
   assert.match(src, /const safeEffect = \(label, register\) =>/, '必须有分面隔离助手')
   const safeCalls = src.match(/^\s+safeEffect\($/gm) || []
-  assert.equal(safeCalls.length, 7, '七个入口面都必须经 safeEffect 注册')
+  assert.equal(safeCalls.length, 6, '六个入口面（设置×2 / 右栏类型 / 右栏面板 / 头部 / 迷你条）都必须经 safeEffect 注册')
   const bare = src.match(/ctx\.effect\(\s*\n\s*\(\) =>\s*\n\s*ctx\.(slots|sidebarRightTabs)/g) || []
   assert.equal(bare.length, 0, '不得残留裸 ctx.effect 入口注册')
 })
@@ -149,4 +149,14 @@ test('宿主 snapshot/status 两路由的客户端消费形状', async () => {
   assert.equal(status.task.boardDriven, true)
   assert.equal(status.task.current, 0)
   assert.ok(Array.isArray(status.tasks))
+})
+
+test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
+  // 事故：主区面板没有收拢入口，点进去就回不到会话（进去出不来）。
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /const openPanel = \(\) => ctx\.sidebarRight\.openTab\(RIGHT_TAB_KIND\)/, '头部/迷你条入口必须打开右栏页签')
+  assert.match(src, /inject: \(\) => \(\{ openPanel \}\)/, '头部入口注入的必须是右栏页签打开器')
+  assert.doesNotMatch(src, /ctx\.slots\.inject\('main'/, '不得再注册主区完整面板')
+  assert.doesNotMatch(src, /layout\.selectPanel/, '不得再切主区面板')
+  assert.doesNotMatch(src, /function ProgressPanel\(/, '完整面板组件应已移除')
 })

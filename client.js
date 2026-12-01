@@ -8,7 +8,6 @@ window.__ModuleLoader__.load({
     const NS = 'progressUnion'
     const API = '/progress-union'
     const STATUS_API = '/dsh-progress/status'
-    const PANEL_ID = 'progress-union'
     const RIGHT_TAB_ID = 'dsh-progress-union'
     const RIGHT_TAB_KIND = 'progress-union'
     // better-sidebar 独立页签的 id（= SidebarTab.type）。与 RIGHT_TAB_KIND 是两个不同的入口面。
@@ -24,7 +23,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.9"; /* ladder:ver */
+  var STAR_VERSION = "0.5.10-rc.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -476,7 +475,6 @@ window.__ModuleLoader__.load({
       lastSync: '同步于',
       syncFailed: '同步失败',
       sideHalf: '恢复半开',
-      sideOpenFull: '完整面板',
       sideEditable: '可直接修改',
       sideEmptyDone: '还没有完成的任务',
       sideEmptyPending: '没有待完成的任务',
@@ -651,7 +649,6 @@ window.__ModuleLoader__.load({
       lastSync: 'Synced',
       syncFailed: 'Sync failed',
       sideHalf: 'Half width',
-      sideOpenFull: 'Full board',
       sideEditable: 'Editable',
       sideEmptyDone: 'Nothing completed yet',
       sideEmptyPending: 'Nothing pending',
@@ -1641,7 +1638,7 @@ window.__ModuleLoader__.load({
         try {
           props.openPanel?.()
         } catch (_error) {
-          // The full panel remains reachable from the sidebar.
+          // The right sidebar tab stays the only surface for the board.
         }
       }
 
@@ -2419,13 +2416,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const openFull = () => {
-        try {
-          props.openFullPanel?.()
-        } catch (_error) {
-          // The sidebar icon remains available.
-        }
-      }
 
       const items = snapshot?.items || []
       const latestDone = items
@@ -2633,7 +2623,6 @@ window.__ModuleLoader__.load({
                 h(
                   'footer',
                   { className: 'pb-side-footer' },
-                  h('button', { type: 'button', className: 'pb-side-link', onClick: openFull }, t('sideOpenFull')),
                   h('button', { type: 'button', className: 'pb-side-link', onClick: refresh }, t('refresh')),
                   h('span', null, `${t('revision')} ${snapshot.revision}`),
                   h(
@@ -2656,392 +2645,6 @@ window.__ModuleLoader__.load({
                   key: 'dsh-star-panel',
                   ref: (n) => { if (n && !n.firstChild && window.__StarPanel) n.appendChild(window.__StarPanel.mount()) },
                 }),
-              ),
-        ),
-      )
-    }
-
-    function ProgressPanel(props) {
-      const t = makeT(props)
-      const sessionId = props.useSessions
-        ? props.useSessions((state) => {
-            const rows = Object.values(state.byId || {})
-            const current = rows.find((row) => (row.retainedBy?.mainView ?? 0) > 0)
-            return current?.id
-          })
-        : undefined
-
-      const [snapshot, setSnapshot] = useState(null)
-      const usageView = usageSummary(useSessionUsage(sessionId, props.usage))
-      const [loading, setLoading] = useState(true)
-      const [saving, setSaving] = useState(false)
-      const [loadError, setLoadError] = useState('')
-      const [actionError, setActionError] = useState('')
-      const [tick, setTick] = useState(0)
-      const revisionRef = useRef(0)
-
-      useEffect(() => {
-        revisionRef.current = snapshot?.revision ?? 0
-      }, [snapshot?.revision])
-
-      useEffect(() => {
-        if (!sessionId) return undefined
-        // The full main panel keeps agent updates on just like the sidebar
-        // body; there is no cleanup, so leaving the panel does not disable it.
-        setPanelActive(sessionId, true)
-        return undefined
-      }, [sessionId])
-
-      const enableAuto = async () => {
-        if (!sessionId) return
-        await setAgentEnabled(sessionId, true)
-        setTick((value) => value + 1)
-      }
-
-      useEffect(() => {
-        if (!sessionId) {
-          setSnapshot(null)
-          setLoading(false)
-          return undefined
-        }
-
-        let active = true
-        let controller
-        setLoading(true)
-
-        const load = async () => {
-          if (controller) controller.abort()
-          const ownController = (controller = new AbortController())
-          try {
-            const response = await fetch(
-              `${API}/snapshot?sessionId=${encodeURIComponent(sessionId)}`,
-              { credentials: 'same-origin', cache: 'no-store', signal: ownController.signal },
-            )
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            const next = await response.json()
-            if (!active) return
-            revisionRef.current = next.revision
-            setSnapshot(next)
-            setLoadError('')
-            setLoading(false)
-          } catch (error) {
-            if (!active || error?.name === 'AbortError') return
-            setLoadError(errorText(error))
-            setLoading(false)
-          }
-        }
-
-        load()
-        const interval = window.setInterval(load, 3000)
-        const onVisibility = () => {
-          if (document.visibilityState === 'visible') load()
-        }
-        document.addEventListener('visibilitychange', onVisibility)
-
-        return () => {
-          active = false
-          window.clearInterval(interval)
-          controller?.abort()
-          document.removeEventListener('visibilitychange', onVisibility)
-        }
-      }, [sessionId, tick])
-
-      const mutate = useCallback(
-        async (changes) => {
-          if (!sessionId) return false
-          setSaving(true)
-          setActionError('')
-          try {
-            let result = await postChanges(sessionId, revisionRef.current, changes)
-            if (result.response.status === 409 && result.body?.snapshot) {
-              revisionRef.current = result.body.snapshot.revision
-              setSnapshot(result.body.snapshot)
-              result = await postChanges(sessionId, revisionRef.current, changes)
-            }
-            const { response, body } = result
-            if (!response.ok || !body || body.ok === false) {
-              if (body?.snapshot) {
-                revisionRef.current = body.snapshot.revision
-                setSnapshot(body.snapshot)
-              }
-              throw new Error(body?.error || `HTTP ${response.status}`)
-            }
-            revisionRef.current = body.revision
-            setSnapshot(body)
-            broadcastProgress(sessionId, body)
-            const addedTitles = (Array.isArray(changes) ? changes : [])
-              .filter((change) => change && !change.id && !change.remove && typeof change.title === 'string')
-              .map((change) => change.title.trim())
-              .filter(Boolean)
-            if (addedTitles.length > 0) {
-              props.wakeAgent?.(
-                sessionId,
-                `我在进度板新增了任务${addedTitles.map((title) => `「${title}」`).join('、')}。请按新任务推进。`,
-              )
-            }
-            return true
-          } catch (error) {
-            setActionError(errorText(error))
-            return false
-          } finally {
-            setSaving(false)
-          }
-        },
-        [sessionId],
-      )
-
-      const patch = useCallback(
-        (item, fields) => mutate([{ id: item.id, ...fields }]),
-        [mutate],
-      )
-
-      const items = snapshot?.items || []
-      const summary = snapshot?.summary || { total: 0, done: 0, doing: 0, todo: 0, blocked: 0, percent: 0 }
-      const doing = items.filter((item) => item.status === 'doing')
-      const todo = items.filter((item) => item.status === 'todo')
-      const blocked = items.filter((item) => item.status === 'blocked')
-      const done = items.filter((item) => item.status === 'done')
-
-      const move = (item, direction) => {
-        const index = items.findIndex((candidate) => candidate.id === item.id)
-        const neighbor = items[index + direction]
-        if (!neighbor) return
-        mutate([
-          { id: item.id, order: neighbor.order },
-          { id: neighbor.id, order: item.order },
-        ])
-      }
-
-      const renderItem = (item) => {
-        const index = items.findIndex((candidate) => candidate.id === item.id)
-        return h(ItemCard, {
-          key: item.id,
-          item,
-          t,
-          disabled: saving,
-          canMoveUp: index > 0,
-          canMoveDown: index >= 0 && index < items.length - 1,
-          onPatch: (fields) => patch(item, fields),
-          onRemove: () => mutate([{ id: item.id, remove: true }]),
-          onMove: (direction) => move(item, direction),
-        })
-      }
-
-      if (!sessionId) {
-        return h(
-          'div',
-          { className: 'pb-root' },
-          h('style', null, CSS),
-          h(
-            'div',
-            { className: 'pb-inner' },
-            h(
-              'header',
-              { className: 'pb-head' },
-              h(
-                'div',
-                null,
-                h('h1', { className: 'pb-title' }, t('title')),
-                h('p', { className: 'pb-sub' }, t('subtitle')),
-              ),
-            ),
-            h(
-              'div',
-              { className: 'pb-empty' },
-              h('h2', null, t('noSessionTitle')),
-              h('p', null, t('noSessionBody')),
-            ),
-          ),
-        )
-      }
-
-      const focus = doing[0] || null
-      const updated = snapshot ? new Date(snapshot.updatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
-
-      return h(
-        'div',
-        { className: 'pb-root' },
-        h('style', null, CSS),
-        h(
-          'div',
-          { className: 'pb-inner' },
-          h(
-            'header',
-            { className: 'pb-head' },
-            h(
-              'div',
-              null,
-              h('h1', { className: 'pb-title' }, t('title')),
-              h('p', { className: 'pb-sub' }, t('subtitle')),
-            ),
-            h(
-              'div',
-              { className: 'pb-head-right' },
-              saving ? h('span', { className: 'pb-saving' }, t('saving')) : null,
-              snapshot?.pendingUserChanges
-                ? h('span', { className: 'pb-badge-pending' }, `${t('pending')} · ${snapshot.pendingUserChanges}`)
-                : null,
-              usageView
-                ? h(
-                    'span',
-                    { className: 'pb-usage pb-usage-inline', title: usageTooltip(usageView, t) },
-                    `${formatTokens(usageView.total)} tok${
-                      usageView.cost == null ? '' : ` · ≈${formatCny(usageView.cost)}`
-                    }`,
-                  )
-                : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: snapshot?.enabled === false ? 'pb-btn pb-btn-primary' : 'pb-btn',
-                  title: t('autoHint'),
-                  onClick: async () => {
-                    if (!sessionId) return
-                    await setAgentEnabled(sessionId, snapshot?.enabled === false)
-                    setTick((value) => value + 1)
-                  },
-                },
-                snapshot?.enabled === false ? t('autoOff') : t('autoOn'),
-              ),
-              h(
-                'span',
-                { className: 'pb-live', title: t('footerHint') },
-                h('i', { className: 'pb-dot' }),
-                t('live'),
-              ),
-            ),
-          ),
-          h(LlmAssistNotice, { assistant: snapshot?.assistant, t: props.t }),
-          snapshot?.enabled === false
-            ? h(
-                'div',
-                { className: 'pb-warn' },
-                `${t('autoWarn')} `,
-                h(
-                  'button',
-                  { type: 'button', className: 'pb-btn', onClick: enableAuto },
-                  t('autoEnable'),
-                ),
-              )
-            : null,
-          loadError
-            ? h(
-                'div',
-                { className: 'pb-warn pb-warn-error' },
-                `${t('readError')}${loadError} `,
-                h(
-                  'button',
-                  { type: 'button', className: 'pb-btn', onClick: () => setTick((value) => value + 1) },
-                  t('retry'),
-                ),
-              )
-            : null,
-          actionError
-            ? h(
-                'div',
-                { className: 'pb-warn pb-warn-error' },
-                `${t('saveError')}${actionError}`,
-              )
-            : null,
-          snapshot?.storageError
-            ? h('div', { className: 'pb-warn' }, `${t('storageWarn')} ${snapshot.storageError}`)
-            : null,
-          loading && !snapshot
-            ? h('div', { className: 'pb-loading' }, t('loading'))
-            : h(
-                React.Fragment,
-                null,
-                h(
-                  'section',
-                  { className: 'pb-overview' },
-                  h(
-                    'div',
-                    { className: 'pb-overview-top' },
-                    h(
-                      'div',
-                      { className: 'pb-big' },
-                      String(summary.percent),
-                      h('small', null, '%'),
-                    ),
-                    h(
-                      'div',
-                      { className: 'pb-counts' },
-                      h('span', { className: 'pb-chip' }, t('statusDone'), h('strong', null, summary.done)),
-                      h('span', { className: 'pb-chip' }, t('statusDoing'), h('strong', null, summary.doing)),
-                      h('span', { className: 'pb-chip' }, t('statusTodo'), h('strong', null, summary.todo)),
-                      h('span', { className: 'pb-chip' }, t('statusBlocked'), h('strong', null, summary.blocked)),
-                    ),
-                  ),
-                  h('div', { className: 'pb-bar' }, h('i', { style: { width: `${summary.percent}%` } })),
-                  h(
-                    'div',
-                    { className: 'pb-focus' },
-                    focus
-                      ? h(
-                          React.Fragment,
-                          null,
-                          h('span', null, `${t('doingTitle')}：`),
-                          h('b', null, focus.title),
-                          focus.current ? h('span', null, ` · ${focus.current}`) : null,
-                        )
-                      : h('span', null, summary.total > 0 && summary.done === summary.total ? t('allDone') : t('noDoing')),
-                    summary.blocked > 0 ? h('span', { className: 'pb-badge-pending' }, `${summary.blocked} ${t('blockedCount')}`) : null,
-                  ),
-                ),
-                snapshot?.items?.length === 0
-                  ? h(
-                      'div',
-                      { className: 'pb-empty' },
-                      h('h2', null, t('emptyTitle')),
-                      h('p', null, t('emptyBody')),
-                    )
-                  : h(
-                      React.Fragment,
-                      null,
-                      doing.length
-                        ? h(Section, { title: t('doingTitle'), count: doing.length }, doing.map(renderItem))
-                        : h(
-                            'section',
-                            { className: 'pb-section' },
-                            h('p', { className: 'pb-loading', style: { padding: '14px 0' } }, t('emptyDoing')),
-                          ),
-                      todo.length
-                        ? h(Section, { title: t('todoTitle'), count: todo.length }, todo.map(renderItem))
-                        : null,
-                      blocked.length
-                        ? h(
-                            Section,
-                            { title: t('blockedTitle'), count: blocked.length, hint: t('blockedHint') },
-                            blocked.map(renderItem),
-                          )
-                        : null,
-                      done.length
-                        ? h(
-                            'details',
-                            { className: 'pb-done-box' },
-                            h('summary', null, `${t('doneTitle')} · ${done.length} ${t('doneCount')}`),
-                            h('div', { className: 'pb-list' }, done.map(renderItem)),
-                          )
-                        : null,
-                    ),
-                h(AddTask, {
-                  t,
-                  disabled: saving,
-                  onAdd: (title) =>
-                    mutate([{ title, status: 'todo', percent: 0, current: '', next: '', approach: '', note: '' }]),
-                }),
-                h(
-                  'footer',
-                  { className: 'pb-footer' },
-                  h('span', null, `${t('editHint')}`),
-                  h('span', { className: 'pb-sep' }, '·'),
-                  h('span', null, `${t('footerHint')}`),
-                  h('span', { className: 'pb-sep' }, '·'),
-                  h('span', null, `${t('lastUpdate')} ${updated}`),
-                  h('span', null, `${t('revision')} ${snapshot?.revision ?? 0}`),
-                  h('span', null, snapshot?.persistent ? t('saved') : t('memoryOnly')),
-                ),
               ),
         ),
       )
@@ -3172,7 +2775,6 @@ window.__ModuleLoader__.load({
           }
           ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
         }
-        const openFullPanel = () => ctx.layout.selectPanel(PANEL_ID)
         const toggleFullscreen = () => {
           const target = ctx.sidebarRight.focusedTarget() ?? ctx.sidebarRight.commandTarget()
           if (target) ctx.sidebarRight.toggleFullscreen(target)
@@ -3215,28 +2817,11 @@ window.__ModuleLoader__.load({
                   inject: () => ({
                     collapse: () => ctx.sidebarRight.toggleExpanded(),
                     toggleFullscreen,
-                    openFullPanel,
                     wakeAgent,
                     usage: usageApi,
                   }),
                 },
                 ProgressSidePanel,
-              ),
-            ),
-        )
-
-        safeEffect(
-          'full panel',
-          () =>
-            ctx.slots.inject('main', () =>
-              ctx.slots.register(
-                {
-                  name: 'main',
-                  key: PANEL_ID,
-                  locale: NS,
-                  inject: () => ({ wakeAgent, usage: usageApi }),
-                },
-                ProgressPanel,
               ),
             ),
         )
@@ -3253,9 +2838,9 @@ window.__ModuleLoader__.load({
                   // 裁切方向未实测，靠前是安全侧——最坏也只是排在别人前面，不会先被挤掉。
                   order: 5,
                   locale: NS,
-                  // 头部入口打开主区完整面板：右栏 tab 在 better-sidebar 接管后
-                  // 与它的「任务管理」挤在同一排，不得独立；完整面板才是本板的主面。
-                  inject: () => ({ openPanel: openFullPanel }),
+                  // 头部入口只把右栏页签切到本板：主区那个「完整面板」是全屏大页、
+                  // 自身没有收拢入口，全屏/收起一律交给右侧边栏自己的 chrome。
+                  inject: () => ({ openPanel }),
                 },
                 ProgressHeaderButton,
               ),
@@ -3310,7 +2895,6 @@ window.__ModuleLoader__.load({
                       t,
                       usage: usageApi,
                       wakeAgent,
-                      openFullPanel,
                     }),
                 }),
               'progress-union: better-sidebar tab',
