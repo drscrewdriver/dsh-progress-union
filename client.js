@@ -13,7 +13,7 @@ window.__ModuleLoader__.load({
     const RIGHT_TAB_KIND = 'progress-union'
     // better-sidebar 独立页签的 id（= SidebarTab.type）。与 RIGHT_TAB_KIND 是两个不同的入口面。
     const BS_TAB_ID = 'dsh-progress-union:board'
-    const PROGRESS_EVENT = 'progress-union:changed'
+    const PROGRESS_EVENT = 'progress-union:changed';
 
 /* __STAR_INLINE_BEGIN__ — 手写内联 star 面板（v1→v2→v3 阶梯，_tools/star-row 计划）。
  * 本仓浏览器半边是手写 JS/无 TS 构建，插不进 star-row-copy.ts，故内联等价实现
@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.8"; /* ladder:ver */
+  var STAR_VERSION = "0.5.9"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。

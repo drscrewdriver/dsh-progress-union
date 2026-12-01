@@ -2,6 +2,17 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.9 (2026-12-01)
+
+**fix(致命)：client 半整体加载失败——第 16 行漏分号使 star IIFE 被 ASI 拼成对字符串的调用。**
+
+现象：0.5.6→0.5.8 期间，装了本插件的现场**一个入口都没有**：会话头部那排图标里没有进度板、输入框上方没有迷你条、右栏「+」/更多菜单里没有进度板、better-sidebar 里也没有独立页签；而宿主半正常（`/dsh-progress/status` 照常 200，进度文件照常写）。0.5.7 的分面隔离、错误边界、顺序调整因此全部无效——它们都在 apply 里，而 apply 根本没被执行。
+
+- **根因**：`client.js` 第 16 行 `const PROGRESS_EVENT = 'progress-union:changed'` 没有分号，紧接着第 23 行以 `(function () {` 开头的 star 内联块（v3 阶梯注入）。ASI 不会在「字符串字面量 + 换行 + `(`」之间插分号，整段被解析成 `'progress-union:changed'(function(){...})`（IIFE 当参数）。
+- **后果**：宿主浏览器半是 factory-form CJS，materialization 时抛 `TypeError: "progress-union:changed" is not a function`；cordis 把该行记成 import/activate 失败，boot audit 只对**可选条目**打一行 console.warn，页面照常启动。于是插件静默消失，宿主半不受影响。
+- **fix**：补分号，物化恢复（`apply: function`，`inject: [slots, locale, layout, sidebarRight, sidebarRightTabs, sessions]` 原样导出）。
+- **test(物化守卫)**：新增 `test/client-materialize.test.mjs`，用最小 stub（window/document/localStorage/CustomEvent/React）在 `vm` 里真的执行 client.js 并调用 `factory(require)`，锁死 apply/inject 的导出形状。此前所有测试都只断言源码文本，没有一处真的物化过 client.js，所以这条缺陷能连过 0.5.7 / 0.5.8 两个版本。
+
 ## 0.5.8 (2026-12-01)
 
 **fix(独立入口)：进度板在侧栏里不再「没有入口」，头部图标回到主区完整面板。**
