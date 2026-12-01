@@ -2,6 +2,15 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.10 (2026-12-01)
+
+**fix(侧栏顶部)：删掉板子自带的「全面展开 / 恢复半开 / 收起」三个按钮——它们点了本来就没有反应，全屏与收起交给右侧边栏自己的 chrome。**
+
+现象：右栏进度板顶部那排按钮里，「全面展开」按下去什么都不发生；「收起」同理。
+
+- **根因**：`ProgressSidePanel` 渲染的三个按钮只调 `props.toggleFullscreen` / `props.collapse`。原生右栏页签里虽注入了这两个回调，但宿主 `toggleFullscreen(target)` 的前置条件很硬——`isTargetCurrent(target)` 且 `isExpanded()` 且不是 float host，任一不满足就直接 return（静默）；而重写"全面展开"按钮的 `target` 又依赖 `document.activeElement` 落在侧栏内。better-sidebar 页签里这两个 prop 根本没传（`?.` 静默跳过），于是"点了没反应"成了常态。
+- **fix**：三个按钮与它们的 locale 文案（`sideFull`/`sideHalf`/`sideCollapse`）、`tabInfo` 读取、`collapse`/`toggleFullscreen` 注入与 `toggleFullscreen` helper 一并删除。全屏用右侧边栏自己的全屏按钮（`Ctrl+Alt+Enter`），收起用页签上的关闭或侧栏折叠——两处都是宿主提供、状态本来就可信的控件。
+- **test**：新增 W4 守卫，钉死「不得再渲染 `props.toggleFullscreen` / `props.collapse`」「三个文案不得残留」「注入面不得再传全屏切换」。
 ## 0.5.10-rc.1 (2026-12-01)
 
 **fix(入口面)：进度板只住在右侧边栏；主区「完整面板」整块移除——那个面没有收拢入口，进去出不来。**

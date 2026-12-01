@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.10-rc.1"; /* ladder:ver */
+  var STAR_VERSION = "0.5.10"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -470,11 +470,8 @@ window.__ModuleLoader__.load({
       sideDetails: '详情',
       sideCurrentTask: '当前任务',
       sidePending: '待完成',
-      sideCollapse: '收起',
-      sideFull: '全面展开',
       lastSync: '同步于',
       syncFailed: '同步失败',
-      sideHalf: '恢复半开',
       sideEditable: '可直接修改',
       sideEmptyDone: '还没有完成的任务',
       sideEmptyPending: '没有待完成的任务',
@@ -644,11 +641,8 @@ window.__ModuleLoader__.load({
       sideDetails: 'Details',
       sideCurrentTask: 'Current task',
       sidePending: 'Pending',
-      sideCollapse: 'Collapse',
-      sideFull: 'Fullscreen',
       lastSync: 'Synced',
       syncFailed: 'Sync failed',
-      sideHalf: 'Half width',
       sideEditable: 'Editable',
       sideEmptyDone: 'Nothing completed yet',
       sideEmptyPending: 'Nothing pending',
@@ -2338,8 +2332,6 @@ window.__ModuleLoader__.load({
     function ProgressSidePanel(props) {
       const t = makeT(props)
       const { sessionId } = props
-      const useTabInfo = props.useTabInfo
-      const tabInfo = useTabInfo ? useTabInfo() : undefined
       const { snapshot, setSnapshot, error: readError, lastSyncAt, refresh } = useProgressData(sessionId)
       const usageView = usageSummary(useSessionUsage(sessionId, props.usage))
       const [saving, setSaving] = useState(false)
@@ -2408,14 +2400,6 @@ window.__ModuleLoader__.load({
         [sessionId, setSnapshot],
       )
 
-      const collapse = () => {
-        try {
-          props.collapse?.()
-        } catch (_error) {
-          // The chrome control remains available.
-        }
-      }
-
 
       const items = snapshot?.items || []
       const latestDone = items
@@ -2467,12 +2451,6 @@ window.__ModuleLoader__.load({
                 },
                 snapshot?.enabled === false ? t('autoOff') : t('autoOn'),
               ),
-              h(
-                'button',
-                { type: 'button', className: 'pb-btn', onClick: () => props.toggleFullscreen?.() },
-                tabInfo?.sidebar?.fullscreen ? t('sideHalf') : t('sideFull'),
-              ),
-              h('button', { type: 'button', className: 'pb-btn', onClick: collapse }, t('sideCollapse')),
             ),
           ),
           h('p', { className: 'pb-side-sub' }, t('subtitle')),
@@ -2775,10 +2753,6 @@ window.__ModuleLoader__.load({
           }
           ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
         }
-        const toggleFullscreen = () => {
-          const target = ctx.sidebarRight.focusedTarget() ?? ctx.sidebarRight.commandTarget()
-          if (target) ctx.sidebarRight.toggleFullscreen(target)
-        }
 
         safeEffect(
           'right sidebar type',
@@ -2815,8 +2789,6 @@ window.__ModuleLoader__.load({
                   key: RIGHT_TAB_ID,
                   locale: NS,
                   inject: () => ({
-                    collapse: () => ctx.sidebarRight.toggleExpanded(),
-                    toggleFullscreen,
                     wakeAgent,
                     usage: usageApi,
                   }),
@@ -2887,8 +2859,8 @@ window.__ModuleLoader__.load({
                   icon: (size) => h(ProgressNavIcon, { size: size || 16 }),
                   order: 120,
                   single: true,
-                  // collapse / toggleFullscreen 故意不传：ProgressSidePanel 里都是 ?. 调用，
-                  // 传了反而会在 better-sidebar 里出现点了没反应的全屏/收起按钮。
+                  // 板子自身不再画全屏/收起/完整面板按钮（0.5.10 起一律交给右栏 chrome），
+                  // 所以这里也没有任何 chrome 回调要传。
                   component: (tabProps) =>
                     h(ProgressSidePanel, {
                       sessionId: tabProps && tabProps.scope ? tabProps.scope.sessionId : undefined,

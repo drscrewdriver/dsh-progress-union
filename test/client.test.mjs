@@ -160,3 +160,13 @@ test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
   assert.doesNotMatch(src, /layout\.selectPanel/, '不得再切主区面板')
   assert.doesNotMatch(src, /function ProgressPanel\(/, '完整面板组件应已移除')
 })
+
+test('W4: 侧栏顶部不再画自带的 全面展开/收起/完整面板 按钮（交给右栏 chrome）', () => {
+  // 事故：三个按钮都在，但 toggleFullscreen / collapse 在右栏页签里根本没注入（better-sidebar 里更没处传），
+  // 点了没反应才是常态。右栏自身的 chrome 已经有全屏与关闭，不再重复造。
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.doesNotMatch(src, /props\.toggleFullscreen/, '不得再渲染自带的全屏按钮')
+  assert.doesNotMatch(src, /props\.collapse/, '不得再渲染自带的收起按钮')
+  assert.doesNotMatch(src, /t\('sideFull'\)|t\('sideHalf'\)|t\('sideCollapse'\)/, '三个死按钮的文案不得残留')
+  assert.doesNotMatch(src, /toggleFullscreen/, '注入面不得再传全屏切换')
+})
