@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.11"; /* ladder:ver */
+  var STAR_VERSION = "0.5.12"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -2777,6 +2777,10 @@ window.__ModuleLoader__.load({
         /*
          * 快捷入口的第二问：板此刻是不是已经在眼前。命中就收起并返回 true，
          * 让入口表现得像开关，而不是「点了没反应」（0.5.10 的现场）。
+         *
+         * 「收起」按用户点页签上的 × 来算，而不是只把整栏折叠：只折叠会把本板
+         * 留在活动页签里，下次展开右栏又看见它，等于没关（0.5.11 的现场）。
+         * 所以先模拟点掉 ×（close 页签），再把整栏收起来；两步各自兜住软依赖。
          */
         const hideBoardIfShown = () => {
           const service = betterSidebarRef.service
@@ -2788,12 +2792,26 @@ window.__ModuleLoader__.load({
           } catch (_error) {
             // 软依赖：better-sidebar 的半面坏了也不该堵住宿主右栏那一路。
           }
-          const active = ctx.sidebarRight.active()
-          if (ctx.sidebarRight.isExpanded() && active?.kind === RIGHT_TAB_KIND) {
-            ctx.sidebarRight.toggleExpanded()
-            return true
+          let active
+          try {
+            active = ctx.sidebarRight.active()
+          } catch (_error) {
+            return false
           }
-          return false
+          if (active?.kind !== RIGHT_TAB_KIND) return false
+          // 1) 模拟页签上的 ×：临时关掉本板。页签类型仍注册着，再点入口就重新打开。
+          try {
+            if (typeof ctx.sidebarRight.close === 'function') ctx.sidebarRight.close(RIGHT_TAB_KIND)
+          } catch (_error) {
+            // 关不掉也不能挡住收起：折叠那一步照做。
+          }
+          // 2) 收起右侧边栏；若关页签后宿主已经自动折叠，就不再翻回展开。
+          try {
+            if (ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded()
+          } catch (_error) {
+            // 收起失败只是一次点击没达成，不把异常抛进 React 事件里。
+          }
+          return true
         }
 
         const togglePanel = () => {

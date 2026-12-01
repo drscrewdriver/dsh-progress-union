@@ -1,12 +1,13 @@
 /**
- * 入口开关守卫（0.5.11）：快捷入口在板已经展开时必须能把它收起来。
+ * 入口开关守卫（0.5.12）：快捷入口在板已经展开时必须能把它连同右栏一起收起来。
  *
- * 现场：0.5.10 把板收敛到右侧边栏后，头部图标仍然只调 openTab——板明明在
- * 眼前，点它只是重新聚焦，看上去「点了没反应」。契约：
- *   - 右栏展开且正停在本板页签 → toggleExpanded()（收起），不再 openTab；
- *   - 右栏展开但停在别的页签   → openTab()（把本板切到前台），不动展开态；
+ * 现场两轮：0.5.10 点头部图标「没反应」（只 openTab）；0.5.11 改成只折叠整栏，
+ * 于是用户再展开右栏发现板还在——「收起」并没有真的关掉板。契约：
+ *   - 右栏正停在本板页签 → close(KIND) 模拟点页签上的 ×，再 toggleExpanded()
+ *     收起整栏；已自动折叠就不再翻回展开；不再 openTab；
+ *   - 右栏展开但停在别的页签 → openTab()（把本板切到前台），不动展开态，不关别人；
  *   - better-sidebar 工作台停在本板 → closeTab(BS_TAB_ID)（软面，独立）；
- *   - 板没在眼前               → openTab()。
+ *   - 板没在眼前             → openTab()。
  * 判据全部是「问不出来就当没展开」，软面抛错不拖累宿主右栏那一路。
  */
 import assert from 'node:assert/strict'
@@ -95,7 +96,7 @@ function materialize() {
 }
 
 function boot(options = {}) {
-  const calls = { openTab: [], toggleExpanded: 0, closeTab: [], headerEntries: [] }
+  const calls = { openTab: [], toggleExpanded: 0, closeTab: [], close: [], headerEntries: [] }
   const betterSidebar = options.betterSidebar
   const ctx = {
     effect: (fn) => {
@@ -117,6 +118,7 @@ function boot(options = {}) {
       active: () => options.active,
       isExpanded: () => options.expanded === true,
       toggleExpanded: () => { calls.toggleExpanded += 1 },
+      close: (kind) => calls.close.push(kind),
     },
     sidebarRightTabs: { register: () => noop },
     sessions: { binding: () => undefined },
@@ -141,17 +143,27 @@ test('头部入口注入开关本身，而不是只会打开的 openTab', () => 
   assert.equal(typeof injected.openPanel, 'function', '保留 openPanel 作为兜底')
 })
 
-test('板已在右栏展开：入口收起，不再重复 openTab', () => {
+test('板已在右栏展开：先模拟点掉页签上的 ×，再收起整栏，不再重复 openTab', () => {
   const { calls, header } = boot({ expanded: true, active: { id: 'dsh-progress-union', kind: KIND } })
   header.inject().togglePanel()
-  assert.equal(calls.toggleExpanded, 1, '可见时必须收起')
+  assert.deepEqual(calls.close, [KIND], '必须像点 × 一样把本板页签关掉（否则下次展开又看见它）')
+  assert.equal(calls.toggleExpanded, 1, '收起整栏')
   assert.deepEqual(calls.openTab, [], '可见时不得再开一次')
+})
+
+test('板是活动页签但右栏已折叠：入口只关页签，不反手展开整栏', () => {
+  const { calls, header } = boot({ expanded: false, active: { id: 'dsh-progress-union', kind: KIND } })
+  header.inject().togglePanel()
+  assert.deepEqual(calls.close, [KIND], '板还在页签里就要关掉')
+  assert.equal(calls.toggleExpanded, 0, '已折叠时不得再 toggle（会翻回展开）')
+  assert.deepEqual(calls.openTab, [], '不得再开一次')
 })
 
 test('右栏停在别的页签：入口把本板切到前台，不动展开态', () => {
   const { calls, header } = boot({ expanded: true, active: { id: 'files', kind: 'files' } })
   header.inject().togglePanel()
   assert.deepEqual(calls.openTab, [KIND])
+  assert.deepEqual(calls.close, [], '别的页签展开时不得关掉本板页签')
   assert.equal(calls.toggleExpanded, 0, '别的页签展开时不得整栏收起')
 })
 
@@ -173,6 +185,7 @@ test('better-sidebar 工作台停在本板：入口收起那一面（软依赖�
   const { calls, header } = boot({ expanded: true, active: { id: 'files', kind: 'files' }, betterSidebar })
   header.inject().togglePanel()
   assert.deepEqual(closeCalls, [BS_ID], '工作台上的本板必须被关掉')
+  assert.deepEqual(calls.close, [], '不得顺手关掉宿主右栏的页签')
   assert.equal(calls.toggleExpanded, 0, '不得顺手收起宿主右栏')
   assert.deepEqual(calls.openTab, [], '收起后不得再开一次')
 })
