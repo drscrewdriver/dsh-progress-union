@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.7"; /* ladder:ver */
+  var STAR_VERSION = "0.5.8"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -3186,6 +3186,20 @@ window.__ModuleLoader__.load({
               kind: RIGHT_TAB_KIND,
               priority: 'extension',
               title: () => t('nav'),
+              /*
+               * 引导页条目 = 独立入口。没有它，类型虽然注册成功，却只存在于
+               * 「已打开的 tab」里：侧栏被 better-sidebar 接管时（它把宿主
+               * guide() 的条目搬进自己的开始页），用户没有任何地方能点开本板，
+               * 只能先点头部按钮，入口不可发现。
+               */
+              guide: [
+                {
+                  id: RIGHT_TAB_ID,
+                  order: 20,
+                  title: () => t('nav'),
+                  description: () => t('bsDesc'),
+                },
+              ],
             }),
         )
 
@@ -3239,7 +3253,9 @@ window.__ModuleLoader__.load({
                   // 裁切方向未实测，靠前是安全侧——最坏也只是排在别人前面，不会先被挤掉。
                   order: 5,
                   locale: NS,
-                  inject: () => ({ openPanel: togglePanel }),
+                  // 头部入口打开主区完整面板：右栏 tab 在 better-sidebar 接管后
+                  // 与它的「任务管理」挤在同一排，不得独立；完整面板才是本板的主面。
+                  inject: () => ({ openPanel: openFullPanel }),
                 },
                 ProgressHeaderButton,
               ),

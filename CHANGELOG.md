@@ -2,6 +2,16 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.8 (2026-12-01)
+
+**fix(独立入口)：进度板在侧栏里不再「没有入口」，头部图标回到主区完整面板。**
+
+现象：装了 better-sidebar 之后，点头部图标看到的是它的「任务管理」（子代理页），本板既没有独立页签卡片、也不再以完整面板出现。
+
+- **根因(入口不可发现)**：W1 的 `sidebarRightTabs.register` 只给了 `id/kind/priority/title`，没有 `guide` 条目。宿主 0.2.x 的 `guide()` 只汇总各类型的 `guide` 条目——没有它就进不了「+」/开始页；better-sidebar 接管开始页时同样只搬 `guide()`，本板因此在这两处都不出现，唯一入口只剩一枚头部图标。
+- **根因(打开的不是本板)**：0.5.7 把头部图标改挂 `togglePanel → ctx.sidebarRight.openTab('progress-union')`，只能落进右栏那排 tab；而 better-sidebar 默认在检测到子代理时自动激活「任务管理」页（本次会话有子代理、带未读红点），眼前看到的就是子代理页，看起来像本板被绑到了子代理上。本板与子代理没有任何数据关系，反方向也不成立：better-sidebar 的「任务管理」未被替代。
+- **fix(完整面板)**：头部图标注入的 `openPanel` 改回 `openFullPanel`（`ctx.layout.selectPanel('progress-union')`），主区整页面板重新成为主面；右栏窄条仍可从 `guide` 卡片与 + 菜单打开，两者互不替代。
+- **feat(guide 条目)**：W1 注册补 `guide: [{ id, order: 20, title: t('nav'), description: t('bsDesc') }]`，在宿主开始页与 better-sidebar 接管页各得一张「进度板」卡片，且描述明写「不是 better-sidebar 的『任务管理』」。
 ## 0.5.7 (2026-12-01)
 
 **fix(头部入口找回) + feat(better-sidebar 独立页签) —— 两条互不合并的工作流。**
