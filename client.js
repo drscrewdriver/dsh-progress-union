@@ -23,7 +23,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v3"; /* ladder:gen */
-  var STAR_VERSION = "0.5.13"; /* ladder:ver */
+  var STAR_VERSION = "0.5.14"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -2799,9 +2799,18 @@ window.__ModuleLoader__.load({
             return false
           }
           if (active?.kind !== RIGHT_TAB_KIND) return false
-          // 1) 模拟页签上的 ×：临时关掉本板。页签类型仍注册着，再点入口就重新打开。
+          /*
+           * 1) 模拟页签上的 ×：临时关掉本板。页签类型仍注册着，再点入口就重新打开。
+           *
+           * `close()` 要的是宿主 mint 的**页签 id**（形如 `tab3`），不是注册时的 kind：
+           * layout.tabs 按 tabId 落键，传 `progress-union` 在 0.2.x 上是静默 no-op
+           * （canCloseTab 查不到 tab 直接 return）—— 0.5.11/0.5.12 的「点了没关掉」
+           * 就是这一条：入口命中了、折叠也做了，唯独页签从没被关。只能用
+           * `active().id` 这个真实 id；拿不到 id 时宁可不关，也不能拿 kind 顶。
+           */
+          const tabId = active && typeof active.id === 'string' ? active.id : ''
           try {
-            if (typeof ctx.sidebarRight.close === 'function') ctx.sidebarRight.close(RIGHT_TAB_KIND)
+            if (tabId && typeof ctx.sidebarRight.close === 'function') ctx.sidebarRight.close(tabId)
           } catch (_error) {
             // 关不掉也不能挡住收起：折叠那一步照做。
           }

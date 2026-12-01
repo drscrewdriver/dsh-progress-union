@@ -2,6 +2,21 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.5.14 (2026-12-02)
+
+**fix(快捷入口)：`close()` 传的是注册 kind 而不是页签 id —— 0.5.12 起「点头部图标收起，再展开右栏，任务板页签还在」。**
+
+现象（用户原话）：「任务板打开情况下点击顶部任务板按钮，再打开右侧板栏，会发现任务板没有临时注销标签页。」
+
+- **根因**：宿主 `ISidebarRight.close(tabId)` 只认 **`layout.tabs` 的键**，而右栏的页签 id 是宿主 mint 出来的 `tab1/tab2/…`
+  （`persistence.ts` 的 zod 校验 `^tab[1-9][0-9]*$` 即此契约），注册时的 `kind`（`progress-union`）从来不是键。
+  `closeIn()` 先查 `surface.layout.tabs[tabId]`，查不到直接 `return` —— 0.5.12 传 `close(RIGHT_TAB_KIND)` 是一次**静默 no-op**：
+  入口命中了、命中后折叠也做了，唯独页签从没被关。于是「收起→展开右栏→板还摊在那儿」。
+- **fix**：改用 `ctx.sidebarRight.active().id` 这个真实页签 id；`id` 不是非空字符串时宁可不关（只折叠），
+  绝不再拿 `kind` 或 `undefined` 顶上。页签类型仍注册着，再点入口由 `openTab` 重新打开 —— 语义仍是「临时注销」。
+- **test**：`test/entry-toggle.test.mjs` 的桩从 `id: 'dsh-progress-union'`（把 bug 写进了断言）改成真实形态 `tab3/tab4`，
+  并新增两条守卫：①回归锁——`close` 的实参永远不等于 `KIND`；②拿不到 `tabId` 时不得调用 `close`，折叠照做。全量 125 条通过。
+
 ## 0.5.13 (2026-12-02)
 
 **release(重新切包)：0.5.12 内容复验 + 发版双向校验 —— 无运行时代码变更。**

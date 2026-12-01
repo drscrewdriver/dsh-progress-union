@@ -144,19 +144,37 @@ test('头部入口注入开关本身，而不是只会打开的 openTab', () => 
 })
 
 test('板已在右栏展开：先模拟点掉页签上的 ×，再收起整栏，不再重复 openTab', () => {
-  const { calls, header } = boot({ expanded: true, active: { id: 'dsh-progress-union', kind: KIND } })
+  const { calls, header } = boot({ expanded: true, active: { id: 'tab3', kind: KIND } })
   header.inject().togglePanel()
-  assert.deepEqual(calls.close, [KIND], '必须像点 × 一样把本板页签关掉（否则下次展开又看见它）')
+  assert.deepEqual(calls.close, ['tab3'], '必须像点 × 一样按真实 tabId 把本板页签关掉（否则下次展开又看见它）')
   assert.equal(calls.toggleExpanded, 1, '收起整栏')
   assert.deepEqual(calls.openTab, [], '可见时不得再开一次')
 })
 
 test('板是活动页签但右栏已折叠：入口只关页签，不反手展开整栏', () => {
-  const { calls, header } = boot({ expanded: false, active: { id: 'dsh-progress-union', kind: KIND } })
+  const { calls, header } = boot({ expanded: false, active: { id: 'tab4', kind: KIND } })
   header.inject().togglePanel()
-  assert.deepEqual(calls.close, [KIND], '板还在页签里就要关掉')
+  assert.deepEqual(calls.close, ['tab4'], '板还在页签里就要关掉')
   assert.equal(calls.toggleExpanded, 0, '已折叠时不得再 toggle（会翻回展开）')
   assert.deepEqual(calls.openTab, [], '不得再开一次')
+})
+
+test('回归锁：close 永远拿不到注册 kind —— 宿主只认 mint 出来的 tabId', () => {
+  for (const active of [{ id: 'tab3', kind: KIND }, { id: 'tab9', kind: KIND }]) {
+    const { calls, header } = boot({ expanded: true, active })
+    header.inject().togglePanel()
+    assert.equal(calls.close.includes(KIND), false, '0.5.11/0.5.12 的 no-op：传 kind 等于没关')
+    assert.deepEqual(calls.close, [active.id], '必须原样传 active().id')
+  }
+})
+
+test('拿不到真实 tabId：宁可不关页签，也不拿 kind/undefined 顶上去', () => {
+  for (const active of [{ kind: KIND }, { id: '', kind: KIND }, { id: 3, kind: KIND }]) {
+    const { calls, header } = boot({ expanded: true, active })
+    header.inject().togglePanel()
+    assert.deepEqual(calls.close, [], '没有可用 tabId 时不得调用 close')
+    assert.equal(calls.toggleExpanded, 1, '折叠这一步照做')
+  }
 })
 
 test('右栏停在别的页签：入口把本板切到前台，不动展开态', () => {
