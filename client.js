@@ -379,11 +379,11 @@ window.__ModuleLoader__.load({
       dockAllDone: '全部完成',
       dockPause: '暂停',
       dockResume: '继续',
-      dockPauseHint: '暂停这个长程目标：立即停止当前回合，之后不再自动续轮',
-      dockResumeHint: '继续这个长程目标：重新武装并立刻派发下一轮',
-      goalPaused: '目标已暂停',
-      goalBlocked: '目标已受阻',
-      goalRunning: '目标推进中',
+      dockPauseHint: '暂停这个长程目标（进度板目标，独立于宿主的 /goal）：立即停止当前回合，之后不再自动续轮',
+      dockResumeHint: '继续这个长程目标（进度板目标，独立于宿主的 /goal）：重新武装并立刻派发下一轮',
+      goalPaused: '板目标已暂停',
+      goalBlocked: '板目标已受阻',
+      goalRunning: '板目标推进中',
       llmTitle: '进度辅助 LLM（审查/槽位/轮次）',
       llmOn: '已启用',
       llmOff: '未启用：观察者为规则版（零 LLM 费用）。启用后由辅助模型管理任务槽位、产出续轮建议。',
@@ -553,11 +553,11 @@ window.__ModuleLoader__.load({
       dockAllDone: 'All done',
       dockPause: 'Pause',
       dockResume: 'Resume',
-      dockPauseHint: 'Pause this long goal: stop the live turn now and stop auto-continuing',
-      dockResumeHint: 'Resume this long goal: re-arm and dispatch the next round immediately',
-      goalPaused: 'Goal paused',
-      goalBlocked: 'Goal blocked',
-      goalRunning: 'Goal running',
+      dockPauseHint: 'Pause this long goal (board goal — separate from the host /goal): stop the live turn now and stop auto-continuing',
+      dockResumeHint: 'Resume this long goal (board goal — separate from the host /goal): re-arm and dispatch the next round immediately',
+      goalPaused: 'Board goal paused',
+      goalBlocked: 'Board goal blocked',
+      goalRunning: 'Board goal running',
       llmTitle: 'Progress assistant LLM (audit/slots/rounds)',
       llmOn: 'Enabled',
       llmOff: 'Disabled: the observer is rule-based (zero LLM cost). When enabled, the assistant manages task slots and produces round suggestions.',
@@ -708,7 +708,9 @@ window.__ModuleLoader__.load({
       }
       .pb-btn:hover:not(:disabled) { border-color: var(--dsw-alias-border-l2); }
       .pb-btn:disabled { opacity: .42; cursor: not-allowed; }
-      .pb-btn-primary { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); font-weight: 600; }
+      /* 主色实心按钮的文字必须用宿主 on-color 令牌：--dsw-alias-bg-base 是「页面底色」语义，
+         玻璃/壁纸皮肤会把它设成 transparent，当前景色用就等于透明字（maid-atelier 实测）。 */
+      .pb-btn-primary { background: var(--dsw-alias-brand-primary); border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-on-color, #fff); font-weight: 600; }
       .pb-btn-danger { color: var(--dsw-alias-state-error-primary); }
       .pb-icon-btn { min-width: 28px; padding: 4px 7px; }
       .pb-overview {
@@ -862,8 +864,8 @@ window.__ModuleLoader__.load({
       /* 目标暂停/继续：唯一强调色落在这里，其余动作保持中性灰。 */
       .pb-dock-goal { font-weight: 600; }
       .pb-dock-goal-pause { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
-      .pb-dock-goal-resume { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-bg-base); }
-      .pb-dock-goal-resume:hover { color: var(--dsw-alias-bg-base); filter: brightness(1.06); }
+      .pb-dock-goal-resume { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-on-color, #fff); }
+      .pb-dock-goal-resume:hover { color: var(--dsw-alias-label-on-color, #fff); filter: brightness(1.06); }
       .pb-dock-expanded {
         display: flex; flex-direction: column; gap: 3px; margin-top: 7px; padding-top: 7px;
         border-top: 1px solid var(--dsw-alias-border-l1); max-height: 180px; overflow: auto;
@@ -1570,9 +1572,11 @@ window.__ModuleLoader__.load({
 
       const sub = [`${summary.done}/${summary.total} ${t('doneCount')}`]
       if (summary.blocked) sub.push(`${summary.blocked} ${t('blockedCount')}`)
-      if (timing && timing.overMin > 0) sub.push(`${t('etaOver')} ${timing.overMin} min`)
-      else if (timing && timing.staleMin > 0) sub.push(`${t('staleTag')} ${timing.staleMin} min`)
-      else if (timing && timing.etaMin > 0) sub.push(`${t('etaLeft')} ${timing.etaMin} min`)
+      // 全部完成时时间面（预计剩/已超预估/中断）没有意义——完成态只留计数与令牌用量。
+      const allDone = summary.total > 0 && summary.done === summary.total
+      if (!allDone && timing && timing.overMin > 0) sub.push(`${t('etaOver')} ${timing.overMin} min`)
+      else if (!allDone && timing && timing.staleMin > 0) sub.push(`${t('staleTag')} ${timing.staleMin} min`)
+      else if (!allDone && timing && timing.etaMin > 0) sub.push(`${t('etaLeft')} ${timing.etaMin} min`)
       if (snapshot.pendingUserChanges) sub.push(`${snapshot.pendingUserChanges} ${t('dockPending')}`)
       if (snapshot.enabled === false) sub.push(t('autoOff'))
       const goalPhase = snapshot.goal && snapshot.goal.phase ? String(snapshot.goal.phase) : ''
@@ -1960,7 +1964,8 @@ window.__ModuleLoader__.load({
       .dsu-switch input:checked + i::after { transform: translateX(17px); }
       .dsu-seg { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(128,128,128,.14); }
       .dsu-seg > button { appearance: none; border: 0; background: transparent; color: inherit; font: inherit; font-size: 12px; padding: 5px 12px; border-radius: 7px; cursor: pointer; opacity: .72; white-space: nowrap; }
-      .dsu-seg > button[data-on="true"] { background: var(--dsw-alias-bg-base, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.14); opacity: 1; font-weight: 600; }
+      /* 选中态底板不能用 bg-base：玻璃皮肤把它设成 transparent，选中段就"消失"了。 */
+      .dsu-seg > button[data-on="true"] { background: var(--dsw-alias-bg-layer-1, #fff); box-shadow: 0 1px 3px rgba(0,0,0,.14); opacity: 1; font-weight: 600; }
       .dsu-actions { display: flex; align-items: center; gap: 10px; padding-top: 2px; }
       .dsu-actions .dsu-spacer { flex: 1; }
       .dsu-btn { appearance: none; font: inherit; font-size: 12px; padding: 6px 14px; border-radius: 8px; cursor: pointer; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.3)); background: transparent; color: inherit; }
