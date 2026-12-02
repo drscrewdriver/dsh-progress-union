@@ -73,6 +73,58 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, isAnchor, anchorLine } from 'dsh-progres
 
 自 **v0.3.0** 起，板变更会镜像到宿主官方 todo（设置页三段开关 `off` / `mirror` / `reconcile`，默认 `reconcile` 会覆盖模型写的清单，属行为变更，可在设置页关掉或切到 `off`）；详见 [CHANGELOG](CHANGELOG.md#030-2026-11-26)。
 
+## 会话归档（v0.6.0）
+
+重启后「从零理解任务」不是落盘缺失，而是**没有版本链、没有可读摘要、没有注入**。归档把「板 + 目标 + 任务理解摘要（handoff）」按版本写盘，会话重新挂载后的首个模型请求注入一次 `<progress_resume>`，之后交给 `/progress-resume` 兜底。
+
+### 持久化三处，别读错
+
+| 位置 | 内容 | 谁写 | 用途 |
+| --- | --- | --- | --- |
+| `$DSH_HOME/storages/progress_union/sessions/*.json` | 板当前态（KV per-record，覆盖写） | 宿主 `persist()` | 真相源；无版本链 |
+| `$DSH_HOME/dsh-progress-archive/<sha256(sid) 前16>/vNNNNNN.json` | 归档版本链 + `index.json` + 同名 `.md` | 本插件（turn / revision 去抖 / dispose） | 重启找回任务理解；外部脚本/CCI 可直读 |
+| `$DSH_HOME/dsh-progress/<sid>.json` | 旧文件上报协议（鲸程兼容层） | 模型/旧插件 | 仅板关闭时生效，与归档无关 |
+
+### 什么时候落版
+
+- `turn/end`：延后一个 `queueMicrotask` 写一版 `reason:'turn'`（避开宿主 `commit()` 的 `appending` 窗口）。
+- `progress_update` 改板：200ms 去抖合并成一版 `reason:'revision'`，同 revision 已归档则跳过。
+- `session/disposed` 与插件卸载：同步写一版 `reason:'dispose'`，覆盖 DSH 正常退出。
+- 每 24h（复用既有 sweep 定时器）：按「每会话 10 版 / 7 天 / head 与 head-1 永不删」清理——超 7 天只留最新两版，目录上限约 `10 × 32KB/会话`。
+
+### 恢复与注入
+
+- 恢复链：`head → head-1 → null`。head 的 checksum 不匹配自动回退 head-1 并标 `degraded`；两者都坏时如实返回 null，**绝不把「读不到」当成「从零开始」**。
+- 注入一次：每个插件实例、每个会话只在重新挂载后的首个模型请求注入 `<progress_resume seq revision reason at>`（objective / 正在做 / 接下来 / 已完成 / 涉及文件 / 未闭合单元 / 恢复说明）。
+- 命令兜底：`/progress-resume [seq]` 打印最新或指定版本的 handoff（纯文本，不写板）。
+
+### handoff 规则（不调模型）
+
+`objective / doneSoFar / inFlight / nextItems / filesTouched / openUnits / lastTurn` 全部从板 + 最近 `archiveHandoffTurns` 个 turn 的工具调用/尾段输出里规则抽取，零延迟、零失败点；宿主事件面缺失时退化成 `generatedBy:'rules-board-only'`（仅板）。单版超 `archiveMaxBytes`（默认 32KB）先砍 `doneSoFar` 尾部、再砍 `filesTouched`，标 `truncated:true`。
+
+### 对外读面
+
+同一份 `archive.js` 契约（`ARCHIVE_VERSION=1`、`ARCHIVE_ROUTES`、`isArchive`、`archiveLine`、`archiveDir`、`archiveVersionPath`、`pickRestoreTarget`、`computeChecksum/verifyChecksum`）供 consumer `import 'dsh-progress-union/archive'`：
+
+```bash
+curl "http://127.0.0.1:<web-port>/progress-union/archive/latest?sessionId=<sid>"
+curl "http://127.0.0.1:<web-port>/progress-union/archive/versions?sessionId=<sid>&limit=5"
+curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>&seq=7"
+```
+
+`progressAnchor` 锚点只**追加** `archive: { seq, revision, at, reason, handoff, degraded }`；`ANCHOR_VERSION` 仍为 1，老 consumer 可选链读取即可。失败只写 `archiveError`（快照 `archive.error` 回显），绝不阻断板写入。
+
+### 配置（设置 → 插件，全部有默认值、老 profile 零迁移）
+
+| key | 默认 | 说明 |
+| --- | --- | --- |
+| `archiveEnabled` | `true` | 总开关 |
+| `archiveKeepVersions` | `10` | 每会话保留版本数（含 head 与 head-1，最小 2） |
+| `archiveKeepDays` | `7` | 版本保留天数；超期只留最新两版 |
+| `archiveHandoffTurns` | `3` | handoff 回看 turn 数 |
+| `archiveInjectOnResume` | `true` | 重启后自动注入一次 |
+| `archiveMaxBytes` | `32768` | 单版上限 |
+
 ## 使用
 
 - `/progress`（on）/ `/progress off`：语义与 board 原版一致——开过一次持续启用，收起侧栏不关闭。
@@ -216,5 +268,5 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（51 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（154 用例，纯 mock ctx，无需宿主进程）
 ```

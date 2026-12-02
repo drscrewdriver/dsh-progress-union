@@ -21,6 +21,11 @@ import os from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
+import {
+  ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
+  archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
+  pickRestoreTarget, truncateArchive, pruneArchives,
+} from './archive.js'
 
 // 设置页可见性：0.1.7+ 宿主把 composition entry 当设置节，直接按导出的 Config
 // **逐叶子**的 .volatile() 标记生成「设置 → 插件」里的表单，并把 volatile 字段以
@@ -66,6 +71,13 @@ export const Config = z.object({
     rescanMs: z.number().step(1000).min(1000).default(5000).volatile(),
     echoBack: z.boolean().default(true).volatile(),
   }).default({}),
+  // v0.6.0：会话归档（每回合落一版 + handoff + 重启注入一次）。
+  archiveEnabled: z.boolean().default(true).volatile(),
+  archiveKeepVersions: z.number().step(1).min(2).default(10).volatile(),
+  archiveKeepDays: z.number().step(1).min(0).default(7).volatile(),
+  archiveHandoffTurns: z.number().step(1).min(0).default(3).volatile(),
+  archiveInjectOnResume: z.boolean().default(true).volatile(),
+  archiveMaxBytes: z.number().step(1024).min(4096).default(32 * 1024).volatile(),
 })
 
 // —— 路由与存储标识 ——
@@ -221,6 +233,9 @@ function emptyState(sessionId) {
     todoMirror: null, // v0.3.0：自家镜像写入的 hash/at/count，回环识别用
     planSlug: '', // v0.5.0：显式绑定的 plan 目录名（空=按 mtime 自动选）
     goal: emptyGoal(),
+    // v0.6.0：会话归档（版号 / 最近一次归档失败原因；只回显，不阻断板）
+    archiveSeq: 0,
+    archiveError: '',
   }
 }
 
@@ -832,6 +847,15 @@ const DEFAULT_CONFIG = {
     rescanMs: 5000,
     echoBack: true,
   },
+  // v0.6.0：会话归档。archiveRoot / archivePruneMs 是测试与运维 seam（不进设置卡）。
+  archiveEnabled: true,
+  archiveKeepVersions: 10,
+  archiveKeepDays: 7,
+  archiveHandoffTurns: 3,
+  archiveInjectOnResume: true,
+  archiveMaxBytes: 32 * 1024,
+  archiveRoot: '',
+  archivePruneMs: 24 * 60 * 60 * 1000,
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -948,6 +972,16 @@ export async function apply(ctx, config) {
     return out
   }
   Object.defineProperty(cfg, 'plan', { get: planNow, configurable: true, enumerable: true })
+  // v0.6.0：归档六键逐叶子解包（设置页改完立即生效）；archiveRoot/archivePruneMs 是
+  // 测试与运维 seam，只在 config 里读普通值，不进设置卡。
+  for (const key of ['archiveEnabled', 'archiveKeepVersions', 'archiveKeepDays', 'archiveHandoffTurns', 'archiveInjectOnResume', 'archiveMaxBytes']) {
+    const raw = config && typeof config === 'object' ? config[key] : undefined
+    Object.defineProperty(cfg, key, {
+      get: () => readVolatile(raw, DEFAULT_CONFIG[key]),
+      configurable: true,
+      enumerable: true,
+    })
+  }
   const now = () => Date.now()
 
   // —— 状态容器 ——
@@ -1054,7 +1088,14 @@ export async function apply(ctx, config) {
     }
     for (const item of state.items) {
       if (typeof item.approach !== 'string') item.approach = ''
+      // v0.6.0：归档侧元数据（不影响板公开快照；老数据零迁移）。
+      if (typeof item.unit !== 'string') item.unit = ''
+      if (!Number.isSafeInteger(item.targetTurns) || item.targetTurns < 1) item.targetTurns = 2
+      if (!Number.isFinite(item.closedAt) || item.closedAt < 0) item.closedAt = 0
+      if (!Number.isSafeInteger(item.startedTurn) || item.startedTurn < 0) item.startedTurn = 0
     }
+    if (!Number.isSafeInteger(state.archiveSeq) || state.archiveSeq < 0) state.archiveSeq = 0
+    if (typeof state.archiveError !== 'string') state.archiveError = ''
     if (typeof state.enabled !== 'boolean') state.enabled = false
     if (state.todoMirror !== null && !isObject(state.todoMirror)) state.todoMirror = null
     if (!isObject(state.goal)) state.goal = emptyGoal()
@@ -1297,6 +1338,8 @@ export async function apply(ctx, config) {
         }
       })(),
       serverTime: now(),
+      // v0.6.0：归档回声（seq 用于对账；失败只回显原因，不阻断板）
+      archive: { seq: Math.trunc(Number(state.archiveSeq) || 0), error: String(state.archiveError || '') || null },
     }
   }
 
@@ -1358,6 +1401,11 @@ export async function apply(ctx, config) {
         order: state.items.length,
         updatedAt: at,
         updatedBy: origin,
+        // v0.6.0：归档侧元数据（closedAt 用于 done 倒序；startedTurn 用 turn 数判未闭合单元）
+        closedAt: 0,
+        unit: '',
+        targetTurns: 2,
+        startedTurn: archiveMemoOf(state.sessionId).turn,
       }
       state.items.push(item)
       records.push({
@@ -1400,6 +1448,10 @@ export async function apply(ctx, config) {
         if (normalized === 'done') {
           record('percent', existing.percent, 100)
           existing.percent = 100
+          if (!existing.closedAt) existing.closedAt = at
+        } else {
+          existing.closedAt = 0
+          if (normalized === 'doing') existing.startedTurn = archiveMemoOf(state.sessionId).turn
         }
       }
     }
@@ -1508,6 +1560,8 @@ export async function apply(ctx, config) {
       if (revisionChanged) notifyAnchor(sessionId, working.revision)
       // 唯一写板入口：持久化之后调度 todo 镜像（200ms 去抖，off 时直接返回）。
       if (revisionChanged) scheduleTodoMirror(sessionId)
+      // v0.6.0：同 revision 归并成一版归档（200ms 去抖，同 revision 已归档则跳过）。
+      if (revisionChanged) scheduleArchive(sessionId)
       // v0.5.0：sync 模式下把已完成的项回勾到 tasks.md（默认 read 时内部直接返回 0）。
       if (revisionChanged) {
         try { maybeEchoBack(sessionId) } catch (_err) {}
@@ -2914,11 +2968,34 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }))
   } catch (_err) {}
 
+  try {
+    disposers.push(ctx.on('session/disposed', (session) => {
+      // v0.6.0：会话销毁兜底——同步写一版 reason:'dispose'（覆盖 DSH 正常退出）。
+      const sid = String((session && session.id) || (session && session.session && session.session.id) || '')
+      if (!sid) return
+      const timer = archiveTimers.get(sid)
+      if (timer) {
+        clearTimeout(timer)
+        archiveTimers.delete(sid)
+      }
+      try { captureArchive(sid, 'dispose') } catch (_err) {}
+    }))
+  } catch (_err) {}
+
   disposers.push(ctx.on('session/event', (session, event) => {
     try {
       if (!event) return
       const sid = session && session.id ? String(session.id) : 'default'
       const type = event.type
+      // v0.6.0：归档原料（事件环 + turn 计数 + 工具路径）+ 回合收尾落一版。
+      // 延后一个 microtask：宿主 commit() 在 try/finally 里 appending=true，
+      // 观察者内做写操作有被拒风险（CCI 0.17 manifest-failed 教训）。
+      recordArchiveEvent(sid, type, event.data)
+      if (type === 'turn/end') {
+        queueMicrotask(() => {
+          try { captureArchive(sid, 'turn') } catch (_err) {}
+        })
+      }
       // plan 扫描的 cwd 来源：会话事件流里的 session 对象（顶层带 cwd）。只记一次。
       if (!cwdBySession.has(sid)) {
         const c = sessionCwd(session)
@@ -3106,15 +3183,406 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   } catch (_err) {}
 
   // 周期兜底：turn 打开但 10 分钟无活动 → 视为卡死结束。
+  // v0.6.0：同一 tick 兼做归档保留策略（默认 24h 一次）。
+  let archivePrunedAt = 0
   const sweepTimer = setInterval(() => {
     try {
       const atMs = now()
       for (const [sid, t] of taskMap) {
         if (t.active && t.open === true && atMs - t.lastActivityAt > IDLE_END_MS) endTask(sid)
       }
+      // v0.6.0：归档保留策略，默认每 24h 扫一遍（archivePruneMs 可调，测试用 0）。
+      const rawInterval = Number(cfg.archivePruneMs)
+      const interval = Number.isFinite(rawInterval) && rawInterval >= 0 ? rawInterval : 24 * 60 * 60 * 1000
+      if (interval === 0 || !archivePrunedAt || atMs - archivePrunedAt >= interval) {
+        archivePrunedAt = atMs
+        pruneAllArchives()
+      }
     } catch (_err) {}
   }, SWEEP_MS)
   if (typeof sweepTimer?.unref === 'function') sweepTimer.unref()
+
+  // ==========================================================================
+  // C2. v0.6.0：会话归档（版本链 + handoff 规则抽取 + 重启注入一次）
+  //     写入面：turn/end（microtask 延后，避开宿主 commit 的 appending 窗口）/
+  //             applyChanges 成功后 200ms 去抖 revision / 退出兜底同步 dispose。
+  //     R9：任何失败只写 state.archiveError 回显，绝不阻断板写入、绝不抛到宿主。
+  // ==========================================================================
+
+  const archiveTimers = new Map() // sessionId -> revision 去抖 timer
+  const archiveMemoMap = new Map() // sessionId -> { turn, lastSeq, filesTouched, turnSummaries }
+  const archiveEventsMap = new Map() // sessionId -> 最近事件环（handoff 原料）
+  const resumeInjected = new Set() // 本进程已注入过归档的会话（一次性）
+  const archiveHeadCache = new Map() // sessionId -> 归档头视图 | null（锚点面内存头）
+  const ARCHIVE_EVENT_RING = 240
+
+  // 测试进程默认不落盘（避免污染真实 $DSH_HOME）；落盘用例显式传 config.archiveRoot。
+  function archiveRootOverride() {
+    const raw = config && typeof config === 'object' ? config.archiveRoot : undefined
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : ''
+  }
+  function archiveHomeDir() {
+    const override = archiveRootOverride()
+    if (override) return override
+    if (process.env.NODE_TEST_CONTEXT) return null
+    return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  }
+  function archiveDirOf(sessionId) {
+    const home = archiveHomeDir()
+    return home ? archiveDir(home, String(sessionId || '')) : null
+  }
+
+  function archiveMemoOf(sessionId) {
+    const sid = String(sessionId || '')
+    let m = archiveMemoMap.get(sid)
+    if (!m) {
+      m = { turn: 0, lastSeq: 0, filesTouched: [], turnSummaries: [] }
+      archiveMemoMap.set(sid, m)
+    }
+    return m
+  }
+
+  function eventsOf(sessionId) {
+    const list = archiveEventsMap.get(String(sessionId || ''))
+    return Array.isArray(list) ? list : []
+  }
+
+  function pushArchiveFile(sessionId, value) {
+    const p = String(value || '').trim()
+    if (!p || p.length > 300 || !/[\\/.]/.test(p)) return
+    const m = archiveMemoOf(sessionId)
+    if (m.filesTouched.includes(p)) return
+    m.filesTouched.push(p)
+    if (m.filesTouched.length > 40) m.filesTouched.splice(0, m.filesTouched.length - 40)
+  }
+
+  function collectArchiveFiles(sessionId, payload) {
+    let args = payload && payload.arguments
+    if (typeof args === 'string') {
+      const raw = args
+      try { args = JSON.parse(raw) } catch (_err) { args = null }
+      if (!args) {
+        // shell 命令行：只抽以盘符/斜杠开头的绝对路径，避免误伤 URL 与普通词。
+        const re = /(?:^|[\s"'=])((?:[A-Za-z]:[\\/]|\/|\.{1,2}\/)[^\s"'|;&>)]+)/g
+        let match
+        while ((match = re.exec(raw)) !== null) pushArchiveFile(sessionId, match[1])
+        return
+      }
+    }
+    if (!isObject(args)) return
+    for (const key of ['file_path', 'path', 'filePath', 'notebook_path', 'target', 'output_path']) {
+      if (typeof args[key] === 'string') pushArchiveFile(sessionId, args[key])
+    }
+    for (const key of ['paths', 'files']) {
+      if (Array.isArray(args[key])) for (const item of args[key]) if (typeof item === 'string') pushArchiveFile(sessionId, item)
+    }
+  }
+
+  // 事件环只收 handoff 用得上的类型（tool 调用 / assistant 输出 / turn 边界 / 用户消息），
+  // 其余事件不落环——避免把大 payload（工具结果）常驻内存。
+  function recordArchiveEvent(sessionId, type, data) {
+    const sid = String(sessionId || '')
+    if (!sid) return
+    const t = String(type || '')
+    const m = archiveMemoOf(sid)
+    if (t === 'turn/end') m.turn += 1
+    const interesting = t === 'tool/call' || t === 'tool/ptc-dispatch' || t === 'assistant/message' || t === 'turn/end' || t === 'turn/start' || t === 'user/message'
+    if (!interesting) return
+    let list = archiveEventsMap.get(sid)
+    if (!list) {
+      list = []
+      archiveEventsMap.set(sid, list)
+    }
+    let payload = null
+    if (t === 'assistant/message') {
+      const msg = data && data.message ? data.message : data
+      payload = { text: String(textOf(msg) || '').replace(/\s+/g, ' ').slice(0, 400) }
+    } else if (t === 'tool/call' || t === 'tool/ptc-dispatch') {
+      const d = data || {}
+      let argsText = ''
+      if (typeof d.arguments === 'string') argsText = d.arguments.slice(0, 800)
+      else if (d.arguments && typeof d.arguments === 'object') {
+        try { argsText = JSON.stringify(d.arguments).slice(0, 800) } catch (_err) {}
+      }
+      payload = { name: String(d.name || ''), arguments: argsText, isError: d.isError === true }
+    } else if (t === 'user/message') {
+      payload = { text: String(textOf(data) || '').replace(/\s+/g, ' ').slice(0, 400) }
+    }
+    list.push({ type: t, at: now(), data: payload })
+    if (list.length > ARCHIVE_EVENT_RING) list.splice(0, list.length - ARCHIVE_EVENT_RING)
+    if (t === 'tool/call' || t === 'tool/ptc-dispatch') collectArchiveFiles(sid, payload)
+    if (t === 'assistant/message' && payload && payload.text) {
+      m.turnSummaries.push(payload.text)
+      if (m.turnSummaries.length > 6) m.turnSummaries.shift()
+    }
+  }
+
+  // —— handoff：纯规则抽取（不调模型；零延迟、零失败点）——
+  function recentTurnEvents(sessionId) {
+    const events = eventsOf(sessionId)
+    const turns = Math.max(0, Math.trunc(Number(cfg.archiveHandoffTurns) || 0))
+    if (turns <= 0 || events.length === 0) return []
+    let seen = 0
+    let start = 0
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].type !== 'turn/end') continue
+      seen += 1
+      if (seen >= turns) {
+        start = i
+        break
+      }
+    }
+    return events.slice(start)
+  }
+
+  function buildHandoff(state, sessionId) {
+    const items = Array.isArray(state.items) ? state.items : []
+    const m = archiveMemoOf(sessionId)
+    const events = recentTurnEvents(sessionId)
+    const titleOf = (item) => String(item.title || '').trim() || '(未命名)'
+    const goalText = text(state.goal && state.goal.objective, 600)
+    const objective = goalText || String(state.taskTitle || '').trim() || (items[0] ? titleOf(items[0]) : '') || '未命名任务'
+    const done = items
+      .filter((item) => item.status === 'done')
+      .sort((a, b) => (Number(b.closedAt) || Number(b.updatedAt) || 0) - (Number(a.closedAt) || Number(a.updatedAt) || 0))
+    const doneSoFar = done.slice(0, 5).map(titleOf)
+    const writeLines = []
+    for (const ev of events) {
+      if (ev.type !== 'tool/call' && ev.type !== 'tool/ptc-dispatch') continue
+      const d = ev.data || {}
+      if (!/^(shell|bash|write|edit|apply_patch|run_code|str_replace_editor|create_file)$/i.test(String(d.name || ''))) continue
+      const brief = briefArgs(d.arguments)
+      if (brief) writeLines.push(String(d.name) + ': ' + brief)
+    }
+    for (const line of writeLines.slice(-3)) if (!doneSoFar.includes(line)) doneSoFar.push(line)
+    const inFlight = items
+      .filter((item) => item.status === 'doing' || item.status === 'blocked')
+      .slice(0, 6)
+      .map((item) => ({ title: titleOf(item), current: String(item.current || ''), next: String(item.next || '') }))
+    const nextItems = items.filter((item) => item.status === 'todo').slice(0, 3).map(titleOf)
+    const filesTouched = m.filesTouched.slice(-12)
+    const openUnits = items
+      .filter((item) => item.status !== 'done')
+      .map((item) => ({
+        id: String(item.id || ''),
+        title: titleOf(item),
+        unit: String(item.unit || ''),
+        overTurns: Math.max(0, (Number(m.turn) || 0) - (Math.trunc(Number(item.startedTurn) || 0))),
+        targetTurns: Math.max(1, Math.trunc(Number(item.targetTurns) || 2)),
+      }))
+      .filter((unit) => unit.overTurns > unit.targetTurns)
+      .map((unit) => ({ id: unit.id, title: unit.title, unit: unit.unit, overTurns: unit.overTurns }))
+      .slice(0, 5)
+    let lastText = ''
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      if (events[i].type !== 'assistant/message') continue
+      const t = events[i].data && events[i].data.text
+      if (t) { lastText = String(t); break }
+    }
+    const lastTurn = {
+      turn: Number(m.turn) || 0,
+      startSeq: 0,
+      endSeq: 0,
+      summary: lastText ? lastText.slice(0, 200) : (m.turnSummaries.length ? String(m.turnSummaries[m.turnSummaries.length - 1]).slice(0, 200) : ''),
+    }
+    const boardOnly = events.length === 0
+    return {
+      objective,
+      doneSoFar,
+      inFlight,
+      nextItems,
+      filesTouched,
+      openUnits,
+      lastTurn,
+      generatedBy: boardOnly ? 'rules-board-only' : 'rules',
+    }
+  }
+
+  function buildArchiveEntry(sessionId, state, reason) {
+    const items = state.items.slice().sort((a, b) => a.order - b.order)
+    const handoff = buildHandoff(state, sessionId)
+    const goal = isObject(state.goal) ? state.goal : {}
+    const entry = {
+      version: ARCHIVE_VERSION,
+      sessionId: String(sessionId),
+      seq: 0, // 由 writeArchiveVersion 分配（索引 head + 1，撞号顺延）
+      revision: Math.trunc(Number(state.revision) || 0),
+      at: now(),
+      reason: String(reason || 'turn'),
+      task: {
+        title: String(handoff.objective || '未命名任务').slice(0, 120),
+        goal: {
+          objective: String(goal.objective || ''),
+          phase: GOAL_PHASES.has(goal.phase) ? goal.phase : 'idle',
+          roundsStarted: Math.trunc(Number(goal.roundsStarted) || 0),
+        },
+      },
+      board: {
+        enabled: state.enabled === true,
+        summary: summarize(items),
+        items: items.map((item) => ({
+          id: String(item.id || ''),
+          title: String(item.title || ''),
+          status: String(item.status || 'todo'),
+          percent: Math.trunc(Number(item.percent) || 0),
+          current: String(item.current || ''),
+          next: String(item.next || ''),
+          order: Math.trunc(Number(item.order) || 0),
+          unit: String(item.unit || ''),
+          targetTurns: Math.max(1, Math.trunc(Number(item.targetTurns) || 2)),
+          closedAt: Math.trunc(Number(item.closedAt) || 0),
+        })),
+      },
+      handoff,
+      truncated: false,
+    }
+    const maxBytes = Math.trunc(Number(cfg.archiveMaxBytes) || 0) || ARCHIVE_MAX_BYTES
+    return truncateArchive(entry, maxBytes)
+  }
+
+  /** 归档一版。失败只写 state.archiveError 回显（R9：绝不阻断板、绝不抛到宿主）。 */
+  function captureArchive(sessionId, reason) {
+    if (cfg.archiveEnabled === false) return null
+    const sid = String(sessionId || '')
+    if (!sid) return null
+    try {
+      const state = states.get(sid)
+      if (!state || state.enabled !== true) return null
+      const dir = archiveDirOf(sid)
+      if (!dir) return null
+      const entry = buildArchiveEntry(sid, state, reason)
+      const result = writeArchiveVersion(dir, entry)
+      state.archiveSeq = result.seq
+      state.archiveError = ''
+      archiveMemoOf(sid).lastSeq = result.seq
+      archiveHeadCache.set(sid, { seq: result.seq, revision: entry.revision, at: entry.at, reason: entry.reason, handoff: entry.handoff, degraded: false })
+      return result
+    } catch (error) {
+      try {
+        const state = states.get(sid)
+        if (state) state.archiveError = '归档失败：' + (error instanceof Error ? error.message : String(error))
+      } catch (_err) {}
+      return null
+    }
+  }
+
+  /** revision 去抖（200ms，照 scheduleTodoMirror 形状）：同 revision 已归档则跳过。 */
+  function scheduleArchive(sessionId) {
+    if (cfg.archiveEnabled === false) return
+    const sid = String(sessionId || '')
+    const state = states.get(sid)
+    if (!state || state.enabled !== true) return
+    const prev = archiveTimers.get(sid)
+    if (prev) clearTimeout(prev)
+    const timer = setTimeout(() => {
+      archiveTimers.delete(sid)
+      try {
+        const cur = states.get(sid)
+        if (!cur || cur.enabled !== true) return
+        const head = archiveHeadCache.get(sid)
+        if (head && Number(head.revision) === Number(cur.revision)) return
+        captureArchive(sid, 'revision')
+      } catch (_err) {}
+    }, 200)
+    if (typeof timer?.unref === 'function') timer.unref()
+    archiveTimers.set(sid, timer)
+  }
+
+  /** 恢复链：head → head-1 → null；checksum 坏版自动降级，绝不把「读不到」当「从零」。 */
+  function loadLatestArchive(sessionId) {
+    const sid = String(sessionId || '')
+    if (!sid) return { archive: null, degraded: false, reason: 'no-session' }
+    const dir = archiveDirOf(sid)
+    if (!dir) return { archive: null, degraded: false, reason: 'disabled' }
+    const index = readIndex(dir)
+    if (!index) return { archive: null, degraded: false, reason: 'missing' }
+    const present = (seq) => {
+      const entry = readArchiveVersion(dir, seq)
+      return Boolean(entry && verifyChecksum(entry))
+    }
+    const target = pickRestoreTarget(index, present)
+    if (!target) return { archive: null, degraded: true, reason: 'unreadable' }
+    const archive = readArchiveVersion(dir, target)
+    if (!archive) return { archive: null, degraded: true, reason: 'unreadable' }
+    const headSeq = Math.trunc(Number(index.headSeq) || 0)
+    return { archive, degraded: target !== headSeq, reason: target === headSeq ? 'head' : 'fallback', seq: target }
+  }
+
+  function archiveViewOf(sessionId) {
+    const sid = String(sessionId || '')
+    if (!sid) return null
+    if (archiveHeadCache.has(sid)) return archiveHeadCache.get(sid)
+    const loaded = loadLatestArchive(sid)
+    if (!loaded.archive) {
+      archiveHeadCache.set(sid, null)
+      return null
+    }
+    const view = {
+      seq: loaded.archive.seq,
+      revision: loaded.archive.revision,
+      at: loaded.archive.at,
+      reason: loaded.archive.reason,
+      handoff: loaded.archive.handoff,
+      degraded: loaded.degraded === true,
+    }
+    archiveHeadCache.set(sid, view)
+    return view
+  }
+
+  /** <progress_resume> 注入块（模型侧一次性；/progress-resume 命令复用同一渲染）。 */
+  function renderResumeBlock(loaded) {
+    const archive = loaded && loaded.archive
+    if (!archive) return ''
+    const h = isObject(archive.handoff) ? archive.handoff : {}
+    const s = isObject(archive.board && archive.board.summary) ? archive.board.summary : {}
+    const lines = []
+    lines.push('<progress_resume seq="' + String(archive.seq) + '" revision="' + String(archive.revision) + '" reason="' + String(archive.reason || '') + '" at="' + new Date(Number(archive.at) || Date.now()).toISOString() + '">')
+    if (loaded.degraded === true) lines.push('注意：以下来自上一版归档（head 版损坏或缺失），可能落后于最新板；先按当前板对账再动手。')
+    lines.push('任务目标：' + String(h.objective || '(未记录)'))
+    lines.push('板：' + (Number(s.percent) || 0) + '% ' + (Number(s.done) || 0) + '/' + (Number(s.total) || 0) + '（doing ' + (Number(s.doing) || 0) + '，todo ' + (Number(s.todo) || 0) + '，blocked ' + (Number(s.blocked) || 0) + '）')
+    const flight = Array.isArray(h.inFlight) ? h.inFlight : []
+    if (flight.length) {
+      lines.push('正在做：' + flight.slice(0, 3).map((f) => String(f.title || '') + (f.current ? ' — current: ' + String(f.current) : '') + (f.next ? ' / next: ' + String(f.next) : '')).join('；'))
+    }
+    if (Array.isArray(h.nextItems) && h.nextItems.length) lines.push('接下来：' + h.nextItems.slice(0, 3).join('；'))
+    if (Array.isArray(h.doneSoFar) && h.doneSoFar.length) lines.push('已确认/已完成：' + h.doneSoFar.slice(0, 5).join('；'))
+    if (Array.isArray(h.filesTouched) && h.filesTouched.length) lines.push('涉及文件：' + h.filesTouched.slice(0, 8).join('、'))
+    if (Array.isArray(h.openUnits) && h.openUnits.length) lines.push('未闭合单元：' + h.openUnits.slice(0, 5).map((u) => String(u.title || '') + '（' + (Number(u.overTurns) || 0) + ' turn 未闭合）').join('；'))
+    lines.push('恢复说明：以上来自会话归档（非从零重建）；需要完整原文时用 /progress-resume <seq>。')
+    lines.push('</progress_resume>')
+    return lines.join('\n')
+  }
+
+  /** 一次性注入：本进程每会话只注入一次（首个模型请求；无归档则静默）。 */
+  function resumeContext(sessionId) {
+    if (cfg.archiveInjectOnResume === false) return ''
+    const sid = String(sessionId || '')
+    if (!sid || resumeInjected.has(sid)) return ''
+    resumeInjected.add(sid)
+    try {
+      return renderResumeBlock(loadLatestArchive(sid))
+    } catch (_err) {
+      return ''
+    }
+  }
+
+  /** 保留策略：扫归档根下每个会话目录（含已闲置会话），head/head-1 永不删。 */
+  function pruneAllArchives() {
+    const home = archiveHomeDir()
+    if (!home) return
+    let names = []
+    try {
+      names = fs.readdirSync(archiveRoot(home), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
+    } catch (_err) {
+      return
+    }
+    const keep = Math.trunc(Number(cfg.archiveKeepVersions) || 0) || ARCHIVE_KEEP_VERSIONS
+    const daysValue = Number(cfg.archiveKeepDays)
+    const days = Number.isFinite(daysValue) ? daysValue : ARCHIVE_KEEP_DAYS
+    for (const name of names) {
+      try { pruneArchives(path.join(archiveRoot(home), name), keep, days, now()) } catch (_err) {}
+    }
+  }
 
   // ==========================================================================
   // D. progressAnchor 只读锚点面（service + HTTP 双平面，同一 builder）
@@ -3189,6 +3657,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       persistent: Boolean(unit) && !storageError.includes('失败'),
       // 预留位：prime-memory 关闭槽位尾迹扇出（定性方案见 docs/，本轮恒 null）。
       slotTrail: null,
+      // v0.6.0：会话归档头（只追加字段；ANCHOR_VERSION 保持 1，老 consumer 忽略即可）。
+      archive: archiveViewOf(sessionId),
     }
   }
 
@@ -3203,6 +3673,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     list(atMs) {
       const ids = new Set([...states.keys(), ...taskMap.keys()])
       return [...ids].map((sid) => buildAnchor(sid, finiteNumber(atMs) ?? now()))
+    },
+    // v0.6.0：会话归档读面（CCI 等 consumer 拿 handoff 当「工作预期」）。
+    archive(sessionId) {
+      return archiveViewOf(String(sessionId || ''))
+    },
+    handoff(sessionId) {
+      const view = archiveViewOf(String(sessionId || ''))
+      return view ? view.handoff : null
     },
     subscribe(listener, sessionId) {
       if (typeof listener !== 'function') return () => {}
@@ -3361,6 +3839,106 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           const url = new URL(req.url || '/', 'http://localhost')
           const atMs = finiteNumber(Number(url.searchParams.get('now'))) ?? now()
           sendJson(res, 200, { ok: true, anchor: buildAnchor(sessionId, atMs) })
+        },
+      }),
+    )
+
+    // v0.6.0：会话归档三路由（只读；consumer 按 capability absence 降级读）。
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: ARCHIVE_ROUTES.latest,
+        handler: (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          const sessionId = readSessionId(req)
+          if (!sessionId) {
+            sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' })
+            return
+          }
+          try {
+            const loaded = loadLatestArchive(sessionId)
+            if (!loaded.archive) {
+              sendJson(res, 200, { ok: false, degraded: loaded.degraded === true, reason: loaded.reason })
+              return
+            }
+            sendJson(res, 200, { ok: true, degraded: loaded.degraded === true, archive: loaded.archive })
+          } catch (error) {
+            sendJson(res, 200, { ok: false, degraded: true, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: ARCHIVE_ROUTES.versions,
+        handler: (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          const sessionId = readSessionId(req)
+          if (!sessionId) {
+            sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' })
+            return
+          }
+          try {
+            const dir = archiveDirOf(sessionId)
+            const index = dir ? readIndex(dir) : null
+            if (!index) {
+              sendJson(res, 200, { ok: false, degraded: false, reason: 'missing', versions: [] })
+              return
+            }
+            const url = new URL(req.url || '/', 'http://localhost')
+            const limitRaw = Math.trunc(Number(url.searchParams.get('limit')))
+            const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 100) : 20
+            const versions = index.versions.slice().sort((a, b) => b.seq - a.seq).slice(0, limit)
+            sendJson(res, 200, { ok: true, headSeq: index.headSeq, versions })
+          } catch (error) {
+            sendJson(res, 200, { ok: false, degraded: true, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: ARCHIVE_ROUTES.version,
+        handler: (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          const sessionId = readSessionId(req)
+          if (!sessionId) {
+            sendJson(res, 400, { ok: false, error: '缺少有效的 sessionId' })
+            return
+          }
+          const url = new URL(req.url || '/', 'http://localhost')
+          const seqValue = Math.trunc(Number(url.searchParams.get('seq')))
+          if (!Number.isFinite(seqValue) || seqValue < 1) {
+            sendJson(res, 400, { ok: false, error: 'seq 必须是正整数' })
+            return
+          }
+          try {
+            const dir = archiveDirOf(sessionId)
+            const archive = dir ? readArchiveVersion(dir, seqValue) : null
+            if (!archive) {
+              sendJson(res, 200, { ok: false, degraded: false, reason: 'missing' })
+              return
+            }
+            sendJson(res, 200, { ok: true, degraded: !verifyChecksum(archive), archive })
+          } catch (error) {
+            sendJson(res, 200, { ok: false, degraded: true, error: error instanceof Error ? error.message : String(error) })
+          }
         },
       }),
     )
@@ -3669,6 +4247,43 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     )
   }
 
+  if (commands) {
+    ctx.effect(
+      () =>
+        commands.register({
+          name: 'progress-resume',
+          description: '打印本会话最新（或指定 seq）归档的 handoff，纯文本不写板',
+          input: { hint: '[seq]' },
+          handler: ({ agent, rawInput }) => {
+            try {
+              const sid = sessionOfAgent(agent)
+              const dir = archiveDirOf(sid)
+              const raw = String(rawInput || '').trim()
+              if (/^\d+$/.test(raw)) {
+                const seq = Math.trunc(Number(raw))
+                const archive = dir ? readArchiveVersion(dir, seq) : null
+                if (!archive) return { kind: 'error', text: '找不到 seq=' + String(seq) + ' 的归档' }
+                return { kind: 'success', text: renderResumeBlock({ archive, degraded: !verifyChecksum(archive) }) }
+              }
+              const loaded = loadLatestArchive(sid)
+              if (!loaded.archive) {
+                return {
+                  kind: 'error',
+                  text: loaded.degraded
+                    ? '归档不可读（head 与 head-1 都坏了），不敢当作从零开始；用 /progress 开板后跑一回合重建。'
+                    : '本会话还没有归档（板启用后跑一回合即生成）。',
+                }
+              }
+              return { kind: 'success', text: renderResumeBlock(loaded) }
+            } catch (err) {
+              return { kind: 'error', text: err instanceof Error ? err.message : String(err) }
+            }
+          },
+        }),
+      'progress-union: /progress-resume command',
+    )
+  }
+
   // —— 模型侧 progress_goal_report 工具（报告轮次状态；助手草案不自动调这里）——
   ctx.effect(
     () =>
@@ -3777,6 +4392,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           order: 61,
           text: () => kickoffContext(sessionId),
         })
+        // v0.6.0：重启恢复块——每进程每会话只注入一次（首个模型请求）。
+        const offResume = agent.ctx.systemPrompt.context({
+          name: 'progress-union-resume',
+          order: 59,
+          text: () => resumeContext(sessionId),
+        })
         // 观察块：清单 + 最近输出/动作 + 滞后催办（每请求重建，不累积）
         const offObserver = agent.ctx.systemPrompt.context({
           name: 'progress-union-observer',
@@ -3787,6 +4408,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           offPolicy()
           offContext()
           offKickoff()
+          offResume()
           offObserver()
         }
       },
@@ -3816,6 +4438,17 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }, 'progress-union: agent contexts')
 
   ctx.effect(() => () => {
+    // v0.6.0：插件卸载兜底——所有启板会话同步写一版 reason:'dispose'（不依赖异步 flush）。
+    try {
+      for (const [sid, state] of states) {
+        if (!state || state.enabled !== true) continue
+        const head = archiveHeadCache.get(sid)
+        if (head && Number(head.revision) === Number(state.revision)) continue
+        captureArchive(sid, 'dispose')
+      }
+    } catch (_err) {}
+    for (const timer of archiveTimers.values()) clearTimeout(timer)
+    archiveTimers.clear()
     clearInterval(sweepTimer)
     for (const timer of goalKickTimers.values()) clearTimeout(timer)
     goalKickTimers.clear()

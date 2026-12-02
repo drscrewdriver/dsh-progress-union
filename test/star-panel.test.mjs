@@ -15,7 +15,7 @@ const end = src.indexOf('*/', endMark) + 2 // 含收尾注释，避免残留未�
 const block = src.slice(begin, end)
 const GEN = (block.match(/var STAR_GEN = "([^"]*)";/) || [])[1]
 const NS = (block.match(/var STAR_NS = "([^"]*)";/) || [])[1]
-assert.ok(['v1', 'v2', 'v3'].includes(GEN), 'STAR_GEN 合法: ' + GEN)
+assert.ok(['v1', 'v2', 'v3', 'v4'].includes(GEN), 'STAR_GEN 合法: ' + GEN)
 assert.equal(NS, 'progress-union', 'STAR_NS 固定为 im-union')
 
 // ── 最小 DOM ──
@@ -75,6 +75,7 @@ function find(el, pred, out = []) {
 const K1 = 'dsh.star.progress-union.dismissed'
 const K2 = 'dsh.star.progress-union.v2.dismissed'
 const K3 = 'dsh.star.progress-union.v3.supported'
+const K4 = 'dsh.star.progress-union.v4.supported'
 
 test('star 面板：渲染出 GitHub 仓库链接（各代通用）', () => {
   const { mount } = runPanel('zh')
@@ -146,6 +147,35 @@ if (GEN === 'v3') {
     const { mount } = runPanel('zh', { [K3]: '1' })
     assert.equal(mount.className, 'dsh-star-foot-collapsed', 'v3 收敛态')
     assert.equal(find(mount, (e) => e.className === 'dsh-star-support').length, 0, '收敛后无按钮')
+  })
+}
+
+if (GEN === 'v4') {
+  test('v4：三动作统一描边胶囊 dsh-star-btn；⭐/💬 只跳转不收敛，只有「我已支持」写 v4.supported', () => {
+    const { mount, env } = runPanel('zh')
+    assert.equal(mount.className, 'dsh-star-foot', 'v4 页脚')
+    const isBtn = (e) => (e.className || '').split(' ').includes('dsh-star-btn')
+    const caps = find(mount, isBtn)
+    assert.equal(caps.length, 3, 'v4 三个动作都是胶囊：⭐ / 我已支持 / 💬')
+    const sup = find(mount, (e) => e.className === 'dsh-star-btn dsh-star-support')
+    assert.equal(sup.length, 1, 'v4 一个「我已支持」胶囊按钮')
+    const star = find(mount, (e) => e.tagName === 'a' && (e.textContent || '').includes('⭐'))[0]
+    assert.ok(isBtn(star), '⭐ 是胶囊链接')
+    star.click()
+    assert.equal(env.localStorage.getItem(K4), null, '点 ⭐ 不写 supported')
+    sup[0].dispatch('click')
+    assert.equal(env.localStorage.getItem(K4), '1', '按「我已支持」写 v4.supported')
+  })
+  test('v4：加载即清 v3/v2/v1 三旧键、不迁值', () => {
+    const { env } = runPanel('zh', { [K1]: '1', [K2]: '1', [K3]: '1' })
+    assert.equal(env.localStorage.getItem(K1), null, 'v1 键清')
+    assert.equal(env.localStorage.getItem(K2), null, 'v2 键清')
+    assert.equal(env.localStorage.getItem(K3), null, 'v3 键清')
+  })
+  test('v4：已 supported → 收敛态（仓库地址 + 💬），无「我已支持」按钮', () => {
+    const { mount } = runPanel('zh', { [K4]: '1' })
+    assert.equal(mount.className, 'dsh-star-foot-collapsed', 'v4 收敛态')
+    assert.equal(find(mount, (e) => e.className === 'dsh-star-btn dsh-star-support').length, 0, '收敛后无按钮')
   })
 }
 

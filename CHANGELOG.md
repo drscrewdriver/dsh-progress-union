@@ -2,6 +2,21 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.6.0 (2026-12-02)
+
+**feat(会话归档)：每回合落一版可回放归档 + handoff 规则摘要 + 重启注入一次 —— 「重启不从零理解任务」。新增对外契约面（`./archive` 子路径、三条只读路由、锚点追加 `archive` 字段），按 semver 记为 **minor**；旧 consumer 零改动（`ANCHOR_VERSION` 仍为 1，只追加字段/路由/命令）。**
+
+- **为什么**：板状态本来就在宿主 KV 里（`storages/progress_union/sessions/*.json`），所以「重启从零」不是落盘缺失，而是**没有版本链、没有可读摘要、没有注入**。`persist()` 是覆盖写，只有当前态。
+- **新模块 `archive.js`（零依赖 ESM）**：`ARCHIVE_VERSION=1`、`ARCHIVE_ROUTES`（latest/versions/version）、`ARCHIVE_KEEP_VERSIONS=10`、`ARCHIVE_KEEP_DAYS=7`、`isArchive`（宽松形状）、`archiveLine`、`archiveDir`（`sha256(sessionId)` 前 16 hex）、`archiveVersionPath`（`v000007.json`）、`pickRestoreTarget`（head → head-1 → null）、`computeChecksum/verifyChecksum`（除 checksum 外全字段稳定序列化+`sha256`）、`truncateArchive`（先砍 `doneSoFar` 再砍 `filesTouched`）、`pruneArchives`。
+- **写入面**：`turn/end` 延后一个 `queueMicrotask` 落 `reason:'turn'`（避开宿主 `commit()` 的 `appending` 窗口，CCI 0.17 `manifest-failed` 即此）；`applyChanges` 成功后 200ms 去抖落 `reason:'revision'`（同 revision 已归档则跳过）；`session/disposed` 与插件卸载同步落 `reason:'dispose'`。顺序固定「先版本文件、后 `index.json`」，崩溃最多多一个孤儿版本，索引不脏。
+- **handoff 纯规则**（不调模型）：`objective / doneSoFar / inFlight / nextItems / filesTouched / openUnits / lastTurn`；事件原料来自 `session/event` 的 240 条环形缓冲（只收 tool/assistant/turn/user 四类，不把大 payload 常驻内存）；宿主事件面缺失时降级 `generatedBy:'rules-board-only'`。
+- **恢复**：head checksum 坏 → 自动回退 head-1 且 `degraded:true`；两者都坏 → null + `degraded`，**绝不把「读不到」当「从零开始」**。每实例每会话首个模型请求注入一次 `<progress_resume seq revision reason at>`（objective / 正在做 / 接下来 / 已完成 / 涉及文件 / 未闭合单元 / 恢复说明），之后不再注入；`/progress-resume [seq]` 命令兜底（纯文本，不写板）。
+- **保留策略**：每会话 ≤10 版、只留 7 天内；head 与 head-1 无条件保留（闲置超 7 天收敛到 2 版）；复用既有 4s sweep 定时器、默认 24h 扫一次，磁盘上限约 `10 × 32KB/会话`。
+- **对外面**：`ctx.provide('progressAnchor')` 新增 `.archive(sid)` / `.handoff(sid)`；锚点安装追加 `archive:{seq,revision,at,reason,handoff,degraded}`；HTTP 三路由（非 GET → 405、缺参 → 400、读失败 → 200 `{ok:false,degraded}`）。
+- **配置**（六键，全部 default，老 profile 零迁移）：`archiveEnabled=true`、`archiveKeepVersions=10`、`archiveKeepDays=7`、`archiveHandoffTurns=3`、`archiveInjectOnResume=true`、`archiveMaxBytes=32768`。
+- **R9 失败不阻断**：归档任何失败只写 `state.archiveError`（快照 `archive.error` 回显），绝不阻断板写入、绝不抛到宿主。
+- **测试**：新增 `test/archive.test.mjs`（契约/路径/校验和/原子序/保留策略/裁剪）、`test/archive-restore.test.mjs`（head 坏→head-1→null、三路由 405/400）、`test/archive-inject.test.mjs`（turn 落版/revision 去抖/dispose 兜底/一次注入/degraded 文案/命令/失败不阻断/大板裁剪/sweep prune 接线），全量 **154 条通过**（0.5.14 的 125 条无回归）。
+
 ## 0.5.14 (2026-12-02)
 
 **fix(快捷入口)：`close()` 传的是注册 kind 而不是页签 id —— 0.5.12 起「点头部图标收起，再展开右栏，任务板页签还在」。**

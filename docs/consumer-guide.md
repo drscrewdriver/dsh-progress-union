@@ -198,7 +198,89 @@ const line = anchorLine(anchor)
 if (line) statusBar.text = line
 ```
 
-## 6. 快速自检清单
+## 6. 会话归档与 handoff（0.6.0 新增）
+
+板是「当前态」，归档是「版本链 + 可读摘要」。想让模型/你的插件在会话重启后知道「这任务干到哪、下一步是什么」，读归档的 `handoff`，不要自己从板猜。
+
+### 6.1 三种读法
+
+- **同进程 service**：`ctx.get('progressAnchor').archive(sessionId)` → `{ seq, revision, at, reason, handoff, degraded } | null`；`.handoff(sessionId)` 直接拿 handoff。
+- **锚点里顺带读**：`progressAnchor.get(sid).archive`（只追加字段，可选链读；`ANCHOR_VERSION` 仍是 1）。
+- **HTTP / 外部脚本**：三条只读路由 —— 非 GET → 405，缺 `sessionId` → 400。
+
+```bash
+# 最新一版（含 degraded 标记）
+curl "http://127.0.0.1:<web-port>/progress-union/archive/latest?sessionId=<sid>"
+
+# 版本列表（倒序，limit 默认 20、上限 100）
+curl "http://127.0.0.1:<web-port>/progress-union/archive/versions?sessionId=<sid>&limit=5"
+
+# 指定版本（seq 从 1 起，单调递增）
+curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>&seq=7"
+```
+
+```js
+import { isArchive, ARCHIVE_VERSION, ARCHIVE_ROUTES } from 'dsh-progress-union/archive'
+
+const anchor = ctx.get('progressAnchor')
+if (anchor.version !== 1) return            // 版本握手，不匹配跳过
+const view = anchor?.archive?.(sessionId)   // 0.6.0 之前不存在 → 可选链降级
+if (view && isArchive({ ...view, version: ARCHIVE_VERSION, board: { summary: {} } })) {
+  // view.handoff.objective / inFlight / nextItems / filesTouched
+}
+```
+
+> 路由返回 `{ ok, degraded, archive }`；读不到时 `ok:false`，`degraded:true` 表示 head 坏已回退 head-1，`reason:'missing'` 表示从未归档（不是坏版）。
+
+### 6.2 归档记录形状（`version=1`，字段只追加）
+
+```json
+{
+  "version": 1, "sessionId": "session-…", "seq": 7, "revision": 12,
+  "at": 1756200000000, "reason": "turn|revision|dispose|manual",
+  "task": { "title": "一句话任务名", "goal": { "objective": "", "phase": "active", "roundsStarted": 0 } },
+  "board": {
+    "enabled": true,
+    "summary": { "total": 3, "done": 1, "doing": 1, "todo": 1, "blocked": 0, "percent": 45 },
+    "items": [ { "id": "p_x", "title": "", "status": "doing", "percent": 40, "current": "", "next": "", "order": 1, "unit": "", "targetTurns": 2, "closedAt": 0 } ]
+  },
+  "handoff": {
+    "objective": "一句话任务目标",
+    "doneSoFar": ["…"],
+    "inFlight": [ { "title": "", "current": "", "next": "" } ],
+    "nextItems": ["…"],
+    "filesTouched": ["path"],
+    "openUnits": [ { "id": "p_x", "title": "", "unit": "", "overTurns": 1 } ],
+    "lastTurn": { "turn": 12, "startSeq": 0, "endSeq": 0, "summary": "…" },
+    "generatedBy": "rules|rules-board-only"
+  },
+  "truncated": false,
+  "checksum": "sha256:…"
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `seq` | 每会话单调递增的版本号（头部即 `index.headSeq`）；`/progress-resume <seq>` 用它取历史版 |
+| `revision` | 写入时板的 `revision`——用来对账「注入的归档是否已落后于当前板」 |
+| `reason` | `turn` 回合收尾 / `revision` 改板去抖 / `dispose` 退出兜底 |
+| `handoff.objective` | goal.objective → 板首项标题 → `'未命名任务'` 的规则回退 |
+| `handoff.doneSoFar` | 已完成项（按 `closedAt` 倒序，≤5）+ 最近 turn 的写/命令行（≤3） |
+| `handoff.inFlight` / `nextItems` | doing/blocked 明细（≤6）/ todo 前 3 |
+| `handoff.filesTouched` | 最近 `archiveHandoffTurns` 个 turn 工具调用里的路径（≤12，去重） |
+| `handoff.openUnits` | 非 done 且跨 turn 超过 `targetTurns` 的未闭合单元（≤5） |
+| `handoff.generatedBy` | `rules` 含事件原料；`rules-board-only` 表示宿主事件面缺失、只有板 |
+| `truncated` | 超过 `archiveMaxBytes`（默认 32KB）被裁剪过 |
+| `checksum` | 除自身外全字段的 `sha256`；`verifyChecksum()` 判坏版 |
+
+### 6.3 消费规则
+
+1. **先看 `degraded`**：为 `true` 时必须提示「来自上一版归档，可能落后」，并按当前板（`anchor.revision`）对账后再行动。
+2. **`ok:false` 不是错误**：`missing`（从未归档）静默按无归档处理；只有 `degraded` 才值得提一句。
+3. **归档只读**：写盘由插件在 turn/revision/dispose 三个钩子完成；consumer 不得代写，也不要直接改 `index.json`。
+4. **别把 handoff 当全文**：它是有界的规则摘要，需要完整原文时读 `board.items` 或宿主 session log。
+
+## 7. 快速自检清单
 
 - [ ] 先用 `ANCHOR_VERSION` 握手，不等就跳过
 - [ ] 同进程读包在 try/catch 里，服务缺席静默降级
@@ -208,3 +290,5 @@ if (line) statusBar.text = line
 - [ ] `board.enabled=false` 当正常状态
 - [ ] 新增字段可选链读取，缺失容忍
 - [ ] ETA 缓存不超过 `staleMin`
+- [ ] 归档读不到时先看 `degraded` / `reason`，不要把 `missing` 当坏版
+- [ ] 归档路径用 `ARCHIVE_ROUTES`，`handoff` 只读不写
