@@ -2,6 +2,29 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.6.2-rc.1 (2026-12-02)
+
+**fix(resume)：冷启动从归档回灌板 —— 意外中止后任务记录与版本号不再从 0 重开。**
+
+- **现象**：进程被强杀 / 宿主崩溃 / 换 `DSH_HOME` 后重开同一会话，板里任务全没了、`revision` 回到 0，模型收到「进度板当前为空，先建 2–5 项」把整份计划重建一遍。
+- **根因**：`ensureState()` 只管 KV，KV 缺失就造空板；`kickoffContext()` 看到 `items.length === 0` 就发「为空」；归档里的 `items`/`revision` 从来没被拿来回灌（0.6.0 只把它渲染成一次性的 `<progress_resume>` 文本）。
+- **修复**：新增导出纯函数 `mergeArchiveIntoState(state, archive, atMs)`——板为空或归档 `revision` 更新时回灌 `items` 与 `revision`（取 max，**单调不回头**），并接续 `board.enabled`（归档只可能由已开板会话写出）；`ensureState()` 末尾接 `hydrateOnce()`（每会话每进程只读一次盘，回灌即落盘并同步 `archiveHeadCache`）。
+- **模型侧**：`kickoffContext()` 改走 `ensureState()`（模型请求可能早于面板轮询），新增「已从上一版会话归档接续（归档 vN · rev N · HH:MM，共 N 项）…不要从 0 重建计划」分支 + `restoredNudged`（同进程只催一次）；`renderResumeBlock(loaded, state)` 追加「板已按本归档回灌，直接沿用」行。
+- **顺带修**：`captureArchive()` 末尾 `void persist()`——`archiveSeq` 不再只写内存（线上出现 record `1` / index `3` 的漂移）。
+- **面板**：快照新增 `restoredFrom{seq,revision,at,reason,degraded,items}`，标题下渲染虚线来源行「已从归档 v3 · rev 27 恢复，共 5 项」，用户能分辨「接续板」与「新板」。`emptyState` 补 `restoredFrom:null`，老记录零迁移（读取处一律 `isObject` 判空）。
+- **约束**：不改 `archive.js` 契约（`ARCHIVE_VERSION` 仍为 1）、不改 `ANCHOR_VERSION`；`archiveEnabled=false` 时回灌完全关闭；回灌异常只吞掉，绝不阻断板。
+- **测试**：新增 `test/restore-hydrate.test.mjs`（9 条：KV 缺失回灌 / 再写一次 rev+1 / KV 落后采用归档 / KV 不落后不回灌 / 关档不回灌不写盘 / head 坏降级 / kickoff 文案唯一 / `archiveSeq` 落盘 / 老记录无字段），`client.test.mjs` +2 条；全量 **154 → 165 条通过**。反向验证：把 `adopted` 强制 `false` → 新增用例红 2 条，还原后全绿。
+
+## 0.6.1 (2026-12-02)
+
+**chore(release)：star 面板 v4 收口 —— 三动作描边胶囊 + `v4.supported` 键，自 `0.6.1-rc.1` 晋级（行为无新增）。**
+
+- 收口版：只改版本号与本文档，0.6.1-rc.1 起的行为原样晋级（commit `3585e15`）。
+
+## 0.6.1-rc.1 (2026-12-02)
+
+**feat(star 面板 v4)：三动作改为描边胶囊按钮 `dsh-star-btn`，收敛键换代 `v4.supported` 并清掉 v3/v2/v1 旧键。**（据 git 历史 `a764ef6` 补写）
+
 ## 0.6.0 (2026-12-02)
 
 **feat(会话归档)：每回合落一版可回放归档 + handoff 规则摘要 + 重启注入一次 —— 「重启不从零理解任务」。新增对外契约面（`./archive` 子路径、三条只读路由、锚点追加 `archive` 字段），按 semver 记为 **minor**；旧 consumer 零改动（`ANCHOR_VERSION` 仍为 1，只追加字段/路由/命令）。**
