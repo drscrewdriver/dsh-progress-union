@@ -179,3 +179,12 @@ test('0.6.2：面板来源行只在 snapshot.restoredFrom 存在时渲染', () =
   assert.match(src, /snapshot\?\.restoredFrom\s*\n?\s*\? h\(/, '渲染必须由 restoredFrom 门控')
   assert.match(src, /replace\('\{seq\}', String\(snapshot\.restoredFrom\.seq\)\)/, 'seq 未注入')
 })
+
+test('0.6.3：提示卡与用量条间距成体系，且不再出现负 margin', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.doesNotMatch(src, /margin:\s*-4px/, '不得再有负上边距（用量条顶进提示卡的根因）')
+  assert.match(src, /\.pb-llm \{[^}]*margin: 10px 0 12px/, '.pb-llm 下边距必须 12px')
+  assert.doesNotMatch(src, /\.pb-llm \{[^}]*margin: 10px 0 0[;}]/, '旧的 0 下边距必须消失')
+  assert.match(src, /\.pb-side > \.pb-usage \{[^}]*margin: 0 0 12px/, '用量条上边距必须归零')
+  assert.match(src, /\.pb-side > \.pb-llm \+ \.pb-side-error \{ margin-top: 12px; \}/, '同类块相邻补 12px')
+})

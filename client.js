@@ -708,8 +708,9 @@ window.__ModuleLoader__.load({
         flex: none; padding: 3px 8px; border: 1px solid var(--dsw-alias-border-l1);
         border-radius: 999px; background: var(--dsw-alias-bg-layer-1);
       }
+      /* v0.6.3：负上边距会把用量条顶进上方黄色提示卡的下边框（截图实测 0 间距）。 */
       .pb-side > .pb-usage {
-        margin: -4px 0 12px; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l1);
+        margin: 0 0 12px; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l1);
         border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-1);
       }
       .pb-live { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
@@ -820,7 +821,8 @@ window.__ModuleLoader__.load({
       .pb-footer span { white-space: nowrap; }
       .pb-sep { opacity: .45; }
       .pb-blocked-hint { margin: 0 0 8px; color: var(--dsw-alias-state-warn-primary); font-size: 12px; }
-      .pb-llm { margin: 10px 0 0; padding: 10px 12px; border: 1px solid rgba(217,119,6,.35); border-left: 3px solid #d97706; border-radius: 8px; background: rgba(217,119,6,.06); }
+      /* v0.6.3：提示卡下边距 12，与用量条上边距 0 成对——相邻块最小间距 >= 8px，且不出现负 margin。 */
+      .pb-llm { margin: 10px 0 12px; padding: 10px 12px; border: 1px solid rgba(217,119,6,.35); border-left: 3px solid #d97706; border-radius: 8px; background: rgba(217,119,6,.06); }
       .pb-llm-off { opacity: .92; }
       .pb-llm-title { font-size: 12px; font-weight: 650; }
       .pb-llm-line { margin-top: 4px; font-size: 12px; line-height: 1.5; }
@@ -907,6 +909,7 @@ window.__ModuleLoader__.load({
         margin: 0 0 12px; padding: 6px 9px; border: 1px dashed var(--dsw-alias-border-l1);
         border-radius: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45;
       }
+      .pb-side > .pb-llm + .pb-side-error { margin-top: 12px; }
       .pb-side-section { margin-top: 15px; }
       .pb-side-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--dsw-alias-label-secondary); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
       .pb-side-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); padding: 9px 10px; }
