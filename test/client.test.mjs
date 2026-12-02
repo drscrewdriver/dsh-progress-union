@@ -170,3 +170,12 @@ test('W4: 侧栏顶部不再画自带的 全面展开/收起/完整面板 按钮
   assert.doesNotMatch(src, /t\('sideFull'\)|t\('sideHalf'\)|t\('sideCollapse'\)/, '三个死按钮的文案不得残留')
   assert.doesNotMatch(src, /toggleFullscreen/, '注入面不得再传全屏切换')
 })
+
+test('0.6.2：面板来源行只在 snapshot.restoredFrom 存在时渲染', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /\.pb-side-restore \{/, '来源行样式缺失')
+  assert.match(src, /sideRestore: '已从归档 v\{seq\} · rev \{revision\} 恢复，共 \{n\} 项'/, 'zh 文案缺失')
+  assert.match(src, /sideRestore: 'Restored from archive/, 'en 文案缺失')
+  assert.match(src, /snapshot\?\.restoredFrom\s*\n?\s*\? h\(/, '渲染必须由 restoredFrom 门控')
+  assert.match(src, /replace\('\{seq\}', String\(snapshot\.restoredFrom\.seq\)\)/, 'seq 未注入')
+})
