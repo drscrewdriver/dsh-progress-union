@@ -2,6 +2,59 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.0 (2026-12-04)
+
+**feat(release)：下载感知 + 下载子进度条 + 侧边栏 LLM 任务操作 + 重大变更落输入队列 + 工序可解释，五项能力正式转正（rc.1→rc.3 阶梯收口）。**
+
+- **R1 下载软感知**：`classifyDownload(name, argsRaw)` 识别 clone/pull/curl/wget/npm/pip/docker 拉取类动作，只进观察块与催办语料，**绝不拦截、不改写工具调用**；`snapshot.download` 携带 `{active,name,target,bytes,elapsedMs,basis,inBackground}`。
+- **R2 下载子进度条**：输入框迷你条在主条下方多一行子条，真值全部来自**自解析 `tool/result` 标准输出**（`parseProgress` 解 `NN%` / `x/y MiB` / Cloning into… / Receiving objects），零跨插件依赖；解不出真值时走 `elapsed` 斜条纹 + 已用时长，**绝不用随机数假扮百分比**。
+- **R3 侧边栏 LLM 任务操作**：`ProgressSidePanel` 内 `LlmOpsBlock`（provider/model 双下拉 + 四按钮）→ `POST /progress-union/ops`，细化拆分/按指令改板/问询/校验四 op 共用一条 `callAssistant → parseProposal → validateBoard → applyChanges(origin:'ops')` 通道；**不新开顶级标签、不注册槽位、零新增依赖**，落盘回执经 `applyRemoteSnapshot` 就地刷板。
+- **R4 重大变更落输入队列**：`maybeNotifyMajorChange` 在 add/remove/order 型结构变更后把提醒递进 inbox——`running` → `agent.steer`（next-step 黄档可见可编辑），空闲 → `agent.followup`；正文裹 `<progress-major-change rev="N">`，同 rev 不重投、同回合只提一次。
+- **R5 工序可解释**：`describeToolStep`/`glossCommand` 规则表（约 70 条命令首词 + 文件类 + `apply_patch` 反推 + `run_code` 递归解 PTC 内层）让观察块「最近动作」行从 `Bash×3` 变成 `Bash 跑测试 → 结果：233 passed`；`toolGloss.enabled=false` 逐字退回 0.6.x 文案。**不注册 act、不挂 tools.guard、不做 autoEventize**，与 dsh-better-tooluse 无任何运行期关系。
+- **0.7.0 收口修复（真机实测偏差）**：面板新增任务后 `dsh-input-traffic` 里出现**两条同文排队条目**——客户端 `wakeAgent` 与 R4 服务端提醒是两条独立通道。`applyChanges` 现在回传 `notified`（`/action` 与 `/ops` 回执一并带上），客户端改为 `if (addedTitles.length > 0 && body.notified !== true)` 才补发 wake，**同一次改板在队列里只留一条**；服务端没落队列（关板/无活 agent/开关关掉）时 wake 行为与 0.6.x 完全一致，不退化。
+- **文档**：README 新增五小节（下载类感知 / 下载子进度条 / 侧边栏 LLM 任务操作 / 重大变更落输入队列 / 工序可解释），逐节写明「与 dsh-better-tooluse 无运行期关系、零新增依赖、不注册 act」。
+- **测试**：五个新文件 `test/download-classify.test.mjs`、`test/parse-progress.test.mjs`、`test/tool-gloss.test.mjs`、`test/ops.test.mjs`、`test/major-change-notice.test.mjs`，加 `test/client.test.mjs` 扩写（源码级契约 + 真调用渲染）；`npm test` **233 pass / 0 fail**（0.6.3 基线 165 → +68），零回归。装机侧：沙箱 profile 换钉后产物哈希与仓内一致（LF 归一），`/ops/providers` 返回 2 个 provider，面板四按钮与双下拉实测可用，队列条目可编辑可删除。
+
+## 0.7.0-rc.3 (2026-12-04)
+
+**feat(ops)：侧边栏板内 LLM 任务操作（R3）+ 重大变更落输入队列（R4）——不新开顶级标签、零新增依赖。**
+
+- **新增导出纯函数** `validateBoard(input)`：接受 `[{...}]` 或 `{items:[...]}`，**绝不抛错**。硬错（项数 >60、缺/过长 title（>180）、`status` 不在枚举、`percent` 越界、`done` 但 round(pct)≠100、`order` 非数字）拦下不写；可疑但可写的只进 warnings（空板、重复 title、order 重复、同时 doing 多项）。它同时是 `/ops` 落盘前的最后一道闸。
+- **`GET ${ROUTE_BASE}/ops/providers`**：口径照 prime-memory——先 `ctx.llm.listProviders()`（退 `llm` 服务），映射成 `{id,label,models[]}`，再取 `ctx.get('agentDefaultModel')?.currentSelection?.()` 当默认选中；宿主没给服务时**退回空数组而不是 500**，`default` 退设置页里的 `assistant.provider/model`。路由只挂 union 主前缀，非 GET 返 405。
+- **`POST ${ROUTE_BASE}/ops`** `{sessionId,op,question?,provider?,model?}`：四 op 共用一条 `callAssistant → parseProposal → applyChanges` 通道（**零新增依赖、不新开标签**）。`refine`（细化拆分）/`mutate`（按指令增删改排序）落盘；`ask` 只回文本、模型硬塞 changes 也不写；`validate` 纯本地跑，**一次 token 都不花**。护栏：改动截 8 条、未知 id 与空 title 直接丢弃；参数不合法/辅助模型未配置 → 400 且板 revision 不动；模型答非 JSON → 502 且板不动。新增 `OPS_REFINE_SYSTEM` / `OPS_MUTATE_SYSTEM` / `OPS_ASK_SYSTEM` 三个严格 JSON system 常量（要求只输出对象、不写围栏、排序用 0-based `order`）；喂给模型的板**必带项 id**（`<progress-board ids="true">`），否则它无法指认 edit/remove 目标。
+- **`origin:'ops'` 新增值**：`noteBoardWrite` 将 `ops` 与 `observer`/`assistant` 同列，**侧边栏的 LLM 操作不算「主模型刚刚同过步」**（`stepsSinceModel` 不归零，催办不会被静拂）。
+- **R4 重大变更落队** `maybeNotifyMajorChange(sid, records, rev)`：仅 `add`/`remove`/`order` 字段变更触发（`current`/`percent`/`status` 不算）。正文裹 `<progress-major-change rev="N">`，内含变更行（`+ 新增：` / `- 删除：` / `↕ 排序：（from → to`）+ 当前清单 + 「不要按旧顺序推进；动手前先用 progress_update 对账」，所以模型不用重新拉板。`agent.status==='running'` → `agent.steer(msg)`（本回合 next-step，在 dsh-input-traffic 里进黄档）；空闲 → `agent.followup(msg)`。消息 `role:'user'` + `source:{kind:'user',producer:'dsh-progress-union',rev}`，正对 `isHumanSteer(row)`（`source.kind` 为 `undefined|'user'`）的黄档渲染条件。**两层去重**：同 rev 不重投（`obs.noticeRev`）+ 同回合只提一次（`turn/start` 使 `obs.turnSeq += 1`，新回合才能再提）；`notifyMajorChanges=false`、关板、无活 agent 均零发；`steer` 抛错只记日志且**绝不退回 `followup` 补发**（避免同一次改板出现两条队列消息）。调用点在 `applyChanges` 的 revision 变更块尾部包 try/catch，提醒失败连带不会让改板失败。
+- **面板（client.js）**：`ProgressSidePanel` 在 AddTask 与页脚之间新增 `LlmOpsBlock`——provider/model 双 `select`（拉 `/ops/providers`，默认项为「沿用设置页」）+ 单行输入 + 细化拆分/按指令改板/问询/校验四按钮 → `POST /ops` → 回执里的 `snapshot` 经 `applyRemoteSnapshot` 就地刷板并 `broadcastProgress`（不额外 GET）。只挂一处、`sidebarRightTabs` 零动，**确认不新开顶级标签**。样式 `.pb-ops*` 全走 `--dsw-alias-*` 令牌（brand/error/warn 三档左边线），无硬编 hex/rgb；760px 收掉提示文案，520px 下拉竖排。新增 zh/en 各 15 个 `ops*` 键。
+- **测试**：新增 `test/ops.test.mjs`（14 例，含「ops 落盘后观察块仍报 `synced="N 步前"`」）与 `test/major-change-notice.test.mjs`（9 例：idle→followup / running→steer 不排 followup / 非结构性零发 / 同回合合并 / 新回合可再提且 rev 不重 / 开关与关板零发 / 无活 agent 与 steer 抛错只吞不炸 / 不叠加催办队列）；`test/client.test.mjs` 扩 5 例（`opsOutcome` 从源码抠出真跑 + 不新开标签/令牌/双语成对源码断言）。`npm test` 232 pass / 0 fail（rc.2 的 204 → +28），零回归。
+
+## 0.7.0-rc.2 (2026-12-04)
+
+**feat(gloss+ui)：下载子进度条落到输入框迷你条，工序可解释三层上线（R2 展示面 + R5）——真值全部自解析，零跨插件依赖。**
+
+- **子进度条（client.js）**：`ProgressDock` 在主条行（`.pb-dock-row`）之后、展开列表之前渲染 `downloadRow(snapshot.download, t)`。两档形态严格对应后端 `basis`：`stdout` / `board` 才画实际填充宽度并显示百分比；`elapsed`（只有动作记录、没有真值）走 `indeterminate` 斜条纹 + 已用时长，**绝不拿随机数或驻留 100% 假扮百分比**。后台下载追加 warn 色徽标（`.pb-badge-bg`），悬停 title 拼「动作 · 目标 · 字节 · 耗时 · 真值来源」。
+- **窄屏与动效**：`@media (max-width: 760px)` 去掉左缩进、限名称宽、隐去时长；`520px` 整行收起，不给主条添高度。条纹动画受 `prefers-reduced-motion: reduce` 关闭。配色全部走 `--dsw-alias-*` 宿主令牌（含 `color-mix`），无硬编 hex/rgb，皮肤切换不失配（延续 0.6.x 的 `--dsw-alias-bg-base` 前景区分纪律）。
+- **关板不渲染**：`downloadRow` 首行 `if (!dl || dl.active !== true) return null` —— 后端在板关闭、`download.showSubBar=false` 或记录过期时不下发 `download`，浏览器半不留空行，迷你条高度逐字等于 0.6.x。
+- **R5 层 1（可解释规则表）**：新增导出纯函数 `describeToolStep(name, argsRaw, maxLen)` 与 `glossCommand(command)`。命令型工具按**首段首词**二跳分派（`git clone`→克隆仓库、`npm ci && npm test`→按锁文件装依赖、`docker build`→构建镜像、`npx create-vite`→临时跑 create-vite），另有约 70 条首词表覆盖 ls/cat/grep/curl 等；文件类走参数名并只留路径末段；`apply_patch` 从 `*** Update File:` / `+++ b/x` 反推被改文件；`run_code` 递归解 `tools.xxx(` 出「PTC 内层 shell+read」；`act` 包装先 `unwrapAct` 解一层。猜不出退回 `key=value`（单值截 24），全空返回空串——沿用 `filePathOf` 的「拿不到就不记」纪律，不写「执行了一个操作」这类空话。
+- **R5 层 2（结果回显）**：`recordTool` 给 `o.tools[]` 附 `gloss` 与 `cid`；`tool/result` 到达时 `attachToolResult()` 按 callId 对齐（缺失则退化为 120s 窗口内最后一条未挂结果的动作）写 `result = resultDigest(text, failed)`（≤60 字，区分 `结果：` / `失败：` / `失败（无输出）`，且不覆盖 `lastToolError`）。观察块「最近动作」行、todo 校对输入、助手审查输入三处统一走 `toolLabel()`，形如 `Bash 跑测试 → 结果：188 passed in 6.4s`。
+- **R5 层 3（叙述纪律）**：`systemPrompt.context` 观察块尾部追加一行静态纪律 `▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」`，`toolGloss.softNarrate=false` 可关；**不做 pre-step 逐条注入、不注册 act、不挂 tools.guard、不做 autoEventize**（grep 复核），与 dsh-better-tooluse 无任何运行期关系、零新增依赖。
+- **退回保证**：`toolGloss.enabled=false` 时三处渲染逐字退回 0.6.x 的 `name×count → name` 串（新用例按 0.6.x 原算法重算后逐字节比较）。
+- **locales**：client.js 内联 zh/en 两份字典各补 11 个 `dl*` 键（`dlDownload/dlInstall/dlClone/dlPull/dlUnnamed/dlBackground/dlSecUnit/dlMinUnit/dlBasisStdout/dlBasisBoard/dlBasisElapsed`），用例断言两字典成对出现。
+- **测试**：新增 `test/tool-gloss.test.mjs`（11 例）+ `test/client.test.mjs` 扩 5 例（子条三档形态与关板门控走**真调用**：从源码抠出 `downloadRow` 在 stub `h/t` 下实际渲染，而非只做源码正则）；`npm test` 204 pass / 0 fail（rc.1 的 188 → +16），零回归。
+
+## 0.7.0-rc.1 (2026-12-04)
+
+**feat(download)：下载类软感知与进度真值数据面（R1 + R2 后端）——只识别与催办，绝不拦截工具。**
+
+- **新增导出纯函数** `classifyDownload(name, argsRaw)`：安装器词表（npm/pnpm/yarn/bun/pip/uv/conda/brew/cargo/go/dotnet/mix/composer）只认 `install|add|i|ci|clone|fetch|pull` 等**真产生网络拉取**的动词，显式排除 `test|run|ls|list|view|freeze|build`；`git clone`、`docker pull`、`curl -O`、`wget`、`npx` 走各自分支；`--dry-run` 段不记；后台线索取独立 `&` / `nohup` / `--detach` / `detached` 参数 / 后台执行器工具名。猜不出目标一律返回 `null`，沿用 `filePathOf` 的「拿不到就不记」纪律。
+- **新增导出纯函数** `parseProgress(name, resultText)` → `{percent, bytesDone, bytesTotal} | null`：覆盖 wget/curl 的 `45%` 与 `12.3MB/27.8MB`、`45.2 kB of 1.2 MB`、pip/uv 的单尾单位 `75.2/128.6 MB`、括号里的总量 `Downloading numpy (12.6 MB)`、git 的 `Receiving objects: 62%`、pnpm 的 `[3/12] Installing` 步数比（仅下载语境采信）。前置逆序断言挡掉 `zip45%` / `-12%` / `150%`；**无命中返回 null，绝不臆造数值**。
+- **两函数开头统一 `unwrapAct(name, argsRaw)`**（一层解包 `{tool, input}`），使 `act` 包装下的下载也能识别。**不注册 act、不挂 tools.guard、不做 autoEventize**：本插件仍然只是观察者。
+- **配置面**（逐叶子 `volatile`，设置页改完即生效）：`download.{enabled,ttlMs:480000,showSubBar,markBackground}`、`toolGloss.{enabled,softNarrate,maxLen:46}`、`notifyMajorChanges`；`download.enabled=false` 时观察块与快照逐字退回 0.6.x。
+- **订阅面**：`session/event` 新增 `tool/result` 分支→`recordToolResult()`，把 `data.message` 文本压平取**尾部 400 字**写 `obsOf(sid).lastResult`，按 callId/ttl 对齐后驱动 `parseProgress` 写 `downloadGuess`。归档侧的 `interesting` 白名单**刻意不收** `tool/result`（工具输出是大 payload），真值只走观察者单值字段 → 长会话下 observers 内存仍有界。
+- **快照**：`publicSnapshot` 追加 `download`（8 键：`active/basis/kind/target/percent/bytes/background/elapsedSec`），真值优先级 `stdout` > 板项 `board` > 只有动作记录的 `elapsed`；过期或跑满 100% 驻留 30 秒后整块清掉。`items[]` 追加 `isDownload`。`ANCHOR_VERSION` 仍为 1，只追加字段。
+- **观察块**：下载进行中追加 `⬇ 下载中：<target>（45% · 12.3MB/27.8MB · 后台）` 行；板上没有对应 doing 下载项时再追一条催办子句。关板/全完成仍返回空串。
+- **发布卫生**：上一版遗留的 `dsh.plugin.json` 与 `STAR_VERSION` 双清单漂移已归位（0.6.3），本次三处同步写 `0.7.0-rc.1`；`publishConfig.tag` 临时置 `rc`（避开包门禁 V4），正式版改回 `latest`。另补 `dsh.client.inject` 五个 `@deepseek-ai/dsh-client-*` 的 **optional peerDependencies**（照 dsh-brief-sidebar 先例，范围同 `engines.dsh`）——长期挂着包门禁 V3 的漏配检测，现在转绿。
+- **测试**：新增 `test/download-classify.test.mjs`（14 条：命中/误判边界/后台线索/act 透传/观察块接线/快照三档）与 `test/parse-progress.test.mjs`（9 条：六类工具样本出真值，无进度行一律 null）；全量 **165 → 188 条通过**，0.6.x 基线零回归。
+
 ## 0.6.3 (2026-12-02)
 
 **feat(panel)：黄色提示卡与「本会话语用量」条不再互相压边 —— 面板上下间距成体系。**

@@ -188,3 +188,185 @@ test('0.6.3：提示卡与用量条间距成体系，且不再出现负 margin',
   assert.match(src, /\.pb-side > \.pb-usage \{[^}]*margin: 0 0 12px/, '用量条上边距必须归零')
   assert.match(src, /\.pb-side > \.pb-llm \+ \.pb-side-error \{ margin-top: 12px; \}/, '同类块相邻补 12px')
 })
+
+// ── 0.7.0 rc.2 / Phase 4：下载子进度条（R2 展示面）──────────────────────
+
+// 把 client.js 里的 downloadRow 抠出来在 vm 外单跑一次：源码正则只能证明「写了」，
+// 真调用才能证明「关板时返回 null、无真值时不吐假百分比」。
+function loadDownloadRow() {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('function downloadRow(dl, t) {')
+  assert.ok(start > 0, 'downloadRow 助手必须存在')
+  const end = src.indexOf('\n    }\n', start)
+  assert.ok(end > start, 'downloadRow 函数体必须能定界')
+  // eslint-disable-next-line no-new-func
+  return new Function('h', 't', `${src.slice(start, end + 6)}\nreturn downloadRow`)(
+    (...args) => ({ __el: args }),
+    (key) => key,
+  )
+}
+
+test('rc.2：子条渲染门控——后端不下发 download 时整行不渲染', () => {
+  const downloadRow = loadDownloadRow()
+  const t = (k) => k
+  assert.equal(downloadRow(undefined, t), null, 'snapshot 无 download 键（关板/showSubBar=false/过期）必须不渲染')
+  assert.equal(downloadRow(null, t), null)
+  assert.equal(downloadRow({ active: false, basis: 'stdout', percent: 50 }, t), null, 'active=false 必须不渲染')
+})
+
+test('rc.2：真值档（stdout/board）画实际宽度并显示百分比', () => {
+  const downloadRow = loadDownloadRow()
+  const row = downloadRow({ active: true, basis: 'stdout', percent: 42.6, kind: 'install', target: 'zod', elapsedSec: 8 }, (k) => k)
+  assert.ok(row && row.__el, '子条必须产出元素')
+  const [, attrs, ...kids] = row.__el
+  assert.equal(attrs.className, 'pb-dock-dl')
+  assert.match(String(attrs.title), /dlInstall \u00b7 zod/, '悬停提示需带动作与目标')
+  const cls = (n) => (n && n.__el ? String(n.__el[1].className) : '')
+  const bar = kids.find((n) => cls(n).indexOf('pb-dock-dl-bar') === 0)
+  assert.ok(bar, '必须画进度条')
+  assert.equal(cls(bar), 'pb-dock-dl-bar', '有真值时不得加 indeterminate')
+  assert.equal(bar.__el[2].__el[1].style.width, '43%', '填充宽度取整百分比')
+  const pctNode = kids.find((n) => cls(n) === 'pb-dock-dl-pct')
+  assert.ok(pctNode && pctNode.__el[2] === '43%', '百分比文本只在真值档出现')
+})
+
+test('rc.2：elapsed 档禁假百分比，走 indeterminate 条纹 + 已用时长；后台加徽标', () => {
+  const downloadRow = loadDownloadRow()
+  const row = downloadRow({ active: true, basis: 'elapsed', kind: 'clone', target: 'repo.git', elapsedSec: 125, background: true }, (k) => k)
+  const [, , ...kids] = row.__el
+  const cls = (n) => (n && n.__el ? String(n.__el[1].className) : '')
+  const bar = kids.find((n) => cls(n).indexOf('pb-dock-dl-bar') === 0)
+  assert.equal(cls(bar), 'pb-dock-dl-bar indeterminate', '无真值必须走条纹档')
+  assert.equal(bar.__el[2].__el[1], undefined, '无真值不得写内联 style（假百分比）')
+  assert.equal(kids.some((n) => cls(n) === 'pb-dock-dl-pct'), false, '无真值不得出现百分比')
+  const badge = kids.find((n) => cls(n) === 'pb-badge-bg')
+  assert.ok(badge && badge.__el[2] === 'dlBackground', 'background=true 必须出徽标')
+  const time = kids.find((n) => cls(n) === 'pb-dock-dl-time')
+  assert.equal(time.__el[2], '2 dlMinUnit', '>=60s 换算成分钟')
+})
+
+test('rc.2：子条样式全走宿主令牌，且挂在主条行之后、展开区之前', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const cssStart = src.indexOf('.pb-dock-dl {')
+  const cssEnd = src.indexOf('.pb-side {')
+  assert.ok(cssStart > 0 && cssEnd > cssStart, '子条样式块必须在侧栏样式之前')
+  const css = src.slice(cssStart, cssEnd)
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}/, '子条样式不得硬编十六进制色')
+  assert.doesNotMatch(css, /rgba?\(/, '子条样式不得硬编 rgb 色（皮肤切换会失配）')
+  assert.match(css, /var\(--dsw-alias-brand-primary\)/, '填充色必须用主色令牌')
+  assert.match(css, /\.pb-badge-bg \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '后台徽标必须用 warn 令牌')
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, '条纹动画必须尊重「减少动效」')
+  assert.match(src, /\.pb-dock-dl \{ margin-left: 0; \}/, '760px 段需去掉左缩进')
+  assert.match(src, /@media \(max-width: 520px\) \{\s*\.pb-dock-dl \{ display: none; \}/, '极窄屏整行收起')
+  const rowIdx = src.indexOf("{ className: 'pb-dock-row' }")
+  const dlIdx = src.indexOf('downloadRow(snapshot.download, t),')
+  const expIdx = src.indexOf('expanded\n            ? h(', dlIdx)
+  assert.ok(rowIdx > 0 && rowIdx < dlIdx && dlIdx < expIdx, '子条必须渲染在主条行之后、展开列表之前')
+})
+
+test('rc.2：子条文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const keys = ['dlDownload', 'dlInstall', 'dlClone', 'dlPull', 'dlUnnamed', 'dlBackground', 'dlSecUnit', 'dlMinUnit', 'dlBasisStdout', 'dlBasisBoard', 'dlBasisElapsed']
+  for (const k of keys) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+})
+
+// ── rc.3：侧边栏「LLM 操作」小块（R3）────────────────────────────────────
+
+/** 把 opsOutcome 从 client.js 里抠出来真跑：它是纯函数（不依赖 React hooks）。 */
+function loadOpsOutcome() {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('function opsOutcome(t, json) {')
+  assert.ok(start > 0, 'opsOutcome 必须存在')
+  const end = src.indexOf('\n    }\n', start)
+  assert.ok(end > start, 'opsOutcome 函数体必须能定界')
+  return new Function('t', `${src.slice(start, end + 6)}\nreturn opsOutcome`)(
+    (key) => key,
+  )
+}
+
+test('rc.3：opsOutcome 把 validate 回执压成文本，ok/warning/error 三档颜色分开', () => {
+  const outcome = loadOpsOutcome()
+  const t = (key) => key
+  const clean = outcome(t, { op: 'validate', validation: { ok: true, count: 3, errors: [], warnings: [] } })
+  assert.equal(clean.kind, 'ok')
+  assert.equal(clean.text, 'opsValidOk · 3 opsItemsUnit')
+  const warned = outcome(t, { op: 'validate', validation: { ok: true, count: 2, errors: [], warnings: ['空板：没有任何任务项'] } })
+  assert.equal(warned.kind, 'warn', '可疑但可写 → warn 档，不能当成错误')
+  assert.match(warned.text, /空板/)
+  const bad = outcome(t, { op: 'validate', validation: { ok: false, count: 4, errors: ['项数 4 超过上限'], warnings: [] } })
+  assert.equal(bad.kind, 'bad')
+  assert.match(bad.text, /opsValidBad/)
+  assert.match(bad.text, /项数 4 超过上限/)
+})
+
+test('rc.3：opsOutcome 对 refine/mutate/ask 只回文本，没落地也不冒充成功', () => {
+  const outcome = loadOpsOutcome()
+  const t = (key) => key
+  const refined = outcome(t, { op: 'refine', answer: '已拆成两步', changes: [{ id: 'a' }], warnings: [] })
+  assert.equal(refined.kind, 'ok')
+  assert.equal(refined.text, '已拆成两步')
+  const empty = outcome(t, { op: 'mutate', answer: '', changes: [], warnings: [] })
+  assert.equal(empty.text, 'opsNoChanges', '模型没给出可落地改动必须直说')
+  const warned = outcome(t, { op: 'ask', answer: '只有 1 项在做', changes: [], warnings: ['同时 doing 2 项'] })
+  assert.equal(warned.kind, 'warn')
+  assert.equal(warned.text, '只有 1 项在做\n同时 doing 2 项')
+})
+
+test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不动路由面', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /fetch\(`\$\{API\}\/ops\/providers`/, 'provider 下拉必须拉宿主面，不在客户端写死')
+  assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '四个动作统一走 POST /ops')
+  assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],\s*\['validate', 'opsValidate'\],/, '恰好四个动作，不多不少')
+  // 不新开顶级标签：只允许在 ProgressSidePanel 里渲染一次，且不能新增任何 tab/slot 注册
+  const panelStart = src.indexOf('function ProgressSidePanel(props) {')
+  const panelEnd = src.indexOf("inject: ['slots', 'locale'", panelStart)
+  assert.ok(panelStart > 0 && panelEnd > panelStart, 'ProgressSidePanel 边界必须可定界')
+  assert.equal((src.match(/h\(LlmOpsBlock, \{/g) || []).length, 1, '操作块只挂一处（侧栏面板内）')
+  const usage = src.indexOf('h(LlmOpsBlock, {')
+  assert.ok(usage > panelStart && usage < panelEnd, '操作块必须渲染在 ProgressSidePanel 内部')
+  assert.ok(src.indexOf('function LlmOpsBlock({') < panelStart, '组件定义在面板之前')
+  assert.equal(src.slice(panelStart, panelEnd).includes('sidebarRightTabs'), false, '不得为 LLM 操作新开右侧顶级页签')
+  // 落盘回执就地刷板，不额外 GET 一次
+  assert.match(src, /if \(body\.applied === true && body\.snapshot\) onApplied\(body\.snapshot\)/)
+  assert.match(src, /const applyRemoteSnapshot = useCallback\(/)
+})
+
+test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const cssStart = src.indexOf('.pb-ops {')
+  const cssEnd = src.indexOf('.pb-side-footer {')
+  assert.ok(cssStart > 0 && cssEnd > cssStart, '操作块样式必须排在侧栏页脚之前')
+  const css = src.slice(cssStart, cssEnd)
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}/, '不得硬编十六进制色')
+  assert.doesNotMatch(css, /rgba?\(/, '不得硬编 rgb 色（皮肤切换会失配）')
+  assert.match(css, /\.pb-ops-out \{[^}]*var\(--dsw-alias-brand-primary\)/, '结果条左边线用主色令牌')
+  assert.match(css, /\.pb-ops-out\.bad \{[^}]*var\(--dsw-alias-state-error-primary\)/, '错误档用 error 令牌')
+  assert.match(css, /\.pb-ops-out\.warn \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '可疑档用 warn 令牌')
+  assert.match(css, /@media \(max-width: 760px\) \{ \.pb-ops-hint \{ display: none; \} \}/, '窄屏收掉提示文案')
+  assert.match(css, /@media \(max-width: 520px\) \{ \.pb-ops-row \{ flex-direction: column; \} \}/, '极窄屏下拉竖排')
+})
+
+test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsProviderNone', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsValidate', 'opsBusy', 'opsNoChanges', 'opsValidOk', 'opsValidBad', 'opsItemsUnit']
+  for (const k of keys) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+})
+
+test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与
+  // 服务端 R4 提醒各发一条。门控必须读服务端 notified 回执。
+  assert.match(src, /if \(addedTitles\.length > 0 && body\.notified !== true\) \{/, 'wake 前必须让位给服务端已落队列的提醒')
+  const wakeStart = src.indexOf('props.wakeAgent?.(')
+  const gateStart = src.lastIndexOf('if (addedTitles.length > 0', wakeStart)
+  assert.ok(gateStart > 0 && wakeStart - gateStart < 400, 'wake 调用必须在 notified 门控块内')
+  // 门控只在 mutate 的成功分支里，失败分支（throw）不得触发 wake
+  const throwAt = src.lastIndexOf('throw new Error(body?.error', wakeStart)
+  assert.ok(throwAt < gateStart, '错误分支必须在门控之前退出，不共享 wake 通道')
+})

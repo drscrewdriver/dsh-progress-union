@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.6.3"; /* ladder:ver */
+  var STAR_VERSION = "0.7.0"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -397,6 +397,18 @@ window.__ModuleLoader__.load({
       dockEdit: '编辑',
       dockOpenFull: '打开完整进度板',
       dockAllDone: '全部完成',
+      // v0.7.0 R2：下载子条（只读展示，不拦截）
+      dlDownload: '下载',
+      dlInstall: '安装',
+      dlClone: '克隆',
+      dlPull: '拉取',
+      dlUnnamed: '未具名',
+      dlBackground: '后台',
+      dlSecUnit: '秒',
+      dlMinUnit: '分钟',
+      dlBasisStdout: '输出实测',
+      dlBasisBoard: '板项百分比',
+      dlBasisElapsed: '仅计时（无真值）',
       dockPause: '暂停',
       dockResume: '继续',
       dockPauseHint: '暂停这个长程目标（进度板目标，独立于宿主的 /goal）：立即停止当前回合，之后不再自动续轮',
@@ -410,6 +422,22 @@ window.__ModuleLoader__.load({
       llmAuto: '，自动落地',
       llmHint: '配置在「设置 → 插件 → dsh-progress-union」：mode 选 registered 复用 Settings→模型 里的 provider/model（走宿主，免密钥），或 direct 直连自建 OpenAI 兼容端点。仅滞后时触发，每回合至多一次。助手可增删改槽位并产出轮次草案（仅供参考），判断权归主模型。',
       llmSettingsHint: '在设置页修改',
+      // v0.7.0 R3：侧边栏「LLM 操作」小块（就地写回本板，不新开顶级标签）
+      opsTitle: 'LLM 操作',
+      opsHint: '让辅助模型拆分细化、按指令改板、问询或校验；结果直接写回这块板，不会新开标签。',
+      opsProvider: '提供方',
+      opsModel: '模型',
+      opsProviderNone: '沿用设置页',
+      opsQuestion: '指令或问题（可选）',
+      opsRefine: '细化拆分',
+      opsMutate: '按指令改板',
+      opsAsk: '问询',
+      opsValidate: '校验',
+      opsBusy: '处理中…',
+      opsNoChanges: '没有可落地的改动',
+      opsValidOk: '校验通过',
+      opsValidBad: '校验未通过',
+      opsItemsUnit: '项',
       setTitle: '进度板',
       setLlmGroup: '辅助 LLM（监控/审查）',
       setLlmHint: '选「已注册」复用 Settings→模型 里的 provider/model（走宿主 llm.stream，免密钥）；「直连」打自建 OpenAI 兼容端点。仅在进度板滞后时触发，每回合至多一次。',
@@ -569,6 +597,18 @@ window.__ModuleLoader__.load({
       dockEdit: 'Edit',
       dockOpenFull: 'Open full board',
       dockAllDone: 'All done',
+      // v0.7.0 R2: download sub-bar (read-only, never blocks the tool)
+      dlDownload: 'download',
+      dlInstall: 'install',
+      dlClone: 'clone',
+      dlPull: 'pull',
+      dlUnnamed: 'unnamed',
+      dlBackground: 'bg',
+      dlSecUnit: 's',
+      dlMinUnit: 'min',
+      dlBasisStdout: 'parsed from output',
+      dlBasisBoard: 'board percent',
+      dlBasisElapsed: 'elapsed only (no real value)',
       dockPause: 'Pause',
       dockResume: 'Resume',
       dockPauseHint: 'Pause this long goal (board goal — separate from the host /goal): stop the live turn now and stop auto-continuing',
@@ -582,6 +622,22 @@ window.__ModuleLoader__.load({
       llmAuto: ', auto-applied',
       llmHint: 'Configure in Settings → Plugins → dsh-progress-union: set mode=registered to reuse a provider/model from Settings → Models (via host, no API key), or mode=direct for a self-hosted OpenAI-compatible endpoint. Triggered only while overdue, at most once per turn. The assistant may add/edit/remove slots and emit round suggestions (advice only); the main model decides.',
       llmSettingsHint: 'Change in Settings',
+      // v0.7.0 R3: in-panel "LLM actions" block (writes back here, no new top-level tab)
+      opsTitle: 'LLM actions',
+      opsHint: 'Let the helper model refine, apply an instruction, ask or validate. Results write straight back to this board — no new tab.',
+      opsProvider: 'Provider',
+      opsModel: 'Model',
+      opsProviderNone: 'Use settings',
+      opsQuestion: 'Instruction or question (optional)',
+      opsRefine: 'Refine',
+      opsMutate: 'Apply',
+      opsAsk: 'Ask',
+      opsValidate: 'Validate',
+      opsBusy: 'Working…',
+      opsNoChanges: 'Nothing to apply',
+      opsValidOk: 'Board is valid',
+      opsValidBad: 'Board has errors',
+      opsItemsUnit: 'items',
       setTitle: 'Progress board',
       setLlmGroup: 'Assistant LLM (monitor/audit)',
       setLlmHint: 'Pick "Registered" to reuse a provider/model from Settings → Models (via host llm.stream, no API key), or "Direct" for a self-hosted OpenAI-compatible endpoint. Runs only while the board is overdue, at most once per turn.',
@@ -894,6 +950,33 @@ window.__ModuleLoader__.load({
       .pb-dock-item-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
       .pb-dock-item-meta { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
       .pb-dock-more { border: 0; background: transparent; color: var(--dsw-alias-brand-primary); padding: 4px 1px; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+      /* v0.7.0 R2：下载子进度条（主条下方单独一行）。有真值才画宽度，没真值只画条纹——
+         宁可显示「不知道多少」，也不拿随机数冒充百分比。颜色全走 --dsw-alias-* 令牌。 */
+      .pb-dock-dl {
+        display: flex; align-items: center; gap: 7px; margin: 3px 0 0 43px;
+        color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.3;
+      }
+      .pb-dock-dl-ico { flex: none; color: var(--dsw-alias-brand-primary); }
+      .pb-dock-dl-bar {
+        flex: none; width: 64px; height: 4px; border-radius: 999px; overflow: hidden;
+        background: var(--dsw-alias-bg-layer-2);
+      }
+      .pb-dock-dl-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-brand-primary); transition: width .25s ease; }
+      .pb-dock-dl-bar.indeterminate > i {
+        width: 200%; background-image: repeating-linear-gradient(115deg, var(--dsw-alias-brand-primary) 0 5px, color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) 5px 10px);
+        animation: pb-dock-dl-slide 1.2s linear infinite;
+      }
+      @keyframes pb-dock-dl-slide { from { transform: translateX(-50%) } to { transform: translateX(0) } }
+      @media (prefers-reduced-motion: reduce) { .pb-dock-dl-bar.indeterminate > i { animation: none } }
+      .pb-dock-dl-pct { flex: none; min-width: 30px; font-variant-numeric: tabular-nums; }
+      .pb-dock-dl-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .pb-dock-dl-time { flex: none; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-variant-numeric: tabular-nums; }
+      /* 后台徽标：与「长时间无输出」同档（warn 色），不起新色板 */
+      .pb-badge-bg {
+        flex: none; padding: 0 4px; border-radius: 4px; font-size: 10px;
+        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l1));
+        color: var(--dsw-alias-state-warn-primary);
+      }
       .pb-side {
         box-sizing: border-box; height: 100%; overflow: auto; padding: 14px 14px 28px;
         color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
@@ -945,6 +1028,23 @@ window.__ModuleLoader__.load({
       .pb-side-detail-line { margin-top: 6px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
       .pb-side-detail-line b { color: var(--dsw-alias-label-primary); font-weight: 600; }
       .pb-side-empty { border: 1px dashed var(--dsw-alias-border-l2); border-radius: 9px; padding: 12px 10px; text-align: center; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      /* v0.7.0 R3：侧边栏 LLM 操作小块——复用面板色板，不起新令牌、不硬编颜色 */
+      .pb-ops { margin-top: 18px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); padding: 9px 10px 10px; }
+      .pb-ops-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+      .pb-ops-title { color: var(--dsw-alias-label-primary); font-size: 12px; font-weight: 600; }
+      .pb-ops-hint { color: var(--dsw-alias-label-secondary); font-size: 10px; }
+      .pb-ops-row { display: flex; gap: 6px; }
+      .pb-ops-field { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+      .pb-ops-field > span { color: var(--dsw-alias-label-secondary); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
+      .pb-ops-select { width: 100%; min-width: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 7px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); padding: 5px 7px; font: inherit; font-size: 11px; }
+      .pb-ops-input { margin-top: 6px; width: 100%; border: 1px solid var(--dsw-alias-border-l1); border-radius: 7px; background: var(--dsw-alias-bg-layer-2); color: var(--dsw-alias-label-primary); padding: 6px 8px; font: inherit; font-size: 11px; }
+      .pb-ops-btns { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 7px; }
+      .pb-ops-btns .pb-btn { flex: 1 1 auto; padding: 5px 8px; font-size: 11px; white-space: nowrap; }
+      .pb-ops-out { margin-top: 7px; border-left: 2px solid var(--dsw-alias-brand-primary); padding: 2px 0 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; white-space: pre-wrap; word-break: break-word; }
+      .pb-ops-out.bad { border-left-color: var(--dsw-alias-state-error-primary); }
+      .pb-ops-out.warn { border-left-color: var(--dsw-alias-state-warn-primary); }
+      @media (max-width: 760px) { .pb-ops-hint { display: none; } }
+      @media (max-width: 520px) { .pb-ops-row { flex-direction: column; } }
       .pb-side-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 11px; }
       .pb-side-link { border: 0; background: transparent; color: var(--dsw-alias-brand-primary); padding: 0; font: inherit; font-size: 11px; cursor: pointer; }
       .pb-side-error { margin-bottom: 10px; border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l1)); border-radius: 8px; background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-1)); padding: 7px 8px; color: var(--dsw-alias-label-primary); font-size: 11px; }
@@ -952,6 +1052,9 @@ window.__ModuleLoader__.load({
       @media (max-width: 760px) {
         .pb-dock-bar { display: none; }
         .pb-dock-sub { max-width: 42vw; }
+        .pb-dock-dl { margin-left: 0; }
+        .pb-dock-dl-name { max-width: 26vw; }
+        .pb-dock-dl-time { display: none; }
         .pb-root { padding: 20px 16px 44px; }
         .pb-head { flex-direction: column; gap: 10px; }
         .pb-overview-top { align-items: flex-start; flex-direction: column; gap: 10px; }
@@ -966,6 +1069,10 @@ window.__ModuleLoader__.load({
         .pb-side { padding: 12px 10px 24px; }
         .pb-side-task-head { flex-wrap: wrap; }
         .pb-side-task-head .pb-status { width: 100%; }
+      }
+      /* 极窄（手机抽屉宽度）：子条整行收起，不给主条添高度 */
+      @media (max-width: 520px) {
+        .pb-dock-dl { display: none; }
       }
     `
 
@@ -1465,6 +1572,201 @@ window.__ModuleLoader__.load({
       )
     }
 
+    // v0.7.0 R3：侧边栏「LLM 操作」小块。选模型口径学 prime-memory——provider/model
+    // 两个下拉由 GET /ops/providers 喂（宿主没给 llm 服务时退回「沿用设置页」）。
+    // 四个动作一律 POST /ops，结果就地写回本板（onApplied），不新开顶级标签。
+    const OPS_ACTIONS = [
+      ['refine', 'opsRefine'],
+      ['mutate', 'opsMutate'],
+      ['ask', 'opsAsk'],
+      ['validate', 'opsValidate'],
+    ]
+
+    async function postOps(payload) {
+      const response = await fetch(`${API}/ops`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      const body = await response.json().catch(() => null)
+      return { response, body }
+    }
+
+    async function fetchOpsProviders() {
+      const response = await fetch(`${API}/ops/providers`, { method: 'GET', credentials: 'same-origin' })
+      const body = await response.json().catch(() => null)
+      return {
+        providers: body && Array.isArray(body.providers) ? body.providers : [],
+        default: body && body.default ? body.default : null,
+      }
+    }
+
+    function opsIdOf(m) {
+      return String(m && typeof m === 'object' ? (m.id ?? m.value ?? m.label ?? '') : (m || ''))
+    }
+
+    function opsLabelOf(m) {
+      return String(m && typeof m === 'object' ? (m.label || m.id || '') : (m || ''))
+    }
+
+    /** 把 /ops 回执压成一小段可读文本 + 档位（ok/warn/bad 只影响左边条颜色）。 */
+    function opsOutcome(t, json) {
+      if (json.op === 'validate') {
+        const v = json.validation || {}
+        const head = `${v.ok ? t('opsValidOk') : t('opsValidBad')} · ${Number(v.count) || 0} ${t('opsItemsUnit')}`
+        const lines = [].concat(v.errors || [], v.warnings || [])
+        return { kind: lines.length ? (v.ok ? 'warn' : 'bad') : 'ok', text: [head].concat(lines).join('\n') }
+      }
+      const answer = String(json.answer || '').trim()
+      const changed = Array.isArray(json.changes) ? json.changes.length : 0
+      const notes = [].concat(json.warnings || [])
+      const text = [answer || (changed ? '' : t('opsNoChanges')), notes.join('\n')].filter(Boolean).join('\n')
+      return { kind: notes.length ? 'warn' : 'ok', text }
+    }
+
+    function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError }) {
+      const [providers, setProviders] = useState([])
+      const [provider, setProvider] = useState('')
+      const [model, setModel] = useState('')
+      const [question, setQuestion] = useState('')
+      const [busy, setBusy] = useState('')
+      const [out, setOut] = useState(null)
+
+      useEffect(() => {
+        let alive = true
+        fetchOpsProviders()
+          .then((data) => {
+            if (!alive) return
+            setProviders(data.providers)
+            const d = data.default || {}
+            if (d.provider) setProvider(String(d.provider))
+            if (d.model) setModel(String(d.model))
+          })
+          .catch(() => {})
+        return () => { alive = false }
+      }, [sessionId])
+
+      const active = providers.find((p) => p && p.id === provider) || null
+      const rawModels = active && Array.isArray(active.models) ? active.models : []
+      const labelById = new Map(rawModels.map((m) => [opsIdOf(m), opsLabelOf(m)]))
+      const modelIds = Array.from(new Set(rawModels.map(opsIdOf).filter(Boolean)))
+      if (model && !labelById.has(model)) {
+        modelIds.unshift(model)
+        labelById.set(model, model)
+      }
+
+      const pickProvider = (id) => {
+        setProvider(id)
+        const hit = providers.find((p) => p && p.id === id)
+        const first = hit && Array.isArray(hit.models) && hit.models.length ? opsIdOf(hit.models[0]) : ''
+        setModel(first)
+      }
+
+      const run = async (op) => {
+        if (busy || !sessionId) return
+        setBusy(op)
+        setOut(null)
+        try {
+          const { response, body } = await postOps({
+            sessionId,
+            op,
+            question: question.trim(),
+            ...(provider && model ? { provider, model } : {}),
+          })
+          if (!response.ok || !body || body.ok === false) {
+            throw new Error((body && body.error) || `HTTP ${response.status}`)
+          }
+          const digest = opsOutcome(t, body)
+          setOut(digest)
+          if (body.applied === true && body.snapshot) onApplied(body.snapshot)
+        } catch (caught) {
+          const message = errorText(caught)
+          setOut({ kind: 'bad', text: message })
+          onError(message)
+        } finally {
+          setBusy('')
+        }
+      }
+
+      return h(
+        'section',
+        { className: 'pb-ops' },
+        h(
+          'div',
+          { className: 'pb-ops-head' },
+          h('span', { className: 'pb-ops-title' }, t('opsTitle')),
+          h('span', { className: 'pb-ops-hint' }, t('opsHint')),
+        ),
+        h(
+          'div',
+          { className: 'pb-ops-row' },
+          h(
+            'label',
+            { className: 'pb-ops-field' },
+            h('span', null, t('opsProvider')),
+            h(
+              'select',
+              {
+                className: 'pb-ops-select',
+                value: provider,
+                disabled: Boolean(busy) || Boolean(disabled) || providers.length === 0,
+                'aria-label': t('opsProvider'),
+                onChange: (event) => pickProvider(event.target.value),
+              },
+              h('option', { value: '' }, t('opsProviderNone')),
+              providers.map((p) => h('option', { key: p.id, value: p.id }, p.label || p.id)),
+            ),
+          ),
+          h(
+            'label',
+            { className: 'pb-ops-field' },
+            h('span', null, t('opsModel')),
+            h(
+              'select',
+              {
+                className: 'pb-ops-select',
+                value: model,
+                disabled: Boolean(busy) || Boolean(disabled) || modelIds.length === 0,
+                'aria-label': t('opsModel'),
+                onChange: (event) => setModel(event.target.value),
+              },
+              h('option', { value: '' }, t('opsProviderNone')),
+              modelIds.map((id) => h('option', { key: id, value: id }, labelById.get(id) || id)),
+            ),
+          ),
+        ),
+        h('input', {
+          className: 'pb-ops-input',
+          type: 'text',
+          value: question,
+          placeholder: t('opsQuestion'),
+          'aria-label': t('opsQuestion'),
+          disabled: Boolean(busy) || Boolean(disabled),
+          onChange: (event) => setQuestion(event.target.value),
+          onKeyDown: (event) => {
+            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) run('mutate')
+          },
+        }),
+        h(
+          'div',
+          { className: 'pb-ops-btns' },
+          OPS_ACTIONS.map((pair) => h(
+            'button',
+            {
+              key: pair[0],
+              type: 'button',
+              className: pair[0] === 'refine' ? 'pb-btn pb-btn-primary' : 'pb-btn',
+              disabled: Boolean(busy) || Boolean(disabled),
+              onClick: () => run(pair[0]),
+            },
+            busy === pair[0] ? t('opsBusy') : t(pair[1]),
+          )),
+        ),
+        out ? h('div', { className: out.kind === 'ok' ? 'pb-ops-out' : `pb-ops-out ${out.kind}` }, out.text) : null,
+      )
+    }
+
     function Section({ title, count, hint, children }) {
       return h(
         'section',
@@ -1594,6 +1896,32 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
       return timing
+    }
+
+    // v0.7.0 R2：下载子条。形态由 basis 定：stdout/board（有真值）画实际宽度，
+    // elapsed（只有动作记录）走 indeterminate 条纹 + 已用时长。**不拿随机数假扮百分比**。
+    // 后端不下发 download（关板 / showSubBar=false / 过期）时整行不渲染。
+    function downloadRow(dl, t) {
+      if (!dl || dl.active !== true) return null
+      const basis = String(dl.basis || '')
+      const raw = Number(dl.percent)
+      const pct = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : null
+      const known = (basis === 'stdout' || basis === 'board') && pct !== null
+      const verbKey = dl.kind === 'install' ? 'dlInstall' : (dl.kind === 'clone' ? 'dlClone' : (dl.kind === 'pull' ? 'dlPull' : 'dlDownload'))
+      const secs = Math.max(0, Math.round(Number(dl.elapsedSec) || 0))
+      const spent = secs >= 60 ? `${Math.round(secs / 60)} ${t('dlMinUnit')}` : `${secs} ${t('dlSecUnit')}`
+      const basisKey = basis === 'stdout' ? 'dlBasisStdout' : (basis === 'board' ? 'dlBasisBoard' : 'dlBasisElapsed')
+      const tip = [t(verbKey), dl.target || t('dlUnnamed'), dl.bytes, spent, t(basisKey)].filter(Boolean).join(' \u00b7 ')
+      return h(
+        'div',
+        { className: 'pb-dock-dl', title: tip },
+        h('span', { className: 'pb-dock-dl-ico' }, '\u2b07'),
+        h('span', { className: known ? 'pb-dock-dl-bar' : 'pb-dock-dl-bar indeterminate' }, known ? h('i', { style: { width: `${pct}%` } }) : h('i')),
+        known ? h('span', { className: 'pb-dock-dl-pct' }, `${pct}%`) : null,
+        h('span', { className: 'pb-dock-dl-name' }, `${t(verbKey)} ${(dl.target || t('dlUnnamed'))}`),
+        dl.background ? h('span', { className: 'pb-badge-bg' }, t('dlBackground')) : null,
+        h('span', { className: 'pb-dock-dl-time' }, dl.bytes || spent),
+      )
     }
 
     function ProgressDock(props) {
@@ -1782,6 +2110,7 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          downloadRow(snapshot.download, t),
           expanded
             ? h(
                 'div',
@@ -2413,7 +2742,9 @@ window.__ModuleLoader__.load({
               .filter((change) => change && !change.id && !change.remove && typeof change.title === 'string')
               .map((change) => change.title.trim())
               .filter(Boolean)
-            if (addedTitles.length > 0) {
+            if (addedTitles.length > 0 && body.notified !== true) {
+              // v0.7.0 R4：服务端已经把「板结构变了」递进输入队列（notified=true）时，客户端
+              // 不再另发一条 wake 消息——同一次改板在队列里只留一条。
               props.wakeAgent?.(
                 sessionId,
                 `我在进度板新增了任务。请按新任务推进。`,
@@ -2426,6 +2757,18 @@ window.__ModuleLoader__.load({
           } finally {
             setSaving(false)
           }
+        },
+        [sessionId, setSnapshot],
+      )
+
+      // v0.7.0 R3：侧边栏 LLM 操作落盘后，直接拿 /ops 回执里的 snapshot 刷新本板
+      // （不再多发一次 GET），同时广播给 dock/头部按钮。
+      const applyRemoteSnapshot = useCallback(
+        (snap) => {
+          if (!snap) return
+          if (typeof snap.revision === 'number') revisionRef.current = snap.revision
+          setSnapshot(snap)
+          broadcastProgress(sessionId, snap)
         },
         [sessionId, setSnapshot],
       )
@@ -2637,6 +2980,13 @@ window.__ModuleLoader__.load({
                   disabled: saving,
                   onAdd: (title) =>
                     mutate([{ title, status: 'todo', percent: 0, current: '', next: '', approach: '', note: '' }]),
+                }),
+                h(LlmOpsBlock, {
+                  t,
+                  sessionId,
+                  disabled: saving,
+                  onApplied: applyRemoteSnapshot,
+                  onError: setActionError,
                 }),
                 h(
                   'footer',

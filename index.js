@@ -78,6 +78,21 @@ export const Config = z.object({
   archiveHandoffTurns: z.number().step(1).min(0).default(3).volatile(),
   archiveInjectOnResume: z.boolean().default(true).volatile(),
   archiveMaxBytes: z.number().step(1024).min(4096).default(32 * 1024).volatile(),
+  // v0.7.0 R1/R2：下载感知与子进度条（逐叶子 volatile，设置页改完即生效）。
+  download: z.object({
+    enabled: z.boolean().default(true).volatile(),
+    ttlMs: z.number().step(1000).min(1000).default(480000).volatile(),
+    showSubBar: z.boolean().default(true).volatile(),
+    markBackground: z.boolean().default(true).volatile(),
+  }).default({}),
+  // v0.7.0 R5：工序可解释（规则推导 + 可选软引导；关闭即逐字退回旧文案）。
+  toolGloss: z.object({
+    enabled: z.boolean().default(true).volatile(),
+    softNarrate: z.boolean().default(true).volatile(),
+    maxLen: z.number().step(1).min(10).default(46).volatile(),
+  }).default({}),
+  // v0.7.0 R4：任务板重大（结构性）变更提醒落输入队列。
+  notifyMajorChanges: z.boolean().default(true).volatile(),
 })
 
 // —— 路由与存储标识 ——
@@ -148,8 +163,548 @@ const BAD_READ_GRACE_MS = 2000
 export const name = 'dsh-progress-union'
 export const inject = ['tools', 'systemPrompt', 'webServer', 'agents', 'commands', 'llm', 'settings']
 
+// ============================================================================
+// v0.7.0 R1/R2：下载语义与进度真值（纯函数，模块级；只认词表与数字，不做语义推断）
+//   纪律同 filePathOf：命中即记，猜不出就返回 null——绝不臆造百分比/字节/目标。
+// ============================================================================
+
+// 跑命令的工具名（跨宿主常见命名，大小写不敏感）。
+const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'terminal_send', 'terminal_exec', 'exec', 'execute', 'run', 'run_command', 'command', 'cmd'])
+// 本身就是「把东西拉到本地」语义的工具名（非 shell 通道）。
+const FETCH_TOOL_NAMES = new Set(['download', 'download_file', 'fetch_file', 'git_clone'])
+// 明确的后台执行器：走 shell 词表，但默认记为 background。
+const BACKGROUND_TOOL_NAMES = new Set(['background_exec', 'exec_background', 'shell_background', 'run_in_background', 'terminal_spawn'])
+
+// 包管理器 / 安装器的「动词」集合：只在这些动词后才是真正的下载/安装。
+// 排除 test/list/status/run/show/freeze —— 它们不产生网络拉取（误判会把每次 npm test 当下载）。
+const INSTALLERS = new Map([
+  ['npm', { verbs: new Set(['install', 'i', 'add', 'ci', 'isntall', 'link']), exclude: new Set(['test', 'run', 'ls', 'list', 'view', 'info', 'show', 'outdated', 'audit', 'doctor', 'prune', 'cache', 'exec', 'shell', 'start', 'stop', 'version', 'help']) }],
+  ['pnpm', { verbs: new Set(['add', 'install', 'i', 'fetch', 'get']), exclude: new Set(['test', 'run', 'list', 'ls', 'why', 'store', 'server', 'deploy', 'exec', 'patch', 'remove', 'rm', 'uninstall']) }],
+  ['yarn', { verbs: new Set(['add', 'install']), exclude: new Set(['test', 'run', 'remove', 'upgrade-interactive', 'info', 'why']) }],
+  ['bun', { verbs: new Set(['add', 'install', 'i']), exclude: new Set(['test', 'run', 'x', 'remove']) }],
+  ['pip', { verbs: new Set(['install', 'download', 'wheel']), exclude: new Set(['list', 'show', 'freeze', 'check', 'cache', 'index', 'search', 'uninstall']) }],
+  ['pip3', { verbs: new Set(['install', 'download']), exclude: new Set(['list', 'show', 'freeze', 'cache', 'uninstall']) }],
+  ['uv', { verbs: new Set(['pip', 'add', 'install', 'sync', 'tool']), exclude: new Set(['venv', 'run', 'clean', 'tree', 'cache']) }],
+  ['poetry', { verbs: new Set(['add', 'install', 'update', 'lock']), exclude: new Set(['show', 'list', 'info', 'search', 'remove', 'env', 'run', 'build']) }],
+  ['conda', { verbs: new Set(['install', 'create', 'update']), exclude: new Set(['list', 'info', 'search', 'env', 'remove', 'uninstall', 'run']) }],
+  ['brew', { verbs: new Set(['install', 'upgrade', 'fetch']), exclude: new Set(['list', 'info', 'search', 'uninstall', 'update', 'services', 'tap']) }],
+  ['cargo', { verbs: new Set(['install', 'add', 'fetch', 'update']), exclude: new Set(['build', 'run', 'test', 'check', 'tree', 'locate-project', 'metadata']) }],
+  ['go', { verbs: new Set(['install', 'get', 'mod']), exclude: new Set(['run', 'build', 'test', 'vet', 'env', 'list', 'version']) }],
+  ['dotnet', { verbs: new Set(['restore', 'tool']), exclude: new Set(['build', 'run', 'test', 'clean', 'list']) }],
+  ['mix', { verbs: new Set(['deps']), exclude: new Set(['compile', 'test', 'run']) }],
+  ['composer', { verbs: new Set(['install', 'require', 'update']), exclude: new Set(['dump-autoload', 'show', 'check']) }],
+])
+
+// 单一下载器：命令首词即意图，无需第二个动词。
+const DOWNLOADERS = new Set(['curl', 'wget', 'aria2c', 'axel', 'rsync', 'scp', 'aws', 'gcs', 'rclone'])
+
+// 把 `act` 包装透传回内层工具（宿主侧 act 的入参形状就是 `{tool, input}`）。
+// 只做一层，不递归展开嵌套 input：够用来避免「观察者把动作误记成 act」，不因此引入依赖。
+function unwrapAct(name, argsRaw) {
+  const n = String(name || '')
+  if (n !== 'act' && n !== 'act-inner' && !n.startsWith('act-inner-')) return { name: n, argsRaw }
+  let v = null
+  try { v = JSON.parse(String(argsRaw || '{}')) } catch (_err) { return { name: n, argsRaw } }
+  if (!isObject(v)) return { name: n, argsRaw }
+  const inner = typeof v.tool === 'string' && v.tool ? v.tool : n
+  let innerRaw = v.input === undefined ? (v.arguments === undefined ? '{}' : v.arguments) : v.input
+  if (typeof innerRaw !== 'string') { try { innerRaw = JSON.stringify(innerRaw) } catch (_err) { innerRaw = '{}' } }
+  return { name: inner, argsRaw: innerRaw }
+}
+
+// 命令切词：先按 shell 连接符断句，再取每段的「首词 + 词表」。
+function commandSegments(command) {
+  return String(command || '')
+    .split(/[\n;&|]+/)
+    .map((seg) => seg.trim().split(/\s+/).filter(Boolean))
+    .filter((words) => words.length > 0)
+}
+
+// 跳过 env/时间/权限等前缀词，拿到真正的命令名。
+const COMMAND_PREFIX_WORDS = new Set(['sudo', 'env', 'time', 'nohup', 'doas', 'command', 'nice', 'setsid', 'noglob', 'cross-env', 'xargs'])
+function headWord(words) {
+  for (const w of words) {
+    const key = w.toLowerCase()
+    if (COMMAND_PREFIX_WORDS.has(key) || key.startsWith('-')) continue
+    return key
+  }
+  return ''
+}
+
+// 取第一个非 flag 词作为目标（包名 / 镜像 / URL）。
+function firstOperand(words, from) {
+  for (let i = from; i < words.length; i++) {
+    const w = words[i]
+    if (w.startsWith('-')) { if (/^(?:-o|-O|--output|--target|-t)$/i.test(w)) { const nxt = words[i + 1]; if (nxt && !nxt.startsWith('-')) return nxt } continue }
+    return w
+  }
+  return ''
+}
+
+function cleanTarget(raw) {
+  let s = String(raw || '').replace(/^['"`]|['"`]$/g, '').replace(/[),;]$/, '').trim()
+  if (!s) return ''
+  if (/\/|:/.test(s)) s = s.split(/[\/]/).filter(Boolean).pop() || s // URL/路径取末段
+  return s.slice(0, 90)
+}
+
+/**
+ * 识别一次工具调用是否是「下载/安装」类动作。
+ * @returns null | { kind: 'install'|'clone'|'pull'|'download', target: string, background: boolean, command: string }
+ */
+function classifyDownload(name, argsRaw) {
+  const u = unwrapAct(name, argsRaw)
+  const toolKey = String(u.name || '').toLowerCase()
+  let obj = null
+  try { const v = JSON.parse(String(u.argsRaw || '')); if (isObject(v)) obj = v } catch (_err) {}
+  if (!obj && typeof u.argsRaw === 'string') obj = { command: u.argsRaw }
+
+  const command = typeof obj?.command === 'string' ? obj.command : (typeof obj?.cmd === 'string' ? obj.cmd : '')
+  let background = BACKGROUND_TOOL_NAMES.has(toolKey)
+    || obj?.background === true || obj?.detached === true || obj?.run_in_background === true
+
+  if (FETCH_TOOL_NAMES.has(toolKey) && !command) {
+    const target = cleanTarget(obj?.url || obj?.path || '')
+    return target ? { kind: 'download', target, background, command: '' } : null
+  }
+  // 后台执行器也是跑命令的通道，否则 `exec_background({command:'wget …'})` 会漏识别。
+  const isShell = SHELL_TOOL_NAMES.has(toolKey) || BACKGROUND_TOOL_NAMES.has(toolKey)
+  if (!isShell || !command) return null
+
+  // 后台线索：独立的一个 &（两侧不是另一个 &，且自成一词）、nohup、--detach、> log &
+  if (/(?:^|\s)&(?!&)(?:\s|$)/.test(command) || /\bnohup\b|--detach\b|\bdetached\b/i.test(command)) background = true
+
+  for (const words of commandSegments(command)) {
+    // `--dry-run` 只试跑不拉取：逐段判，不让同一条命令里的另一段背锅。
+    if (/--dry-?run\b/i.test(words.join(' '))) continue
+    const head = headWord(words)
+    if (!head) continue
+    const headIdx = words.findIndex((w) => w.toLowerCase() === head)
+
+    if (head === 'git') {
+      const sub = String(words[headIdx + 1] || '').toLowerCase()
+      if (sub === 'clone' || sub === 'fetch' || sub === 'pull' || sub === 'submodule') {
+        const url = words.slice(headIdx + 2).find((w) => /[:\/]/.test(w) && !w.startsWith('-')) || words[headIdx + 2] || ''
+        return { kind: 'clone', target: cleanTarget(url) || 'git ' + sub, background, command }
+      }
+      continue
+    }
+    if (head === 'docker' || head === 'podman' || head === 'nerdctl') {
+      const sub = String(words[headIdx + 1] || '').toLowerCase()
+      if (sub === 'pull' || sub === 'build') return { kind: 'pull', target: cleanTarget(firstOperand(words, headIdx + 2)) || sub, background, command }
+      continue
+    }
+    if (head === 'npx' || head === 'dlx' || head === 'uvx' || head === 'pnpx') {
+      return { kind: 'install', target: cleanTarget(firstOperand(words, headIdx + 1)) || head, background, command }
+    }
+    if (DOWNLOADERS.has(head)) {
+      const out = cleanTarget(obj?.output || '') || cleanTarget(firstOperand(words, headIdx + 1))
+      return { kind: 'download', target: out || head, background, command }
+    }
+    const inst = INSTALLERS.get(head)
+    if (inst) {
+      const sub = String(words[headIdx + 1] || '').toLowerCase()
+      // uv/pipx 这类二级：`uv pip install x` 的动词在第二个位置
+      const sub2 = String(words[headIdx + 2] || '').toLowerCase()
+      const verb = inst.verbs.has(sub) ? sub : (inst.verbs.has(sub2) ? sub2 : '')
+      if (!verb) continue
+      if (inst.exclude.has(sub) || inst.exclude.has(sub2)) continue
+      const verbIdx = words.findIndex((w, i) => i > headIdx && w.toLowerCase() === verb)
+      const target = cleanTarget(firstOperand(words, verbIdx + 1)) || head
+      return { kind: 'install', target, background, command }
+    }
+  }
+  return null
+}
+
+// 体积单位 → 字节（SI 与二进制都收，按工具实际打印习惯）。
+const BYTE_UNITS = new Map([
+  ['b', 1], ['kb', 1e3], ['mb', 1e6], ['gb', 1e9], ['tb', 1e12],
+  ['ki', 1024], ['kib', 1024], ['mi', 1048576], ['mib', 1048576], ['gi', 1073741824], ['gib', 1073741824],
+  // curl/wget/pip 习惯把单位写成一个字母（`12.3M`、`45.2k`），不补上就抽不到字节对。
+  ['k', 1e3], ['m', 1e6], ['g', 1e9], ['t', 1e12],
+])
+function bytesOf(numText, unitText) {
+  const n = Number(numText)
+  if (!Number.isFinite(n) || n < 0) return null
+  const unit = String(unitText || '').toLowerCase()
+  const mult = unit ? BYTE_UNITS.get(unit.replace(/[^a-z]/g, '')) : 1
+  if (!mult) return null
+  return Math.round(n * mult)
+}
+
+// 字节 → 人读串（只用于快照的 bytes 字段；拿不到数字就给空串，不写「未知」占位）。
+function formatBytes(n) {
+  if (n === null || n === undefined) return ''
+  const v = Number(n)
+  if (!Number.isFinite(v) || v < 0) return ''
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let i = 0
+  let x = v
+  while (x >= 1000 && i < units.length - 1) { x /= 1000; i += 1 }
+  return (i === 0 ? String(Math.round(x)) : String(Math.round(x * 10) / 10)) + units[i]
+}
+
+/**
+ * 从工具输出文本里抽真实进度（curl/wget/pip/uv/git clone/npm pnpm 进度行）。
+ * 只取**末次**命中（进度是递增打印的），无任何命中返回 null。
+ * @returns null | { percent: number|null, bytesDone: number|null, bytesTotal: number|null }
+ */
+function parseProgress(_name, resultText) {
+  const text = String(resultText || '')
+  if (!text) return null
+  let percent = null
+  let bytesDone = null
+  let bytesTotal = null
+
+  // 1) 显式百分比（curl/wget/pip 的 ` 45.2%`、git 的 `Receiving objects: 62%`）；取末次命中。
+  //    前置逆序断言：不把 `zip45%`、`-12%`、`1145%` 这类粘连/负值/越界当成进度。
+  const perRe = /(?<![-\d.\w])(\d{1,3}(?:\.\d{1,2})?)\s*%/g
+  let pm = null
+  let pk
+  while ((pk = perRe.exec(text))) pm = pk
+  if (pm) {
+    const v = Number(pm[1])
+    if (Number.isFinite(v) && v >= 0 && v <= 100) percent = Math.round(v * 10) / 10
+  }
+
+  // 2a) 双单字节对（`12.3MB/27.8MB`、`45.2 kB of 1.2 MB`）——必须带单位，避免把
+  //     `165/165` 这种计数当成字节。
+  const pairRe = /(\d+(?:\.\d+)?)\s*([KMGT]?i?B|[KMGT])\s*(?:\/|\bof\b)\s*(\d+(?:\.\d+)?)\s*([KMGT]?i?B|[KMGT])/gi
+  let bm
+  while ((bm = pairRe.exec(text))) {
+    const done = bytesOf(bm[1], bm[2])
+    const total = bytesOf(bm[3], bm[4])
+    if (done !== null && total !== null && total > 0) { bytesDone = done; bytesTotal = total }
+  }
+
+  // 2b) 单尾单位（pip/uv 的 `75.2/75.2 MB`、`1.2/5.6 GB`）：两侧共用末尾那个单位。
+  if (bytesTotal === null) {
+    const oneRe = /(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*([KMGT]?i?B|[KMGT])\b/gi
+    let om
+    while ((om = oneRe.exec(text))) {
+      const done = bytesOf(om[1], om[3])
+      const total = bytesOf(om[2], om[3])
+      if (done !== null && total !== null && total > 0) { bytesDone = done; bytesTotal = total }
+    }
+  }
+
+  // 2c) 括号里的单个体积：pip 的 `Downloading numpy (12.6 MB)`、wget 的
+  //     `Length: 29150432 (27.8M)` —— 只当总量（不猜已下多少），且必须有下载语境。
+  if (bytesTotal === null && /\b(?:downloading|installing|fetching|collecting|receiving)\b|^\s*Length:/i.test(text)) {
+    const sizeRe = /\((\d+(?:\.\d+)?)\s*([KMGT]?i?B|[KMGT])\)/gi
+    let gm
+    while ((gm = sizeRe.exec(text))) {
+      const total = bytesOf(gm[1], gm[2])
+      if (total !== null && total > 0) bytesTotal = total
+    }
+  }
+
+  // 3) 步数比（pnpm/npm 的 `[3/12] Installing …`）——仅在文案含下载/安装词时采信。
+  if (percent === null && bytesTotal === null && /\b(?:installing|downloading|fetching|resolving|receiving)\b/i.test(text)) {
+    const stepRe = /\[(\d{1,4})\/(\d{1,5})\]/g
+    let sm
+    while ((sm = stepRe.exec(text))) {
+      const a = Number(sm[1]); const b = Number(sm[2])
+      if (b > 0 && a <= b) percent = Math.round((a / b) * 1000) / 10
+    }
+  }
+
+  // 字节对能推出百分比时补上（curl 的 `--:--:--` 行常无百分比）
+  if (percent === null && bytesDone !== null && bytesTotal) {
+    percent = Math.round((bytesDone / bytesTotal) * 1000) / 10
+  }
+  if (percent === null && bytesDone === null && bytesTotal === null) return null
+  return { percent, bytesDone, bytesTotal }
+}
+
+// 板项是否带「下载/安装」语义：只认分组词与标题里的动词，不做语义推断。
+// 用途是给子进度条找板项、给观察块判断「这条下载板上有没有挂」。
+const DOWNLOAD_GROUP_WORDS = ['download', 'install', 'fetch', 'clone', 'pull']
+const DOWNLOAD_TITLE_RE = /(?:^|[\s:：/|,(（【[])(download|install|clone|fetch|pull|wget|curl)(?:s|ing|ed)?\b/i
+function isDownloadItem(item) {
+  if (!isObject(item)) return false
+  const group = String(item.group || '').trim().toLowerCase()
+  if (group && DOWNLOAD_GROUP_WORDS.some((w) => group === w || group.includes(w))) return true
+  return DOWNLOAD_TITLE_RE.test(String(item.title || ''))
+}
+
+// ── R5 工序可解释（层 1）：把一次工具调用翻成一句人话。纯规则表，不做语义推断。
+// 与 classifyDownload 共用同一批词表（SHELL_TOOL_NAMES / INSTALLERS / DOWNLOADERS / git 子动词），
+// 保证「认出这是下载」和「说出这步在干什么」不会各说各话。
+// 纪律同 filePathOf：猜不出返回 ''，调用方逐字退回旧的 name×count——宁可不说，
+// 也不写「处理中 / 执行命令」这种没有信息量的空话。
+const GIT_SUB_GLOSS = new Map([
+  ['clone', '克隆仓库'], ['fetch', '拉取远端'], ['pull', '拉取更新'], ['push', '推送远端'],
+  ['commit', '提交改动'], ['add', '暂存改动'], ['restore', '撤销改动'], ['checkout', '切换分支'],
+  ['switch', '切换分支'], ['branch', '看分支'], ['status', '看仓库状态'], ['diff', '看差异'],
+  ['log', '看提交记录'], ['show', '看提交'], ['init', '初始化仓库'], ['rebase', '变基'],
+  ['merge', '合并分支'], ['stash', '暂存工作区'], ['tag', '打标签'], ['submodule', '拉子模块'],
+  ['worktree', '开工作树'], ['blame', '追改动来源'],
+])
+// 包管理器二级动词（head 命中 INSTALLERS 时二跳取它）。
+const PKG_SUB_GLOSS = new Map([
+  ['install', '装依赖'], ['i', '装依赖'], ['isntall', '装依赖'], ['add', '加依赖'], ['ci', '按锁文件装依赖'],
+  ['update', '更新依赖'], ['upgrade', '更新依赖'], ['remove', '移除依赖'], ['rm', '移除依赖'],
+  ['uninstall', '移除依赖'], ['run', '跑脚本'], ['test', '跑测试'], ['build', '构建'],
+  ['start', '起服务'], ['dev', '起开发服务'], ['exec', '跑子命令'], ['pip', '装 Python 包'],
+  ['sync', '同步锁文件'], ['lock', '生成锁文件'], ['deps', '拉项目依赖'], ['restore', '还原依赖'],
+  ['tool', '装工具链'], ['fetch', '拉包缓存'], ['download', '下载包'], ['wheel', '构建 wheel'],
+  ['require', '加依赖'], ['publish', '发包'], ['pack', '打包'], ['link', '软链包'], ['global', '全局装'],
+])
+const CONTAINER_SUB_GLOSS = new Map([
+  ['pull', '拉镜像'], ['build', '构建镜像'], ['run', '起容器'], ['exec', '进容器执行'],
+  ['compose', '编排容器'], ['logs', '看容器日志'], ['ps', '看容器列表'], ['push', '推镜像'],
+])
+// 命令首词 → 人话动词。表外的一律返回 ''（不编「执行 X」）。
+const HEAD_GLOSS = new Map([
+  ['ls', '列目录'], ['dir', '列目录'], ['cd', '切目录'], ['cat', '看文件'], ['head', '看文件头'],
+  ['tail', '看文件尾'], ['less', '看文件'], ['more', '看文件'], ['sed', '按行改文本'],
+  ['awk', '按列算文本'], ['sort', '排序输出'], ['uniq', '去重'], ['wc', '数行列'], ['cut', '切字段'],
+  ['jq', '处理 JSON'], ['mkdir', '建目录'], ['rmdir', '删目录'], ['touch', '新建文件'],
+  ['rm', '删文件'], ['del', '删文件'], ['mv', '移动文件'], ['cp', '复制文件'], ['ln', '建链接'],
+  ['chmod', '改权限'], ['chown', '改归属'], ['find', '找文件'], ['fd', '找文件'], ['grep', '搜文本'],
+  ['rg', '搜文本'], ['tar', '解打包'], ['zip', '打包'], ['unzip', '解压'], ['gzip', '压缩'],
+  ['ps', '看进程'], ['kill', '杀进程'], ['pkill', '杀进程'], ['killall', '杀进程'], ['df', '看磁盘'],
+  ['du', '算目录体积'], ['free', '看内存'], ['top', '看负载'], ['env', '看环境变量'],
+  ['which', '找可执行文件'], ['whereis', '找可执行文件'], ['node', '跑 Node'], ['python', '跑 Python'],
+  ['python3', '跑 Python'], ['pytest', '跑测试'], ['vitest', '跑测试'], ['jest', '跑测试'],
+  ['make', '构建'], ['cmake', '构建'], ['docker', '操作容器'], ['podman', '操作容器'],
+  ['kubectl', '操作集群'], ['curl', '发 HTTP 请求'], ['wget', '下载文件'], ['ssh', '连远端'],
+  ['scp', '传文件'], ['rsync', '同步文件'], ['echo', '打印'], ['printf', '打印'],
+  ['export', '设环境变量'], ['source', '载入脚本'], ['git', '跑 git'], ['gh', '操作 GitHub'],
+  ['aws', '调 AWS'], ['brew', '装软件'], ['cargo', '跑 Rust 工程'], ['go', '跑 Go 工程'],
+  ['dotnet', '跑 .NET'], ['mix', '跑 Elixir'], ['composer', '跑 PHP 依赖'],
+])
+
+function argText(o, keys) {
+  for (const key of keys) {
+    const v = o && o[key]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return ''
+}
+
+// 路径只留末段：模型对 `src/a/b.ts` 与 `b.ts` 的判断力差别不大，token 省一半。
+function baseName(raw) {
+  const s = String(raw || '').replace(/[\\/]+$/, '')
+  const seg = s.split(/[\\/]/).filter(Boolean)
+  return seg.length ? seg[seg.length - 1] : s.slice(0, 40)
+}
+
+function hostOf(url) {
+  const m = /^[a-z][\w+.:-]*:\/\/([^\/?#]+)/i.exec(String(url || ''))
+  return m ? m[1] : ''
+}
+
+// apply_patch / unified diff 没有 path 参数，目标文件名只能从补丁头反推。
+function patchFilesOf(text) {
+  const out = []
+  const re = /\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(\S+)|^\+\+\+\s+b\/(\S+)|^---\s+a\/(\S+)/gmi
+  let m
+  while ((m = re.exec(String(text || '')))) {
+    const f = baseName(m[1] || m[2] || m[3])
+    if (f && !out.includes(f)) out.push(f)
+    if (out.length >= 3) break
+  }
+  return out
+}
+
+// 一条 shell 命令的人话：只看第一段（复合命令里首段才是本轮意图）。
+function glossCommand(command) {
+  const segs = commandSegments(command)
+  if (!segs.length) return ''
+  const words = segs[0]
+  const head = headWord(words)
+  if (!head) return ''
+  const at = words.findIndex((w) => w.toLowerCase() === head)
+  const sub = String(words[at + 1] || '').toLowerCase().replace(/^-+/, '')
+  if (head === 'git') return GIT_SUB_GLOSS.get(sub) || ''
+  if (head === 'docker' || head === 'podman' || head === 'nerdctl') return CONTAINER_SUB_GLOSS.get(sub) || ''
+  if (head === 'npx' || head === 'pnpx' || head === 'dlx' || head === 'uvx') {
+    const pkg = cleanTarget(firstOperand(words, at + 1)).replace(/@[^@]+$/, '')
+    return pkg ? '临时跑 ' + pkg : ''
+  }
+  const inst = INSTALLERS.get(head)
+  if (inst) {
+    const sub2 = String(words[at + 2] || '').toLowerCase()
+    const verb = inst.verbs.has(sub) ? sub : (inst.verbs.has(sub2) ? sub2 : sub)
+    return PKG_SUB_GLOSS.get(verb) || ''
+  }
+  return HEAD_GLOSS.get(head) || ''
+}
+
+/**
+ * v0.7.0 R5 层 1：一次工具调用 → 一句人话（≤maxLen 字）。猜不出返回 ''。
+ * 只做名字/参数映射，不调 LLM、不拦截；与 tools.guard 无关。
+ */
+function describeToolStep(name, argsRaw, maxLen) {
+  const u = unwrapAct(name, argsRaw)
+  const key = String(u.name || '').toLowerCase()
+  if (!key) return ''
+  let o = null
+  try { const v = JSON.parse(String(u.argsRaw || '')); if (isObject(v)) o = v } catch (_err) {}
+  const cap = Math.max(8, Number(maxLen) || 46)
+  let out = ''
+  if (SHELL_TOOL_NAMES.has(key) || BACKGROUND_TOOL_NAMES.has(key)) {
+    const cmd = argText(o, ['command', 'cmd', 'input', 'text']) || (typeof u.argsRaw === 'string' ? u.argsRaw : '')
+    out = glossCommand(cmd)
+  } else if (FETCH_TOOL_NAMES.has(key)) {
+    const tgt = baseName(argText(o, ['url', 'path', 'output', 'dest']))
+    out = tgt ? '下载 ' + tgt : ''
+  } else if (/^(?:read|read_file|open_file|view_file|list_dir)$/.test(key)) {
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename', 'file', 'dir_path']))
+    out = f ? (key === 'list_dir' ? '列目录 ' + f : '读文件 ' + f) : ''
+  } else if (/^(?:write|write_file|create_file|new_file|save_file)$/.test(key)) {
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename', 'file']))
+    out = f ? '写文件 ' + f : ''
+  } else if (/^(?:edit|edit_file|str_replace_editor|str_replace|multi_edit|multiline_edit|apply_patch|patch)$/i.test(key)) {
+    const verb = String(o?.command || '').toLowerCase()
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename']))
+      || patchFilesOf(argText(o, ['input', 'patch', 'content', 'new_text', 'text']))[0] || ''
+    if (f) out = (verb === 'view' || verb === 'read') ? '读文件 ' + f : (verb === 'create' ? '写文件 ' + f : '改文件 ' + f)
+  } else if (/^(?:grep|search|glob|find_files|code_search|ripgrep|list_files|files_search)$/i.test(key)) {
+    const pat = argText(o, ['pattern', 'query', 'glob_pattern', 'glob', 'regex'])
+    out = pat ? '搜 ' + pat.slice(0, 24) : ''
+  } else if (/^(?:webfetch|web_fetch|fetch_url|browse|open_url|read_url)$/i.test(key)) {
+    const host = hostOf(argText(o, ['url', 'href', 'link']))
+    out = host ? '抓网页 ' + host : ''
+  } else if (/^(?:websearch|web_search|search_web|tavily_search|exa_search)$/i.test(key)) {
+    const q = argText(o, ['query', 'q', 'search_query'])
+    out = q ? '搜网页 ' + q.slice(0, 24) : ''
+  } else if (/^(?:subagent|spawn_teammate|task|delegate|agents)$/i.test(key)) {
+    const role = baseName(argText(o, ['agent', 'agent_type', 'subagent_type', 'role', 'name']))
+    out = role ? '派子代理 ' + role : '派子代理'
+  } else if (/^(?:todo_write|todo|todos|write_todos|task_create)$/i.test(key)) {
+    const list = o && (Array.isArray(o.todos) ? o.todos : (Array.isArray(o.items) ? o.items : null))
+    out = list && list.length ? `更新官方清单 ×${list.length}` : '更新官方清单'
+  } else if (/^(?:run_code|code_exec|python_exec|repl|script)$/i.test(key)) {
+    // PTC 会话外层只有 run_code，内层真身在 `tools.xxx(` 里——能解出来就说内层。
+    const code = argText(o, ['code', 'script', 'source'])
+    const inner = [...String(code).matchAll(/tools\.([a-z_][\w]*)\s*\(/gi)].map((mm) => mm[1])
+    out = inner.length ? 'PTC 内层 ' + inner.slice(0, 3).join('+') : (code ? '跑代码' : '')
+  }
+  if (!out && o) {
+    // 猜不出时退回「第一个非空标量参数」：这是事实而非空话（plan：key=value 兜底）。
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === 'string' && v.trim()) { out = `${k}=${v.trim().slice(0, 24)}`; break }
+      if (typeof v === 'number' || typeof v === 'boolean') { out = `${k}=${v}`; break }
+    }
+  }
+  return out.length > cap ? out.slice(0, cap - 1) + '…' : out
+}
+
+// 结果回显（层 2 的后半）：工具完成后把动作升级成「动作 → 结果：<摘要 ≤60 字>」。
+function resultDigest(text, failed) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return failed ? '失败（无输出）' : ''
+  return ((failed ? '失败：' : '结果：') + (s.length > 54 ? s.slice(0, 54) + '…' : s)).slice(0, 60)
+}
+
+// ============================================================================
+// v0.7.0 R3：板格式校验（纯函数）+ LLM 任务操作的三个 system 常量
+//   validateBoard 只吃数据、不碰状态：ops 路由拿到模型返回后先校验再落盘，
+//   errors=必须拦（非法数据），warnings=只提示（可疑但可写）。
+// ============================================================================
+
+const OPS_MAX_ITEMS = 60
+const OPS_MAX_TITLE = 180
+const OPS_MAX_CHANGES = 8
+const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate'])
+// R4：只认这三类结构性变更（增/删/排序）——它们会让「板上第几项在做什么」整体位移。
+const MAJOR_CHANGE_TAG = 'progress-major-change'
+const STRUCTURAL_KINDS = new Set(['add', 'remove', 'order'])
+
+/**
+ * 校验一份板项集合：接受 `[{...}]` 或 `{items:[...]}`。
+ * 硬错（errors）：非数组 / 项数超上限 / 项不是对象 / title 缺失或过长 /
+ *   status 不在枚举 / percent 越界 / status=done 但 percent≠100。
+ * 软提示（warnings）：空板 / title 重复 / order 重复 / 多个 doing。
+ * 绝不抛错：返回 `{ok,count,errors,warnings}`，调用方自己决定拦不拦。
+ */
+function validateBoard(input) {
+  const errors = []
+  const warnings = []
+  const items = Array.isArray(input)
+    ? input
+    : (isObject(input) && Array.isArray(input.items) ? input.items : null)
+  if (!items) {
+    return { ok: false, count: 0, errors: ['items 必须是数组'], warnings }
+  }
+  if (items.length === 0) warnings.push('空板：没有任何任务项')
+  if (items.length > OPS_MAX_ITEMS) {
+    errors.push(`项数 ${items.length} 超过上限 ${OPS_MAX_ITEMS}`)
+  }
+  const titles = new Set()
+  const orders = new Map()
+  let doing = 0
+  items.forEach((item, index) => {
+    const at = `第 ${index + 1} 项`
+    if (!isObject(item)) {
+      errors.push(`${at}不是对象`)
+      return
+    }
+    const title = String(item.title == null ? '' : item.title).trim()
+    if (!title) errors.push(`${at}缺少 title`)
+    else if (title.length > OPS_MAX_TITLE) errors.push(`${at} title 过长（${title.length} 字 >${OPS_MAX_TITLE}）`)
+    else if (titles.has(title)) warnings.push(`${at} title 与前面重复：${title}`)
+    else titles.add(title)
+    let status = 'todo'
+    if (item.status !== undefined && item.status !== null && String(item.status).trim() !== '') {
+      status = normalizeStatus(item.status)
+      if (status === undefined) errors.push(`${at} status 非法：${item.status}（合法值 todo|doing|done|blocked）`)
+    }
+    if (status === 'doing') doing += 1
+    if (item.percent !== undefined && item.percent !== null) {
+      const pct = Number(item.percent)
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        errors.push(`${at} percent 越界：${item.percent}（应为 0-100）`)
+      } else if (status === 'done' && Math.round(pct) !== 100) {
+        errors.push(`${at} status=done 但 percent=${Math.round(pct)}（done 必须 100）`)
+      }
+    }
+    if (item.order !== undefined && item.order !== null) {
+      const order = Number(item.order)
+      if (!Number.isFinite(order)) errors.push(`${at} order 不是数字：${item.order}`)
+      else {
+        const o = Math.trunc(order)
+        if (orders.has(o)) warnings.push(`order 重复：${o}（第 ${orders.get(o) + 1} 项与第 ${index + 1} 项）`)
+        else orders.set(o, index)
+      }
+    }
+  })
+  if (doing > 1) warnings.push(`同时 doing ${doing} 项（约定只有一项在做）`)
+  return { ok: errors.length === 0, count: items.length, errors, warnings }
+}
+
+// ops 三路 system：严格 JSON、统一形状 `{changes,answer}`、最多 8 条改动。
+// 只有 refine/mutate 会动板；ask 只回文本，模型若硬塞 changes 也会被路由丢掉。
+const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is easier to track. '
+  + 'Given the board checklist and an optional focus item, split coarse items into smaller verifiable ones, '
+  + 'give each a concrete title and (when known) current/next text. '
+  + 'Rules: at most ' + OPS_MAX_CHANGES + ' changes; only ONE item may be doing; keep existing ids when editing; '
+  + 'never invent completed work; never touch items outside the given board. '
+  + 'Output strictly ONE JSON object: '
+  + '{"changes":[{"kind":"add|edit|remove","id"?:string,"title"?:string,"status"?:"todo|doing|done|blocked","percent"?:0-100,"current"?:string,"next"?:string,"order"?:number}],"answer":"<one line, same language as the board>"}. '
+  + 'Respond with the JSON object only — no prose, no code fences.'
+
+const OPS_MUTATE_SYSTEM = 'You apply one user instruction to a user-facing task board: add, edit, reorder or remove items. '
+  + 'Rules: change only what the instruction asks for; at most ' + OPS_MAX_CHANGES + ' changes; use the ids given in the board for edit/remove; '
+  + 'use "order" (0-based) to reorder; never invent completed work; if the instruction is not actionable on a task board, '
+  + 'return zero changes and say why in the answer. '
+  + 'Output strictly ONE JSON object: '
+  + '{"changes":[{"kind":"add|edit|remove","id"?:string,"title"?:string,"status"?:"todo|doing|done|blocked","percent"?:0-100,"current"?:string,"next"?:string,"order"?:number}],"answer":"<one line, same language as the board>"}. '
+  + 'Respond with the JSON object only — no prose, no code fences.'
+
+const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using ONLY the checklist given to you. '
+  + 'You must not change the board: always return an empty changes array. '
+  + 'If the board does not contain the answer, say so plainly instead of guessing. '
+  + 'Answer in the same language as the board, in at most 600 characters. '
+  + 'Output strictly ONE JSON object: {"changes":[],"answer":"<text>"}. '
+  + 'Respond with the JSON object only — no prose, no code fences.'
+
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -583,6 +1138,8 @@ function itemView(item) {
     order: item.order,
     updatedAt: item.updatedAt,
     updatedBy: item.updatedBy,
+    // v0.7.0 R2：只追加字段（锚点版本仍为 1），前端据此决定该条是否可挂子进度条。
+    isDownload: isDownloadItem(item),
   }
 }
 
@@ -906,6 +1463,24 @@ const DEFAULT_CONFIG = {
   archiveMaxBytes: 32 * 1024,
   archiveRoot: '',
   archivePruneMs: 24 * 60 * 60 * 1000,
+  // v0.7.0 R1/R2：下载类感知（软：只识别 + 催办，绝不拦截工具）与子进度条。
+  //   ttlMs = 一次下载认为「还在跑」的窗口（默认 8 分钟，超时只当已结，不假扮进度）。
+  //   showSubBar = 快照里是否给前端下发 download 字段；markBackground = 后台线索是否打徽标。
+  download: {
+    enabled: true,
+    ttlMs: 8 * 60 * 1000,
+    showSubBar: true,
+    markBackground: true,
+  },
+  // v0.7.0 R5：工序可解释（规则推导表 + 可选静态软引导），不注册 act、不挂 tools.guard。
+  //   softNarrate = 观察块末尾追加一行「▸ 动作 → 本步目的」的叙述纪律（只提示不拦截）。
+  toolGloss: {
+    enabled: true,
+    softNarrate: true,
+    maxLen: 46,
+  },
+  // v0.7.0 R4：任务板结构性变更（add/remove/order）提醒落输入队列；关掉则完全不插队。
+  notifyMajorChanges: true,
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -1033,6 +1608,28 @@ export async function apply(ctx, config) {
     })
   }
   const now = () => Date.now()
+
+  // v0.7.0：download.* / toolGloss.* 逐叶子解包，notifyMajorChanges 标量解包。
+  function flatSection(rawKey, base) {
+    const raw = config && typeof config === 'object' ? config[rawKey] : undefined
+    return function read() {
+      const inner = unwrapLive(raw)
+      if (!isObject(inner)) return { ...base }
+      const out = { ...base }
+      for (const key of Object.keys(base)) {
+        const v = unwrapLive(inner[key])
+        if (v !== undefined) out[key] = v
+      }
+      return out
+    }
+  }
+  Object.defineProperty(cfg, 'download', { get: flatSection('download', DEFAULT_CONFIG.download), configurable: true, enumerable: true })
+  Object.defineProperty(cfg, 'toolGloss', { get: flatSection('toolGloss', DEFAULT_CONFIG.toolGloss), configurable: true, enumerable: true })
+  const majorRaw = config && typeof config === 'object' ? config.notifyMajorChanges : undefined
+  Object.defineProperty(cfg, 'notifyMajorChanges', {
+    get: () => readVolatile(majorRaw, DEFAULT_CONFIG.notifyMajorChanges),
+    configurable: true, enumerable: true,
+  })
 
   // —— 状态容器 ——
   const states = new Map() // sessionId -> board state（槽位真相源）
@@ -1309,7 +1906,7 @@ export async function apply(ctx, config) {
       '官方 todo（外部改动）：',
       ...todoLines,
       lastOutput ? `最近输出：${lastOutput.text}` : '最近输出：—',
-      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map((x) => x.name).join(' → ')}` : '最近动作：—',
+      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
     ]
     try {
       const raw = await callAssistant({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a })
@@ -1426,6 +2023,8 @@ export async function apply(ctx, config) {
       serverTime: now(),
       // v0.6.0：归档回声（seq 用于对账；失败只回显原因，不阻断板）
       archive: { seq: Math.trunc(Number(state.archiveSeq) || 0), error: String(state.archiveError || '') || null },
+      // v0.7.0 R2：下载子进度真值（锚点版本仍 1，只追加字段；关开关即不产出）
+      download: downloadView(state, now()),
     }
   }
 
@@ -1610,6 +2209,7 @@ export async function apply(ctx, config) {
     for (const change of changes) applyOneChange(working, change, origin, at, records, warnings)
 
     let revisionChanged = false
+    let notified = false
     if (records.length > 0) {
       working.revision += 1
       working.updatedAt = at
@@ -1652,6 +2252,11 @@ export async function apply(ctx, config) {
       if (revisionChanged) {
         try { maybeEchoBack(sessionId) } catch (_err) {}
       }
+      // v0.7.0 R4：用户或侧边栏 LLM 操作把板改出了结构性变化 → 落输入队列提醒。
+      // 主模型自己写板（origin='agent'）不提醒——它知道刚写了什么；观察者自动同步也不提醒。
+      if ((origin === 'user' || origin === 'ops') && records.length > 0) {
+        try { notified = maybeNotifyMajorChange(sessionId, records, working.revision) } catch (_err) {}
+      }
     }
     // 任何 agent 调用（含 changes=[] 确认）都算一次"模型已看板"：重置催办计时；
     // 观察者自己的 autoSync（origin='observer'）只刷新板新鲜度，不抵消模型催办。
@@ -1666,7 +2271,7 @@ export async function apply(ctx, config) {
         fields: record.fields.map((field) => field.field),
       }
     })
-    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings }
+    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified }
   }
 
   // ==========================================================================
@@ -2176,18 +2781,25 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!o) {
       const at = now()
       o = { outputs: [], tools: [], lastBoardAt: at, lastModelAt: at, stepsSinceBoard: 0, stepsSinceModel: 0, lastAutoSyncAt: 0,
-        assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '' }
+        assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '',
+        // v0.7.0 R4：重大变更提醒的去重位。turnSeq 每个用户回合 +1，noticeTurn 记
+        // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
+        turnSeq: 0, noticeTurn: -1, noticeRev: 0, lastNoticeAt: 0, noticeTier: '',
+        // v0.7.0 R1/R2：下载事实态。都是单值（非环）：长会话下 observers 不随事件数增长。
+        lastDownload: null, lastResult: null, downloadGuess: null }
       observers.set(sid, o)
     }
     return o
   }
 
   // board 写后重置计数器：origin='observer'/'assistant' 只刷新"板新鲜度"，不抵消"模型未同步"。
+  // v0.7.0 R3：origin='ops' 同理——侧边栏的 LLM 操作不是主模型写的，不能让它
+  // 看起来像「模型刚刚同过步」（否则催办会被静拂，stepsSinceModel 也不会归零）。
   function noteBoardWrite(sid, origin, at) {
     const o = obsOf(sid)
     o.lastBoardAt = at
     o.stepsSinceBoard = 0
-    if (origin !== 'observer' && origin !== 'assistant') {
+    if (origin !== 'observer' && origin !== 'assistant' && origin !== 'ops') {
       o.lastModelAt = at
       o.stepsSinceModel = 0
     }
@@ -2208,20 +2820,34 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return s.length > 90 ? s.slice(0, 90) + '…' : s
   }
 
+  // 动作标签：工具有人话就说「name 人话（→ 结果）」，猜不出或关了工具解释时
+  // 逐字退回 0.6.x 的 `name` / `name×count`（新用例断言两者字节一致）。
+  function toolLabel(x) {
+    const head = x && x.count > 1 ? `${x.name}×${x.count}` : String(x && x.name || '')
+    if (!cfg.toolGloss.enabled) return head
+    const gloss = String(x.gloss || '')
+    const tail = x.result ? ' → ' + String(x.result) : ''
+    return head + (gloss ? ' ' + gloss : '') + tail
+  }
+
   function recordTool(sid, data) {
     const d = data || {}
     if (typeof d.name !== 'string' || !d.name) return
     const o = obsOf(sid)
     const at = now()
     const brief = briefArgs(d.arguments)
+    // R5 层 1：规则表出人话（开关关掉时完全不算，o.tools 里就不会出现 gloss）。
+    const gloss = cfg.toolGloss.enabled ? describeToolStep(d.name, d.arguments, cfg.toolGloss.maxLen) : ''
     // PTC 一步可能派发几十条同名工具（实测某会话单会话 86 次 shell），全量 push 会把
     // 真实动作挤出 o.tools 窗口。同 name+brief 与末条相同时只推进时间戳。
     const last = o.tools[o.tools.length - 1]
     if (last && last.name === d.name && last.brief === brief) {
       last.at = at
       last.count = (last.count || 1) + 1
+      if (gloss && !last.gloss) last.gloss = gloss
+      last.result = ''
     } else {
-      o.tools.push({ at, name: d.name, brief, count: 1 })
+      o.tools.push({ at, name: d.name, brief, count: 1, gloss, result: '', cid: String(d.callId || '') })
       if (o.tools.length > 8) o.tools.splice(0, o.tools.length - 8)
     }
     // 文件改动（事实级）：任何带路径类参数的工具调用都记一笔，同路径去重留最新
@@ -2231,6 +2857,111 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       o.files.push({ path: file, tool: d.name, at })
       if (o.files.length > 6) o.files.splice(0, o.files.length - 6)
     }
+    // v0.7.0 R1：下载/安装类动作（词表命中才记，猜不出不记）。新一轮下载开始时丢掉
+    // 上一轮的推测态，避免把旧下载的百分比顶在新下载上。
+    if (cfg.download.enabled) {
+      const hit = classifyDownload(d.name, d.arguments)
+      if (hit) {
+        o.lastDownload = { at, kind: hit.kind, target: hit.target, background: hit.background === true, toolName: d.name, callId: String(d.callId || '') }
+        o.downloadGuess = null
+      }
+    }
+  }
+
+  // R5 层 2 回显：把结果摘要挂到对应那条动作上（callId 优先，无 id 退到末条且未回显）。
+  // 失败只写自己的尾巴，不动既有 lastToolError（观察块的「最近失败」行另有其人）。
+  function attachToolResult(o, at, callId, digest) {
+    if (!cfg.toolGloss.enabled || !digest) return
+    let target = null
+    if (callId) {
+      for (let i = o.tools.length - 1; i >= 0; i -= 1) {
+        if (o.tools[i].cid === callId) { target = o.tools[i]; break }
+      }
+    }
+    if (!target) {
+      const x = o.tools[o.tools.length - 1]
+      if (x && !x.result && at - x.at < 120000) target = x
+    }
+    if (target) target.result = digest
+  }
+
+  /**
+   * v0.7.0 R2 + R5 层 2：一次 tool/result —— 既喂下载真值（downloadGuess），
+   * 也给末条动作补上「→ 结果：…」尾巴。只留末条、截 400 字、不进归档事件环
+   * （归档侧的 interesting 白名单刻意不收 tool/result，就是怕工具输出这种大 payload 常驻内存）。
+   */
+  function recordToolResult(sid, data) {
+    const d = data || {}
+    const msg = isObject(d.message) ? d.message : {}
+    const raw = textOf(msg)
+    if (!raw) {
+      const o = obsOf(sid)
+      if (msg.isError === true || d.error) {
+        const at0 = now()
+        o.lastResult = { at: at0, name: '', callId: String(msg.toolCallId || ''), text: '', failed: true }
+        attachToolResult(o, at0, String(msg.toolCallId || d.callId || ''), resultDigest('', true))
+      }
+      return
+    }
+    const o = obsOf(sid)
+    const at = now()
+    // 进度条靠 \r 覆写，拼成一行后取**尾部** 400 字才是最新状态。
+    const flat = raw.replace(/[\r\t]+/g, ' ').replace(/ {2,}/g, ' ').trim()
+    const tail = flat.length > 400 ? flat.slice(-400) : flat
+    const callId = String(msg.toolCallId || d.callId || '')
+    const failed = msg.isError === true || Boolean(d.error)
+    o.lastResult = { at, name: String(msg.toolName || ''), callId, text: tail, failed }
+    attachToolResult(o, at, callId, resultDigest(tail, failed))
+    const ld = o.lastDownload
+    if (!ld || !cfg.download.enabled) return
+    const ttl = Math.max(1000, Number(cfg.download.ttlMs) || 480000)
+    if (at - ld.at > ttl) return
+    // 同一 callId 优先；无 callId 时退到时间窗口（宿主两侧都带 id，实际总能配上）。
+    if (callId && ld.callId && callId !== ld.callId) return
+    const guess = parseProgress(ld.toolName, tail)
+    if (guess) o.downloadGuess = { at, percent: guess.percent, bytesDone: guess.bytesDone, bytesTotal: guess.bytesTotal }
+  }
+
+  /**
+   * v0.7.0 R2：把下载态收敛成快照里的一个 ≤8 键对象。
+   * 真值优先级：自解析 tool/result（'stdout'）> 模型自己写的板项百分比（'board'）> 只有动作记录（'elapsed'）。
+   * 过期或跑满 100% 后短暂驻留，然后整块清掉——宁可子条消失，也不拿旧百分比假扮在跑。
+   */
+  function downloadView(state, at) {
+    const idle = { active: false, basis: '', kind: '', target: '', percent: null, bytes: '', background: false, elapsedSec: 0 }
+    if (!cfg.download.enabled || cfg.download.showSubBar === false) return idle
+    const o = obsOf(state.sessionId)
+    const ttl = Math.max(1000, Number(cfg.download.ttlMs) || 480000)
+    const ld = o.lastDownload
+    if (!ld || at - Number(ld.at) > ttl) {
+      if (ld) { o.lastDownload = null; o.downloadGuess = null }
+      return idle
+    }
+    const target = String(ld.target || ld.kind || '').slice(0, 90)
+    const background = cfg.download.markBackground === true && ld.background === true
+    const elapsedSec = Math.max(0, Math.round((at - Number(ld.at)) / 1000))
+    const guess = o.downloadGuess && at - Number(o.downloadGuess.at) <= ttl ? o.downloadGuess : null
+    if (guess && (guess.percent !== null || guess.bytesTotal !== null)) {
+      const percent = guess.percent !== null ? Math.min(100, Math.max(0, Number(guess.percent))) : null
+      const bytesText = [formatBytes(guess.bytesDone), formatBytes(guess.bytesTotal)].filter(Boolean).join('/')
+      // 跑满：再驻留 30 秒让前端看到收尾，之后清掉下载态。
+      if (percent === 100 && at - Number(guess.at) > 30000) {
+        o.lastDownload = null
+        o.downloadGuess = null
+        return idle
+      }
+      return { active: true, basis: 'stdout', kind: String(ld.kind || ''), target, percent, bytes: bytesText, background, elapsedSec }
+    }
+    const onBoard = state.items
+      .filter((item) => item.status === 'doing' && isDownloadItem(item))
+      .sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt))[0]
+    if (onBoard) {
+      const pct = Number(onBoard.percent)
+      if (Number.isFinite(pct) && pct > 0 && pct < 100) {
+        return { active: true, basis: 'board', kind: String(ld.kind || ''), target: String(onBoard.title || target).slice(0, 90), percent: Math.round(pct * 10) / 10, bytes: '', background, elapsedSec }
+      }
+    }
+    return { active: true, basis: 'elapsed', kind: String(ld.kind || ''), target, percent: null, bytes: '', background, elapsedSec }
   }
 
   // 只认路径类参数（覆盖主流 fs 工具命名），拿不到就不记——不猜。
@@ -2392,7 +3123,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       `目标：${state.goal && state.goal.phase === 'active' ? JSON.stringify(state.goal.objective) : '(无)'}`,
       ...renderChecklist(state, cfg.observer.maxItems),
       lastOutput ? `最近输出：${lastOutput.text}` : '最近输出：—',
-      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map((x) => x.name).join(' → ')}` : '最近动作：—',
+      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
       files.length ? `最近改动：${files.join(' · ')}` : '最近改动：—',
     ]
     // plan 文档是**助手细化板的主原料**：用户明确要求让任务管理 LLM 读 spec/tasks/checklist。
@@ -2431,6 +3162,295 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     })
     if (items.length > maxItems) lines.push(`- …另有 ${items.length - maxItems} 项`)
     return lines
+  }
+
+  // ==========================================================================
+  // B2b. v0.7.0 R4：重大（结构性）变更 → 输入队列
+  //      running → agent.steer（本回合 next-step，黄档可见可编辑）；
+  //      idle    → agent.followup（下一回合排队）。消息 source.kind='user'，
+  //      这样 dsh-input-traffic 的 isHumanSteer（kind===undefined||kind==='user'）
+  //      会把当成人话留在黄档；正文裹 <progress-major-change rev="N"> 供幂等与溯源。
+  //      本插件不拦截、不强制：发完就返回，失败只记日志。
+  // ==========================================================================
+
+  function structuralOf(records) {
+    return (records || []).filter((r) => r && (r.kind === 'add' || r.kind === 'remove'
+      || (r.kind === 'edit' && (r.fields || []).some((f) => f && f.field === 'order'))))
+  }
+
+  function renderMajorChange(rev, structural, state) {
+    const lines = structural.map((r) => {
+      if (r.kind === 'remove') return `- 删除：${r.title || r.itemId}`
+      if (r.kind === 'add') return `+ 新增：${r.title || r.itemId}`
+      const f = (r.fields || []).find((x) => x && x.field === 'order')
+      return `↕ 排序：${r.title || r.itemId}${f ? `（${f.from} → ${f.to}）` : ''}`
+    })
+    const open = `<${MAJOR_CHANGE_TAG} rev="${rev}">`
+    const close = `</${MAJOR_CHANGE_TAG}>`
+    return [
+      open,
+      '进度板发生了结构性变更（用户在面板直接改板，或通到侧边栏的 LLM 操作）：',
+      ...lines,
+      '',
+      '当前清单（以此为准）：',
+      ...renderChecklist(state, cfg.observer.maxItems),
+      '',
+      '不要按旧顺序推进；动手前先用 progress_update 对账（无变化传 changes=[]，并带 ackUserRevision）。',
+      close,
+    ].join('\n')
+  }
+
+  /**
+   * @returns true 表示确实往队列里丢了一条（失败/去重返回 false，绝不抛）。
+   */
+  function maybeNotifyMajorChange(sid, records, rev) {
+    if (!cfg.notifyMajorChanges) return false
+    if (!isEnabled(sid)) return false
+    const structural = structuralOf(records)
+    if (structural.length === 0) return false
+    const revN = Math.trunc(Number(rev) || 0)
+    if (revN <= 0) return false
+    const o = obsOf(sid)
+    // 幂等两层：同 rev 不重投（HTTP 重试/重放）；同回合只提一次（多改几次合成一条）。
+    if (o.noticeRev === revN) return false
+    if (o.noticeTurn === o.turnSeq) return false
+    const agent = liveAgentOf(sid)
+    if (!agent) return false
+    const message = {
+      id: `pmc-${revN.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+      role: 'user',
+      content: [{ type: 'text', text: renderMajorChange(revN, structural, ensureState(sid)) }],
+      source: { kind: 'user', producer: 'dsh-progress-union', rev: revN },
+    }
+    const running = agent.status === 'running' && typeof agent.steer === 'function'
+    if (!running && typeof agent.followup !== 'function') return false
+    try {
+      if (running) agent.steer(message)
+      else agent.followup(message)
+    } catch (err) {
+      try {
+        ctx.logger?.warn?.(`progress-union: major-change notice failed: ${err instanceof Error ? err.message : String(err)}`)
+      } catch (_logErr) {}
+      return false
+    }
+    o.noticeRev = revN
+    o.noticeTurn = o.turnSeq
+    o.lastNoticeAt = now()
+    o.noticeTier = running ? 'next-step' : 'next-turn'
+    return true
+  }
+
+  // ==========================================================================
+  // B2c. v0.7.0 R3：侧边栏 LLM 任务操作（拆分 / 问询 / 增删改排序 / 校验）
+  //      只复用既有辅助通道 callAssistant；不新开顶级标签、零新增依赖。
+  // ==========================================================================
+
+  // provider/model 候选：照 prime-memory 口径——先问 llm.listProviders()，
+  // 再读 agentDefaultModel.currentSelection() 拿宿主当前选择。服务缺失就空数组，
+  // 面板据此隐藏下拉（而不是报错）。
+  async function opsProviders() {
+    const providers = []
+    const src = ctx.llm && typeof ctx.llm.listProviders === 'function' ? ctx.llm : llm
+    try {
+      const list = src && typeof src.listProviders === 'function' ? await src.listProviders() : []
+      for (const p of list || []) {
+        if (!p || typeof p !== 'object') continue
+        const id = String(p.id ?? p.name ?? '').trim()
+        if (!id) continue
+        const models = (Array.isArray(p.models) ? p.models : [])
+          .map((m) => (typeof m === 'string' ? { id: m, label: m }
+            : (m && m.id ? { id: String(m.id), label: String(m.label ?? m.name ?? m.id) } : null)))
+          .filter(Boolean)
+        providers.push({ id, label: String(p.label ?? p.displayName ?? id), models })
+      }
+    } catch (_err) {}
+    let selection = null
+    try {
+      selection = ctx.get('agentDefaultModel')?.currentSelection?.() ?? null
+    } catch (_err) {}
+    const a = liveAssistant()
+    const sel = isObject(selection) ? { provider: String(selection.provider ?? ''), model: String(selection.model ?? '') } : { provider: '', model: '' }
+    return {
+      ok: true,
+      providers,
+      default: sel.provider && sel.model ? sel : { provider: String(a.provider || ''), model: String(a.model || '') },
+      configured: { mode: String(a.mode || ''), provider: String(a.provider || ''), model: String(a.model || '') },
+    }
+  }
+
+  // 面板显式给了 provider/model → 走宿主 registered（下拉选的就是宿主已注册渠道）；
+  // 没选就回退设置页的 mode。两边都凑不齐可用组合则返回 null（路由当 400，不进 LLM）。
+  function opsAssistantArgs(body) {
+    const base = liveAssistant()
+    const reqProvider = String(body && body.provider ? body.provider : '').trim()
+    const reqModel = String(body && body.model ? body.model : '').trim()
+    const provider = reqProvider || String(base.provider || '').trim()
+    const model = reqModel || String(base.model || '').trim()
+    const explicit = reqProvider !== '' || reqModel !== ''
+    const mode = explicit && provider && model ? 'registered' : String(base.mode || '')
+    if (mode === 'registered') {
+      if (!llm || typeof llm.stream !== 'function' || !provider || !model) return null
+      return { ...base, mode: 'registered', provider, model, maxSlotChanges: OPS_MAX_CHANGES }
+    }
+    if (mode === 'direct') {
+      if (!String(base.baseUrl || '').trim() || !model) return null
+      return { ...base, mode: 'direct', model }
+    }
+    return null
+  }
+
+  // 喂给模型的板必须带 id，否则它无法指认“edit/remove 哪一项”。
+  function renderOpsBoard(state, maxItems) {
+    const items = state.items.slice().sort((a, b) => a.order - b.order)
+    const lines = items.slice(0, maxItems).map((item) => {
+      const bits = [`${item.id} | ${item.status} ${item.percent}% | ${item.title}`]
+      if (item.current) bits.push(`当前：${item.current}`)
+      if (item.next) bits.push(`下一步：${item.next}`)
+      if (item.note) bits.push(`备注：${item.note.slice(0, 160)}`)
+      return bits.join(' · ')
+    })
+    if (items.length > maxItems) lines.push(`…另有 ${items.length - maxItems} 项未列出`)
+    return lines
+  }
+
+  // 模型返的 changes → applyChanges 能吃的形状（≤ 8 条、只认板上已有 id、
+  // 数值全部钉到合法区间）。非法条目直接丢，不为了让某条过就臆造 id。
+  function opsChanges(state, proposal) {
+    const raw = Array.isArray(proposal.changes)
+      ? proposal.changes
+      : (isObject(proposal.board) && Array.isArray(proposal.board.changes) ? proposal.board.changes : [])
+    const byId = new Map(state.items.map((item) => [item.id, item]))
+    const out = []
+    for (const c of raw.slice(0, OPS_MAX_CHANGES)) {
+      if (!isObject(c)) continue
+      const kind = String(c.kind || (c.id ? 'edit' : 'add')).toLowerCase()
+      if (kind === 'add') {
+        const title = text(c.title, MAX_TITLE)
+        if (!title) continue
+        const patch = { title }
+        const st = normalizeStatus(c.status)
+        if (st) patch.status = st
+        if (Number.isFinite(Number(c.percent))) patch.percent = Math.max(0, Math.min(100, Math.round(Number(c.percent))))
+        for (const field of ['current', 'next']) {
+          if (typeof c[field] === 'string' && c[field].trim()) patch[field] = text(c[field], MAX_TEXT)
+        }
+        if (typeof c.note === 'string' && c.note.trim()) patch.note = text(c.note, MAX_NOTE)
+        if (Number.isFinite(Number(c.order))) patch.order = Math.max(0, Math.trunc(Number(c.order)))
+        out.push(patch)
+      } else if (kind === 'remove') {
+        const target = byId.get(String(c.id || ''))
+          || (typeof c.title === 'string' ? state.items.find((item) => item.title === String(c.title).trim()) : undefined)
+        if (target) out.push({ id: target.id, remove: true })
+      } else {
+        const target = byId.get(String(c.id || ''))
+        if (!target) continue
+        const patch = { id: target.id }
+        const st = normalizeStatus(c.status)
+        if (st) patch.status = st
+        if (Number.isFinite(Number(c.percent))) patch.percent = Math.max(0, Math.min(100, Math.round(Number(c.percent))))
+        if (typeof c.title === 'string' && c.title.trim()) patch.title = text(c.title, MAX_TITLE)
+        for (const field of ['current', 'next']) {
+          if (typeof c[field] === 'string' && c[field].trim()) patch[field] = text(c[field], MAX_TEXT)
+        }
+        if (typeof c.note === 'string' && c.note.trim()) patch.note = text(c.note, MAX_NOTE)
+        if (Number.isFinite(Number(c.order))) patch.order = Math.max(0, Math.trunc(Number(c.order)))
+        if (Object.keys(patch).length > 1) out.push(patch)
+      }
+    }
+    return out
+  }
+
+  function badRequest(message) {
+    const error = new Error(message)
+    error.statusCode = 400
+    throw error
+  }
+
+  async function runOps(body) {
+    const sessionId = String(body && body.sessionId ? body.sessionId : '')
+    if (!sessionId || sessionId.length > 240) badRequest('缺少有效的 sessionId')
+    const op = String(body && body.op ? body.op : '').toLowerCase()
+    if (!OPS_KINDS.has(op)) badRequest(`未知操作：${op || '(空)'}（可用 refine|mutate|ask|validate）`)
+    const state = ensureState(sessionId)
+    const question = text(body && body.question, 1200) || ''
+    const targetId = String(body && body.targetId ? body.targetId : '')
+
+    // 校验是纯本地活：不进 LLM、不花 token，面板随时能拿到大磎。
+    if (op === 'validate') {
+      const v = validateBoard(state.items)
+      return {
+        ok: true,
+        op,
+        applied: false,
+        changes: [],
+        warnings: v.errors.concat(v.warnings),
+        answer: v.ok
+          ? `格式校验通过（${v.count} 项${v.warnings.length ? `，${v.warnings.length} 条提醒` : ''}）`
+          : `格式校验发现 ${v.errors.length} 处硬错`,
+        validation: v,
+      }
+    }
+    if (op === 'mutate' && !question) badRequest('增删改操作需要一句指令')
+    if (op === 'ask' && !question) badRequest('问询需要一个问题')
+
+    const a = opsAssistantArgs(body)
+    if (!a) badRequest('辅助模型未配置：请在设置页选 provider/model，或在面板下拉里直接指定')
+
+    const cap = Math.max(Number(cfg.observer.maxItems) || 12, 24)
+    const lines = [
+      `操作：${op}`,
+      `板 rev=${state.revision} · 共 ${state.items.length} 项`,
+      '',
+      '<progress-board ids="true">',
+      ...renderOpsBoard(state, cap),
+      '</progress-board>',
+      '',
+    ]
+    if (op === 'refine') {
+      const target = targetId ? state.items.find((item) => item.id === targetId) : null
+      lines.push(target
+        ? `聚焦项：${target.id} — ${target.title}（只拆分这一项，其余不动）`
+        : '聚焦项：未指定，整板粗粒度项都可以细化。')
+      if (question) lines.push(`用户补充：${question}`)
+    } else {
+      lines.push(`指令：${question}`)
+    }
+    const system = op === 'refine' ? OPS_REFINE_SYSTEM : (op === 'mutate' ? OPS_MUTATE_SYSTEM : OPS_ASK_SYSTEM)
+    let raw
+    try {
+      raw = await callAssistant({ system, user: lines.join('\n'), a })
+    } catch (err) {
+      const error = new Error(`辅助模型调用失败：${err instanceof Error ? err.message : String(err)}`)
+      error.statusCode = 502
+      throw error
+    }
+    const proposal = parseProposal(raw)
+    if (!proposal) {
+      const error = new Error('辅助模型没有返回可解析的 JSON')
+      error.statusCode = 502
+      throw error
+    }
+    const answer = text(String(proposal.answer || proposal.note || ''), 1200)
+    if (op === 'ask') {
+      // 问询只回文本：即使模型硬塞了 changes 也不落盘。
+      return { ok: true, op, applied: false, changes: [], warnings: [], answer: answer || '（模型未给出回答）' }
+    }
+    const mapped = opsChanges(state, proposal)
+    if (mapped.length === 0) {
+      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], answer: answer || '无需改动' }
+    }
+    const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
+    const post = validateBoard(result.snapshot.items)
+    return {
+      ok: true,
+      op,
+      applied: true,
+      changes: result.changed,
+      warnings: (result.warnings || []).concat(post.errors),
+      answer: answer || `已应用 ${result.changed.length} 条改动`,
+      notified: result.notified === true,
+      snapshot: result.snapshot,
+    }
   }
 
   // ==========================================================================
@@ -2614,8 +3634,18 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const lastOutput = o.outputs[o.outputs.length - 1]
     if (lastOutput) lines.push(`最近输出：「${lastOutput.text}」`)
     const tools = o.tools.slice(-cfg.observer.maxTools)
-    if (tools.length) lines.push(`最近动作：${tools.map((x) => (x.count > 1 ? `${x.name}×${x.count}` : x.name)).join(' → ')}`)
+    if (tools.length) lines.push(`最近动作：${tools.map(toolLabel).join(' → ')}`)
     if (o.lastToolError) lines.push(`最近失败：${o.lastToolError.name}${o.lastToolError.message ? ' · ' + o.lastToolError.message : ''}`)
+    // v0.7.0 R1：下载感知（软：只提醒 + 催办，绝不拦截工具）。关板/全完成在上面已 return。
+    const dl = downloadView(state, at)
+    if (dl.active) {
+      const verb = dl.kind === 'install' ? '安装' : dl.kind === 'clone' ? '克隆' : dl.kind === 'pull' ? '拉取' : '下载'
+      const detail = [dl.percent !== null ? `${dl.percent}%` : '', dl.bytes, dl.background ? '后台' : '', dl.elapsedSec >= 60 ? `${Math.round(dl.elapsedSec / 60)} 分钟` : '']
+        .filter(Boolean).join(' · ')
+      lines.push(`⬇ ${verb}中：${dl.target || '（未具名）'}${detail ? '（' + detail + '）' : ''}`)
+      const hooked = state.items.some((item) => (item.status === 'doing' || item.status === 'blocked') && isDownloadItem(item))
+      if (!hooked) lines.push('↳ 板上没有对应的 doing 下载项：先 progress_update 新增一条把它挂上（无其它变化传 changes=[]）')
+    }
     const synced = o.stepsSinceModel > 0 ? `${o.stepsSinceModel} 步前` : '本回合'
     const late = modelIsLate(sid, at)
     if (late) {
@@ -2627,6 +3657,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (o.assistantError) lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
     const planRow = planLine(sid)
     if (planRow) lines.push(planRow)
+    // R5 层 3：静态叙述纪律（只提一行、不逐条 pre-step 注入，softNarrate:false 可关）。
+    if (cfg.toolGloss.enabled && cfg.toolGloss.softNarrate) {
+      lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
+    }
     return `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
   }
 
@@ -3127,6 +4161,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         recordOutput(sid, event.data)
         return
       }
+      // v0.7.0 R2：工具结果是下载真值的唯一来源（宿主在 tool/result 里带完整输出，
+      // 形状见 session/src/types.ts:390）。不进归档事件环，只喂观察者。
+      if (type === 'tool/result') {
+        recordToolResult(sid, event.data)
+        return
+      }
       if (type === 'subagent/descriptor') {
         const dd = event.data || {}
         const label = dd && typeof dd.label === 'string' ? dd.label.trim() : ''
@@ -3203,6 +4243,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         // 辅助 LLM 的每回合配额：开新回合重置（轮次草案不跨回合复用）
         obsOf(sid).assistantCalls = 0
         obsOf(sid).roundDraft = ''
+        // R4：新回合 = 新的提醒窗口（上一回合提醒过不挡住本回合的结构性变更）
+        obsOf(sid).turnSeq += 1
         if (!task.active) {
           task.active = true
           task.startedAt = now()
@@ -4067,6 +5109,50 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }),
     )
 
+    // v0.7.0 R3：侧边栏 LLM 任务操作（只挂 union 主前缀，不进 /progress-board 别名）
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_BASE}/ops/providers`,
+        handler: async (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          try {
+            sendJson(res, 200, await opsProviders())
+          } catch (error) {
+            sendJson(res, 200, { ok: false, providers: [], default: { provider: '', model: '' }, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_BASE}/ops`,
+        handler: async (req, res) => {
+          if (req.method !== 'POST') {
+            res.writeHead(405, { allow: 'POST' })
+            res.end()
+            return
+          }
+          if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+            sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
+            return
+          }
+          try {
+            const body = await readJson(req)
+            sendJson(res, 200, await runOps(body))
+          } catch (error) {
+            const status = error && error.statusCode ? error.statusCode : 400
+            sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+
     // 板路由：union 主前缀 + /progress-board 旧前缀别名（同 handler，保留一版）
     for (const base of [ROUTE_BASE, LEGACY_BASE]) {
       routeDisposers.push(
@@ -4111,7 +5197,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 expectedRevision: body.expectedRevision,
                 ackUserRevision: undefined,
               })
-              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed })
+              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed, notified: result.notified === true })
             } catch (error) {
               const status = error && error.statusCode ? error.statusCode : 400
               sendJson(res, status, {
