@@ -272,3 +272,88 @@ test('rc.2：子条文案 zh/en 成对（本仓 client 只有内联 zh/en 两份
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
   }
 })
+
+// ── rc.3：侧边栏「LLM 操作」小块（R3）────────────────────────────────────
+
+/** 把 opsOutcome 从 client.js 里抠出来真跑：它是纯函数（不依赖 React hooks）。 */
+function loadOpsOutcome() {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('function opsOutcome(t, json) {')
+  assert.ok(start > 0, 'opsOutcome 必须存在')
+  const end = src.indexOf('\n    }\n', start)
+  assert.ok(end > start, 'opsOutcome 函数体必须能定界')
+  return new Function('t', `${src.slice(start, end + 6)}\nreturn opsOutcome`)(
+    (key) => key,
+  )
+}
+
+test('rc.3：opsOutcome 把 validate 回执压成文本，ok/warning/error 三档颜色分开', () => {
+  const outcome = loadOpsOutcome()
+  const t = (key) => key
+  const clean = outcome(t, { op: 'validate', validation: { ok: true, count: 3, errors: [], warnings: [] } })
+  assert.equal(clean.kind, 'ok')
+  assert.equal(clean.text, 'opsValidOk · 3 opsItemsUnit')
+  const warned = outcome(t, { op: 'validate', validation: { ok: true, count: 2, errors: [], warnings: ['空板：没有任何任务项'] } })
+  assert.equal(warned.kind, 'warn', '可疑但可写 → warn 档，不能当成错误')
+  assert.match(warned.text, /空板/)
+  const bad = outcome(t, { op: 'validate', validation: { ok: false, count: 4, errors: ['项数 4 超过上限'], warnings: [] } })
+  assert.equal(bad.kind, 'bad')
+  assert.match(bad.text, /opsValidBad/)
+  assert.match(bad.text, /项数 4 超过上限/)
+})
+
+test('rc.3：opsOutcome 对 refine/mutate/ask 只回文本，没落地也不冒充成功', () => {
+  const outcome = loadOpsOutcome()
+  const t = (key) => key
+  const refined = outcome(t, { op: 'refine', answer: '已拆成两步', changes: [{ id: 'a' }], warnings: [] })
+  assert.equal(refined.kind, 'ok')
+  assert.equal(refined.text, '已拆成两步')
+  const empty = outcome(t, { op: 'mutate', answer: '', changes: [], warnings: [] })
+  assert.equal(empty.text, 'opsNoChanges', '模型没给出可落地改动必须直说')
+  const warned = outcome(t, { op: 'ask', answer: '只有 1 项在做', changes: [], warnings: ['同时 doing 2 项'] })
+  assert.equal(warned.kind, 'warn')
+  assert.equal(warned.text, '只有 1 项在做\n同时 doing 2 项')
+})
+
+test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不动路由面', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /fetch\(`\$\{API\}\/ops\/providers`/, 'provider 下拉必须拉宿主面，不在客户端写死')
+  assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '四个动作统一走 POST /ops')
+  assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],\s*\['validate', 'opsValidate'\],/, '恰好四个动作，不多不少')
+  // 不新开顶级标签：只允许在 ProgressSidePanel 里渲染一次，且不能新增任何 tab/slot 注册
+  const panelStart = src.indexOf('function ProgressSidePanel(props) {')
+  const panelEnd = src.indexOf("inject: ['slots', 'locale'", panelStart)
+  assert.ok(panelStart > 0 && panelEnd > panelStart, 'ProgressSidePanel 边界必须可定界')
+  assert.equal((src.match(/h\(LlmOpsBlock, \{/g) || []).length, 1, '操作块只挂一处（侧栏面板内）')
+  const usage = src.indexOf('h(LlmOpsBlock, {')
+  assert.ok(usage > panelStart && usage < panelEnd, '操作块必须渲染在 ProgressSidePanel 内部')
+  assert.ok(src.indexOf('function LlmOpsBlock({') < panelStart, '组件定义在面板之前')
+  assert.equal(src.slice(panelStart, panelEnd).includes('sidebarRightTabs'), false, '不得为 LLM 操作新开右侧顶级页签')
+  // 落盘回执就地刷板，不额外 GET 一次
+  assert.match(src, /if \(body\.applied === true && body\.snapshot\) onApplied\(body\.snapshot\)/)
+  assert.match(src, /const applyRemoteSnapshot = useCallback\(/)
+})
+
+test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const cssStart = src.indexOf('.pb-ops {')
+  const cssEnd = src.indexOf('.pb-side-footer {')
+  assert.ok(cssStart > 0 && cssEnd > cssStart, '操作块样式必须排在侧栏页脚之前')
+  const css = src.slice(cssStart, cssEnd)
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}/, '不得硬编十六进制色')
+  assert.doesNotMatch(css, /rgba?\(/, '不得硬编 rgb 色（皮肤切换会失配）')
+  assert.match(css, /\.pb-ops-out \{[^}]*var\(--dsw-alias-brand-primary\)/, '结果条左边线用主色令牌')
+  assert.match(css, /\.pb-ops-out\.bad \{[^}]*var\(--dsw-alias-state-error-primary\)/, '错误档用 error 令牌')
+  assert.match(css, /\.pb-ops-out\.warn \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '可疑档用 warn 令牌')
+  assert.match(css, /@media \(max-width: 760px\) \{ \.pb-ops-hint \{ display: none; \} \}/, '窄屏收掉提示文案')
+  assert.match(css, /@media \(max-width: 520px\) \{ \.pb-ops-row \{ flex-direction: column; \} \}/, '极窄屏下拉竖排')
+})
+
+test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsProviderNone', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsValidate', 'opsBusy', 'opsNoChanges', 'opsValidOk', 'opsValidBad', 'opsItemsUnit']
+  for (const k of keys) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+})
