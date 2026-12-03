@@ -173,11 +173,24 @@ export const inject = ['tools', 'systemPrompt', 'webServer', 'agents', 'commands
 // ============================================================================
 
 // 跑命令的工具名（跨宿主常见命名，大小写不敏感）。
-const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'terminal_send', 'terminal_exec', 'exec', 'execute', 'run', 'run_command', 'command', 'cmd'])
+const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'terminal', 'terminal_send', 'terminal_exec', 'exec', 'execute', 'run', 'run_command', 'command', 'cmd', 'shell_exec', 'shell_run', 'run_shell', 'terminal_run'])
 // 本身就是「把东西拉到本地」语义的工具名（非 shell 通道）。
 const FETCH_TOOL_NAMES = new Set(['download', 'download_file', 'fetch_file', 'git_clone'])
 // 明确的后台执行器：走 shell 词表，但默认记为 background。
 const BACKGROUND_TOOL_NAMES = new Set(['background_exec', 'exec_background', 'shell_background', 'run_in_background', 'terminal_spawn'])
+// 0.7.4 真机回灌：宿主会把「跑命令」的工具名直接报成解释器本身——Windows 上实测是
+// `pwsh`（不是 `Bash`）。只列 bash/shell/terminal 家族的话 isShell=false，下载识别
+// 与工序人话在第一道门就整体失效，UI 永远看不到子进度条。
+const SHELL_INTERPRETERS = new Set(['sh', 'bash', 'zsh', 'ksh', 'dash', 'fish', 'nu', 'xonsh', 'busybox', 'pwsh', 'powershell', 'powershell_ise', 'cmd', 'command.com'])
+
+/** 这个工具名是不是「跑一条命令」的通道（含后台执行器与解释器名形态）。 */
+function isShellToolName(raw) {
+  const key = String(raw || '').toLowerCase()
+  if (!key) return false
+  if (SHELL_TOOL_NAMES.has(key) || BACKGROUND_TOOL_NAMES.has(key)) return true
+  const name = key.split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+  return SHELL_INTERPRETERS.has(name)
+}
 
 // 包管理器 / 安装器的「动词」集合：只在这些动词后才是真正的下载/安装。
 // 排除 test/list/status/run/show/freeze —— 它们不产生网络拉取（误判会把每次 npm test 当下载）。
@@ -302,7 +315,7 @@ function classifyDownload(name, argsRaw) {
     return target ? { kind: 'download', target, background, command: '' } : null
   }
   // 后台执行器也是跑命令的通道，否则 `exec_background({command:'wget …'})` 会漏识别。
-  const isShell = SHELL_TOOL_NAMES.has(toolKey) || BACKGROUND_TOOL_NAMES.has(toolKey)
+  const isShell = isShellToolName(toolKey)
   if (!isShell || !command) return null
 
   // 后台线索：独立的一个 &（两侧不是另一个 &，且自成一词）、nohup、--detach、> log &
@@ -584,7 +597,7 @@ function describeToolStep(name, argsRaw, maxLen) {
   try { const v = JSON.parse(String(u.argsRaw || '')); if (isObject(v)) o = v } catch (_err) {}
   const cap = Math.max(8, Number(maxLen) || 46)
   let out = ''
-  if (SHELL_TOOL_NAMES.has(key) || BACKGROUND_TOOL_NAMES.has(key)) {
+  if (isShellToolName(key)) {
     const cmd = argText(o, ['command', 'cmd', 'input', 'text']) || (typeof u.argsRaw === 'string' ? u.argsRaw : '')
     out = glossCommand(cmd)
   } else if (FETCH_TOOL_NAMES.has(key)) {

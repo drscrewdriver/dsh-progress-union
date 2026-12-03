@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（239 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（242 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -292,6 +292,8 @@ npm test   # node --test test/*.test.mjs（239 用例，纯 mock ctx，无需宿
 识别结果进两条出口：观察块多一行下载事实（动作 · 目标 · 已下字节 · 耗时 · 真值来源），以及 `snapshot.download`（供客户端子条）。配置 `download.enabled=false` 整条链路关闭，`snapshot` 少一个字段，UI 逐字退回 0.6.x。
 
 **Windows 宿主形状（v0.7.3）**：DSH 的 Bash 工具在 Windows 上实落 pwsh，命令名常带 `.exe` 后缀与路径前缀，真下载还常被裹在 `pwsh -Command "…"` 的引号体里。分类器因此做三件事：首词先过 `normalizeHead`（剥引号 → 取 basename → 去 `.exe/.cmd/.bat/.ps1`），shell 包层的引号体额外再切一段（只拆一层），下载器词表补 PowerShell 自有的 `Invoke-WebRequest/iwr/Invoke-RestMethod/irm/Start-BitsTransfer`。反例仍然拦得住：`git.exe status`、`New-Item -ItemType Directory`、`pwsh -Command "Get-Process …"` 依旧返回 `null`。
+
+**工具名即解释器（v0.7.4）**：上面那些只修到命令串，而真机上更靠外的一道门是工具名本身——宿主在 Windows 上报的是 `pwsh` 而不是 `Bash`，不在 shell 名单里时整条识别直接结束。现在 `isShellToolName()` 先取 basename 并剥 `.exe/.cmd/.bat/.ps1`，再比对解释器集（`pwsh/powershell/sh/bash/zsh/ksh/dash/fish/nu/xonsh/busybox/cmd`），`classifyDownload` 的 `isShell` 门与 `describeToolStep` 的 shell 分支共用它，所以子条与工序人话在 `pwsh` 会话里一起活过来。不在词表里的工具名（`read_file` 等）即使带 `command` 仍不算 shell 通道。
 
 ## 下载子进度条（v0.7.0）
 

@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.4 (2026-12-04)
+
+**fix(download)：工具名本身就是解释器（实测 `pwsh`）时不再被 `isShell` 门拦下。**
+
+真机回灌（沙箱宿主 0.2.2-rc.5 + dsh-progress-union 0.7.3）：改发 `curl.exe -L -o dl073/echarts.tgz http://registry.npmmirror.com/…`，面板 88 帧探针仍 `basis=""` / `subbar=NO-SUBBAR`。但板面 `current` 供出了真因：`自动同步：pwsh · command=New-Item -ItemType Directory -Force -Path dl073 | Out-Null; curl.exe -` —— 这行里的 `pwsh` 是 `lastTool.name`，即宿主把跑命令的工具直接报成解释器名，而不是 `Bash`。0.7.3 只修了命令词表，而 `classifyDownload` 在 `isShell` 那道门上就 `return null`，后面的首词归一与引号体拆分根本轮不到。
+
+- **新增 `SHELL_INTERPRETERS` + `isShellToolName()`**：除工具名白名单外，再认一批「解释器即工具名」的形状（`sh/bash/zsh/ksh/dash/fish/nu/xonsh/busybox/pwsh/powershell/powershell_ise/cmd/command.com`），判定前先取 basename 并剥 `.exe/.cmd/.bat/.ps1`，所以 `C:\Program Files\PowerShell\7\pwsh.exe` 也算 shell 通道。
+- **两处消费面同时接入**：`classifyDownload` 的 `isShell` 门改为 `isShellToolName(toolKey)`；`describeToolStep` 的 shell 分支同样改用它 —— 否则 Windows 会话里「工序人话」依旧退回 `pwsh` 裸名而不是一句话。
+- **白名单补齐**：`SHELL_TOOL_NAMES` 补 `shell_exec / shell_run / run_shell / terminal_run`（宿主侧另一类常见命法）。
+- **不放宽误判面**：`read_file` / `mcp__tools__fetch` 这类不在词表里的工具名，即使参数里带了 `command` 也仍然返回 `null`；解释器名但拿不出命令文本同样 `null`（软感知纪律不变）。
+- **测试**：`test/download-classify.test.mjs` +3 用例（共 22）：pwsh/powershell 工具名命中真机命令串、非 shell 工具名不得被解释器名规则误放、`describeToolStep('pwsh', …)` 出人话。`npm test` **242 pass / 0 fail**（239 → +3），零回归。
+
+
 ## 0.7.3 (2026-12-04)
 
 **fix(download)：Windows 宿主上 `curl.exe` / `Invoke-WebRequest` / `pwsh -Command "…"` 全漏识别，下载子条根本不出来。**

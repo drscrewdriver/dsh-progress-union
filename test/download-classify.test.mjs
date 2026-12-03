@@ -249,3 +249,36 @@ test('glossCommand：Windows 命令名给人话而不是退回 Bash×n', async (
   assert.match(glossCommand('Invoke-WebRequest -Uri https://x -OutFile y'), /下载文件/)
   assert.match(glossCommand('git.exe clone https://github.com/a/b'), /克隆|拉取/)
 })
+
+// ── v0.7.4：工具名本身是解释器（宿主实测报成 `pwsh` 而不是 `Bash`）──
+// 0.7.3 只修了命令词表，但 isShell 这道门在上一行就把整条判成非 shell，
+// 所以下面这些形状在 0.7.3 上依旧全漏——这两个用例就是那次的真机回灌。
+test('classifyDownload：工具名为 pwsh/powershell 时不再被 isShell 门拦下', () => {
+  const pwsh = (command) => ['pwsh', JSON.stringify({ command })]
+  const real = 'New-Item -ItemType Directory -Force -Path dl073 | Out-Null; curl.exe -L -o dl073/echarts.tgz http://registry.npmmirror.com/echarts/-/echarts-5.5.0.tgz'
+  const hit = classifyDownload(...pwsh(real))
+  assert.equal(hit?.kind, 'download', 'pwsh 工具名 + 分号后的 curl.exe 必须命中')
+  assert.equal(hit.target, 'echarts.tgz')
+
+  assert.equal(classifyDownload(...pwsh('wget https://example.com/a.bin')).kind, 'download')
+  const p2 = ['powershell', JSON.stringify({ command: 'Invoke-WebRequest -Uri https://example.com/files/big.iso -OutFile big.iso' })]
+  assert.equal(classifyDownload(...p2).target, 'big.iso')
+  const p3 = ['C:\\Program Files\\PowerShell\\7\\pwsh.exe', JSON.stringify({ command: 'git.exe clone https://github.com/a/b' })]
+  assert.equal(classifyDownload(...p3).kind, 'clone')
+  assert.equal(classifyDownload(...pwsh('npm install lodash')).kind, 'install')
+})
+
+test('classifyDownload：解释器名不得把非 shell 工具变成 shell', () => {
+  // read/search 这类工具名不在词表里，带了 command 字段也不许当下载通道。
+  assert.equal(classifyDownload('read_file', JSON.stringify({ command: 'curl -O https://x/a.bin' })), null)
+  assert.equal(classifyDownload('mcp__tools__fetch', JSON.stringify({ command: 'wget https://x/a.bin' })), null)
+  // 解释器名但拿不出命令文本 → 仍然 null，不臆造。
+  assert.equal(classifyDownload('pwsh', JSON.stringify({})), null)
+})
+
+test('describeToolStep：pwsh 工具名走 shell 分支而不是退回空串', async () => {
+  const { describeToolStep } = await import('../index.js')
+  const step = describeToolStep('pwsh', JSON.stringify({ command: 'New-Item -ItemType Directory -Force -Path d1 | Out-Null; curl.exe -L -o a.bin http://x/a.bin' }), 46)
+  assert.ok(step, 'pwsh 形态必须有人话')
+  assert.match(step, /建目录或文件|发 HTTP 请求|下载/)
+})
