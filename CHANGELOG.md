@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.0-rc.1 (2026-12-04)
+
+**feat(download)：下载类软感知与进度真值数据面（R1 + R2 后端）——只识别与催办，绝不拦截工具。**
+
+- **新增导出纯函数** `classifyDownload(name, argsRaw)`：安装器词表（npm/pnpm/yarn/bun/pip/uv/conda/brew/cargo/go/dotnet/mix/composer）只认 `install|add|i|ci|clone|fetch|pull` 等**真产生网络拉取**的动词，显式排除 `test|run|ls|list|view|freeze|build`；`git clone`、`docker pull`、`curl -O`、`wget`、`npx` 走各自分支；`--dry-run` 段不记；后台线索取独立 `&` / `nohup` / `--detach` / `detached` 参数 / 后台执行器工具名。猜不出目标一律返回 `null`，沿用 `filePathOf` 的「拿不到就不记」纪律。
+- **新增导出纯函数** `parseProgress(name, resultText)` → `{percent, bytesDone, bytesTotal} | null`：覆盖 wget/curl 的 `45%` 与 `12.3MB/27.8MB`、`45.2 kB of 1.2 MB`、pip/uv 的单尾单位 `75.2/128.6 MB`、括号里的总量 `Downloading numpy (12.6 MB)`、git 的 `Receiving objects: 62%`、pnpm 的 `[3/12] Installing` 步数比（仅下载语境采信）。前置逆序断言挡掉 `zip45%` / `-12%` / `150%`；**无命中返回 null，绝不臆造数值**。
+- **两函数开头统一 `unwrapAct(name, argsRaw)`**（一层解包 `{tool, input}`），使 `act` 包装下的下载也能识别。**不注册 act、不挂 tools.guard、不做 autoEventize**：本插件仍然只是观察者。
+- **配置面**（逐叶子 `volatile`，设置页改完即生效）：`download.{enabled,ttlMs:480000,showSubBar,markBackground}`、`toolGloss.{enabled,softNarrate,maxLen:46}`、`notifyMajorChanges`；`download.enabled=false` 时观察块与快照逐字退回 0.6.x。
+- **订阅面**：`session/event` 新增 `tool/result` 分支→`recordToolResult()`，把 `data.message` 文本压平取**尾部 400 字**写 `obsOf(sid).lastResult`，按 callId/ttl 对齐后驱动 `parseProgress` 写 `downloadGuess`。归档侧的 `interesting` 白名单**刻意不收** `tool/result`（工具输出是大 payload），真值只走观察者单值字段 → 长会话下 observers 内存仍有界。
+- **快照**：`publicSnapshot` 追加 `download`（8 键：`active/basis/kind/target/percent/bytes/background/elapsedSec`），真值优先级 `stdout` > 板项 `board` > 只有动作记录的 `elapsed`；过期或跑满 100% 驻留 30 秒后整块清掉。`items[]` 追加 `isDownload`。`ANCHOR_VERSION` 仍为 1，只追加字段。
+- **观察块**：下载进行中追加 `⬇ 下载中：<target>（45% · 12.3MB/27.8MB · 后台）` 行；板上没有对应 doing 下载项时再追一条催办子句。关板/全完成仍返回空串。
+- **发布卫生**：上一版遗留的 `dsh.plugin.json` 与 `STAR_VERSION` 双清单漂移已归位（0.6.3），本次三处同步写 `0.7.0-rc.1`；`publishConfig.tag` 临时置 `rc`（避开包门禁 V4），正式版改回 `latest`。另补 `dsh.client.inject` 五个 `@deepseek-ai/dsh-client-*` 的 **optional peerDependencies**（照 dsh-brief-sidebar 先例，范围同 `engines.dsh`）——长期挂着包门禁 V3 的漏配检测，现在转绿。
+- **测试**：新增 `test/download-classify.test.mjs`（14 条：命中/误判边界/后台线索/act 透传/观察块接线/快照三档）与 `test/parse-progress.test.mjs`（9 条：六类工具样本出真值，无进度行一律 null）；全量 **165 → 188 条通过**，0.6.x 基线零回归。
+
 ## 0.6.3 (2026-12-02)
 
 **feat(panel)：黄色提示卡与「本会话语用量」条不再互相压边 —— 面板上下间距成体系。**
