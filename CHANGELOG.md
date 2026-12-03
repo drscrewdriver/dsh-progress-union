@@ -2,6 +2,16 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.1 (2026-12-04)
+
+**fix(ops)：同回合被合并的重大变更也要告知客户端，否则面板 wake 与 R4 提醒还是会在队列里各留一条。**
+
+- `maybeNotifyMajorChange` 从布尔改为**三态**：`'sent'`（真的投了一条）/ `'merged'`（同 rev 或同回合已被合并）/ `'none'`（非结构性、关板、开关关掉、无活 agent 或派发失败）。`applyChanges` 相应回传 `notified` 与 **`noticeMerged`** 两个布尔，`/action` 与 `/ops` 回执一并带。
+- 客户端 `mutate()` 的 wake 门控补上第二个条件：`if (addedTitles.length > 0 && body.notified !== true && body.noticeMerged !== true)`。真机实测（0.7.0 钉到沙箱宿主 0.2.2-rc.5）：同回合第一次改板只出**一条**黄档 `<progress-major-change rev="4">`（去重生效），但第 2/3 次因 `notified=false` 仍会触发客户端 wake，导致队列里多发一条绿档「我在进度板新增了任务」。本版消除该重复。
+- 行为不变式：`notified=false` 且 `noticeMerged=false` 时客户端 wake **逐字退回 0.6.x**（关板 / 关掉 `notifyMajorChanges` / 无活 agent 均靠这一条兜底，不会让提醒静默消失）。
+- **真机实测口径（不属修复，只记录）**：宿主输入流量面板的黄档 DOM 值是 `data-tier="next"`（标签「插话中」，圆点 `rgb(245,158,11)`），且系统注入的 next 档条目只给「收回排队」（**可撤回、不可就地编辑**），而 `later` 绿档条目（`rgb(34,197,94)`）才有完整的上移/下移/编辑/删除/打断并输入按钮——这是宿主渲染规则，插件侧无法改写。另：工具调用长时间执行时 `agent.status` 可不报 `running`，此时按计划的 idle 分支走 `followup`（绿档）。
+- 测试：`test/major-change-notice.test.mjs` 补 `noticeMerged` 四组断言（首次 false / 同回合 true / 开关关掉 false / 关板 false），`test/ops.test.mjs` 补「同回合第 2 次 ops 改板：`notified=false` + `noticeMerged=true` + 队列仍只一条」，`test/client.test.mjs` 改钉新门控。`npm test` 233 pass / 0 fail。
+
 ## 0.7.0 (2026-12-04)
 
 **feat(release)：下载感知 + 下载子进度条 + 侧边栏 LLM 任务操作 + 重大变更落输入队列 + 工序可解释，五项能力正式转正（rc.1→rc.3 阶梯收口）。**

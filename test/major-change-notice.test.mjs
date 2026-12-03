@@ -43,6 +43,7 @@ test('idle + 用户新增项 → followup 落队列，正文带 <progress-major-
   const out = await userEdit(harness, [{ title: '补下载子条' }], before.revision)
   assert.equal(out.ok, true)
   assert.equal(out.notified, true, '/action 必须把服务端是否已落队列告知客户端')
+  assert.equal(out.noticeMerged, false, '真的投了一条就不能标 merged')
   assert.equal(harness.followups.length, 1, 'idle 必须走 followup')
   const msg = harness.followups[0]
   assert.equal(msg.role, 'user')
@@ -86,9 +87,13 @@ test('同回合连续两次结构性改板 → 合并成一条（同 rev 不重�
   rev = first.revision
   const second = await userEdit(harness, [{ title: 'B' }], rev)
   assert.equal(second.notified, false, '同回合第两次被合并，不得假装已投递')
+  // 但必须告知客户端「本回合已经提醒过了」——否则客户端会另发一条 wake，
+  // 队列里就同时有 R4 提醒与客户端 wake 两条（真机实测偏差）。
+  assert.equal(second.noticeMerged, true, '同回合被合并必须回执 noticeMerged=true')
   rev = second.revision
   const third = await userEdit(harness, [{ title: 'C' }], rev)
   assert.equal(third.notified, false)
+  assert.equal(third.noticeMerged, true)
   rev = third.revision
   assert.equal(harness.followups.length, 1, '同一回合只提一次')
   // 已发的那条对应第一次的 rev；后续 rev 不再补投
@@ -114,6 +119,8 @@ test('notifyMajorChanges:false 一条都不发（逐字退回 0.6.x 行为）', 
   const before = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
   const out = await userEdit(harness, [{ title: '关掉提醒' }], before.revision)
   assert.equal(out.ok, true, '改板本身必须照常成功')
+  assert.equal(out.notified, false, '开关关掉时 notified 必为 false，客户端 wake 行为退回 0.6.x')
+  assert.equal(out.noticeMerged, false, '开关关掉不算「已合并」')
   assert.equal(harness.followups.length + harness.steers.length, 0)
 })
 
@@ -123,6 +130,8 @@ test('板未启用（关板）时不发；主模型自己写板（origin=agent�
   const before = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
   const out = await userEdit(harness, [{ title: '关板后新增' }], before.revision)
   assert.equal(out.ok, true, '关板后改板本身仍要照常落盘')
+  assert.equal(out.notified, false)
+  assert.equal(out.noticeMerged, false, '关板是“没递”，不是“已合并”，客户端仍应保留 wake')
   assert.equal(out.items.some((i) => i.title === '关板后新增'), true)
   assert.equal(harness.followups.length + harness.steers.length, 0, '关板不该往队列里丢东西')
 

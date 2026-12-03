@@ -316,7 +316,8 @@ npm test   # node --test test/*.test.mjs（233 用例，纯 mock ctx，无需宿
 - 消息 `role:'user'` + `source:{kind:'user', producer:'dsh-progress-union', rev}`，正对 `isHumanSteer` 的采信条件，因此它被当「人插的话」而不是插件自说自话。
 - 正文裹 `<progress-major-change rev="N">`：变更行 + 当前清单 + 「不要按旧顺序推进，动手前先用 progress_update 对账」，模型不必重新拉板。
 - **幂等**：同 `rev` 不重投，同回合只提一次（新回合可再提），所以连续改三次板不会在队列里留三条。`notifyMajorChanges=false`、板未启用、没有活着的 agent 时一条都不发；派发失败只记日志且**不退回 `followup` 补发**，绝不让改板本身失败。
-- **与客户端 wake 不叠加**：面板“新增任务”原本还会另发一条 wake 消息（0.6.x 就有的客户端通道）。服务端落队列成功时 `/action` 回执带 `notified:true`，客户端据此不再补发 —— 同一次改板在队列里只留一条带 `<progress-major-change>` 的正式提醒；服务端没落（关板 / 无活 agent / 开关关掉）时 wake 行为逐字退回 0.6.x。
+- **与客户端 wake 不叠加**：面板“新增任务”原本还会另发一条 wake 消息（0.6.x 就有的客户端通道）。`/action` 回执带两个布尔：`notified`（本回合真的投了一条）与 `noticeMerged`（同 rev / 同回合已被合并），**两者任一为真客户端都不再补发** —— 同一次改板在队列里只留一条带 `<progress-major-change>` 的正式提醒；只有服务端压根没递（关板 / 无活 agent / 开关关掉 / 派发失败）时，wake 行为才逐字退回 0.6.x。
+- **黄档靠宿主渲染**：实测（沙箱宿主 0.2.2-rc.5）steer 进去的条目在 `dsh-input-traffic` 里是 `data-tier="next"`、标签「插话中」，但只给「收回排队」（可撤回、不可就地编辑），可编辑的是 `later` 绿档条目；工具长时间执行时 `agent.status` 可以不报 `running`，那一笔就会走 idle 分支的 `followup`（绿档）。插件只决定投递通道，档位外观归宿主。
 
 ## 工序可解释（v0.7.0）
 

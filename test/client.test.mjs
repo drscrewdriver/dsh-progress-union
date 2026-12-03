@@ -362,7 +362,7 @@ test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列�
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与
   // 服务端 R4 提醒各发一条。门控必须读服务端 notified 回执。
-  assert.match(src, /if \(addedTitles\.length > 0 && body\.notified !== true\) \{/, 'wake 前必须让位给服务端已落队列的提醒')
+  assert.match(src, /if \(addedTitles\.length > 0 && body\.notified !== true && body\.noticeMerged !== true\) \{/, 'wake 前必须让位给服务端已落队列（或已合并）的提醒')
   const wakeStart = src.indexOf('props.wakeAgent?.(')
   const gateStart = src.lastIndexOf('if (addedTitles.length > 0', wakeStart)
   assert.ok(gateStart > 0 && wakeStart - gateStart < 400, 'wake 调用必须在 notified 门控块内')

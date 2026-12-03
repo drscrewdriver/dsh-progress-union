@@ -164,6 +164,17 @@ test('op=mutate 能把指令翻成删除（只认板上真 id），并触发 R4 
   assert.ok(notice, '结构性变更必须落输入队列')
   assert.equal(notice.source.kind, 'user', 'isHumanSteer 只认 kind=user')
   assert.match(notice.content[0].text, /<progress-major-change rev="\d+">/)
+  // 回执必须把「已落队列」告知客户端（/ops 与 /action 同一套门控语义）
+  assert.equal(r.json.notified, true, 'ops 落盘的结构性变更必须回执 notified=true')
+  assert.equal(r.json.noticeMerged, false)
+  const before2 = harness.followups.length
+  const other = after.items.find((i) => i.title !== '补测试')
+  reply = JSON.stringify({ changes: [{ kind: 'remove', id: other.id }] })
+  const r2 = await ops(harness, { sessionId: SESSION, op: 'mutate', question: '再删一项' })
+  assert.equal(r2.json.applied, true)
+  assert.equal(r2.json.notified, false, '同回合第二次 ops 改板被合并，不得假装新投了一条')
+  assert.equal(r2.json.noticeMerged, true, '但必须让客户端知道“本回合已经提醒过”，否则它会另发 wake')
+  assert.equal(harness.followups.length, before2, '同回合仍只一条队列消息')
 })
 
 test('op=mutate/ask 缺 question、未知 op、缺 sessionId 一律 400', async () => {

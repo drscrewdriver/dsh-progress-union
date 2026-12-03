@@ -2209,7 +2209,7 @@ export async function apply(ctx, config) {
     for (const change of changes) applyOneChange(working, change, origin, at, records, warnings)
 
     let revisionChanged = false
-    let notified = false
+    let notice = 'none'
     if (records.length > 0) {
       working.revision += 1
       working.updatedAt = at
@@ -2255,7 +2255,7 @@ export async function apply(ctx, config) {
       // v0.7.0 R4：用户或侧边栏 LLM 操作把板改出了结构性变化 → 落输入队列提醒。
       // 主模型自己写板（origin='agent'）不提醒——它知道刚写了什么；观察者自动同步也不提醒。
       if ((origin === 'user' || origin === 'ops') && records.length > 0) {
-        try { notified = maybeNotifyMajorChange(sessionId, records, working.revision) } catch (_err) {}
+        try { notice = maybeNotifyMajorChange(sessionId, records, working.revision) } catch (_err) {}
       }
     }
     // 任何 agent 调用（含 changes=[] 确认）都算一次"模型已看板"：重置催办计时；
@@ -2271,7 +2271,7 @@ export async function apply(ctx, config) {
         fields: record.fields.map((field) => field.field),
       }
     })
-    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified }
+    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified: notice === 'sent', noticeMerged: notice === 'merged' }
   }
 
   // ==========================================================================
@@ -3201,21 +3201,23 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /**
-   * @returns true 表示确实往队列里丢了一条（失败/去重返回 false，绝不抛）。
+   * 三态返回（绝不抛）：`'sent'` 确实往队列里丢了一条；`'merged'` 本回合/同 rev 已经
+   * 提醒过了，这一次被有意合并（客户端不该再另发 wake）；`'none'` 压根没递（非结构性
+   * / 关板 / 无活 agent / 派发失败）——客户端保留 0.6.x 的 wake 行为。
    */
   function maybeNotifyMajorChange(sid, records, rev) {
-    if (!cfg.notifyMajorChanges) return false
-    if (!isEnabled(sid)) return false
+    if (!cfg.notifyMajorChanges) return 'none'
+    if (!isEnabled(sid)) return 'none'
     const structural = structuralOf(records)
-    if (structural.length === 0) return false
+    if (structural.length === 0) return 'none'
     const revN = Math.trunc(Number(rev) || 0)
-    if (revN <= 0) return false
+    if (revN <= 0) return 'none'
     const o = obsOf(sid)
     // 幂等两层：同 rev 不重投（HTTP 重试/重放）；同回合只提一次（多改几次合成一条）。
-    if (o.noticeRev === revN) return false
-    if (o.noticeTurn === o.turnSeq) return false
+    if (o.noticeRev === revN) return 'merged'
+    if (o.noticeTurn === o.turnSeq) return 'merged'
     const agent = liveAgentOf(sid)
-    if (!agent) return false
+    if (!agent) return 'none'
     const message = {
       id: `pmc-${revN.toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       role: 'user',
@@ -3223,7 +3225,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       source: { kind: 'user', producer: 'dsh-progress-union', rev: revN },
     }
     const running = agent.status === 'running' && typeof agent.steer === 'function'
-    if (!running && typeof agent.followup !== 'function') return false
+    if (!running && typeof agent.followup !== 'function') return 'none'
     try {
       if (running) agent.steer(message)
       else agent.followup(message)
@@ -3231,13 +3233,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       try {
         ctx.logger?.warn?.(`progress-union: major-change notice failed: ${err instanceof Error ? err.message : String(err)}`)
       } catch (_logErr) {}
-      return false
+      return 'none'
     }
     o.noticeRev = revN
     o.noticeTurn = o.turnSeq
     o.lastNoticeAt = now()
     o.noticeTier = running ? 'next-step' : 'next-turn'
-    return true
+    return 'sent'
   }
 
   // ==========================================================================
@@ -3449,6 +3451,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       warnings: (result.warnings || []).concat(post.errors),
       answer: answer || `已应用 ${result.changed.length} 条改动`,
       notified: result.notified === true,
+      noticeMerged: result.noticeMerged === true,
       snapshot: result.snapshot,
     }
   }
@@ -5197,7 +5200,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 expectedRevision: body.expectedRevision,
                 ackUserRevision: undefined,
               })
-              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed, notified: result.notified === true })
+              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed, notified: result.notified === true, noticeMerged: result.noticeMerged === true })
             } catch (error) {
               const status = error && error.statusCode ? error.statusCode : 400
               sendJson(res, status, {
