@@ -51,6 +51,16 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'todoSync',
     'todo.maxReconcileIntervalMs',
     'todo.mirrorThrottleMs',
+    // v0.7.0 新增面：漏一个叶子就不会出现在宿主表单里，也不会热生效。
+    'download.enabled',
+    'download.ttlMs',
+    'download.showSubBar',
+    'download.markBackground',
+    'toolGloss.enabled',
+    'toolGloss.softNarrate',
+    'toolGloss.maxLen',
+    'notifyMajorChanges',
+    'ops.enabled',
   ]
   for (const key of expected) {
     assert.ok(key in leaves, `缺少配置键 ${key}`)
@@ -79,4 +89,52 @@ test('客户端：设置卡双座位（settings.section + plugins.bundle.config�
   assert.match(src, /function ProgressUnionSettings\(/, '设置卡组件必须在')
   assert.match(src, /scope\.subscribe/, '设置卡要订阅句柄快照')
   assert.match(src, /function ensureUnionSettingsStyle\(/, '样式要注入 document.head，否则设置页里裸奔')
+})
+
+/**
+ * v0.7.5 真机回灌：0.7.2 就把 ops.enabled 做成了「整块开关」，但设置卡只渲染
+ * assistant/observer/todo 三组——宿主不会为外部插件另生成通用表单，于是这个开关
+ * 根本没有用户可达的入口（实测：两个座位都是那 4 组 10 个控件，搜不到 ops）。
+ * download 组、toolGloss 组、notifyMajorChanges 同病。这里钉住「有 volatile 就必须有表单」。
+ */
+test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema）', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  for (const call of [
+    "switchInput('download', download, 'enabled'",
+    "switchInput('download', download, 'showSubBar'",
+    "switchInput('download', download, 'markBackground'",
+    "numberInput('download', 'ttlMs'",
+    "switchInput('toolGloss', toolGloss, 'enabled'",
+    "switchInput('toolGloss', toolGloss, 'softNarrate'",
+    "numberInput('toolGloss', 'maxLen'",
+    "switchInput('ops', ops, 'enabled'",
+    "commit('notifyMajorChanges', v)",
+  ]) {
+    assert.ok(src.includes(call), `设置卡缺少表单接线：${call}`)
+  }
+  // 读值必须按组路由（旧实现写死三元，新组会全读到 observer 的桶里去）。
+  assert.match(src, /const buckets = \{ assistant, observer, todo, download, toolGloss, ops \}/, 'readField 需要组查表')
+  assert.match(src, /\(buckets\[group\] \|\| observer\)\[key\]/, 'readField 必须走组查表取值')
+  // 保存通道也得把新组写回去（不写 = 拨了开关但从未落盘，看着像“配置不下发”）。
+  for (const line of [
+    "await commit('download', { ...download, ...draft.download })",
+    "await commit('toolGloss', { ...toolGloss, ...draft.toolGloss })",
+    "await commit('ops', { ...ops, ...draft.ops })",
+  ]) {
+    assert.ok(src.includes(line), `flush() 未提交新组：${line}`)
+  }
+  // 双语齐（本插件只注册 zh/en，其余语种按设计回退英文）
+  assert.equal((src.match(/setOpsEnabled:/g) || []).length, 2, 'setOpsEnabled 需 zh/en 两份')
+  assert.equal((src.match(/setDlEnabled:/g) || []).length, 2, 'setDlEnabled 需 zh/en 两份')
+})
+
+test('ops 块开关位定期重探，不钉在首帧（热生效无需重挂载）', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /const OPS_POLL_MS = \d+/, '需要有重探间隔常量')
+  assert.match(src, /setInterval\(probe, OPS_POLL_MS\)/, '必须真的定时重探 providers 面')
+  assert.match(src, /if \(data\.disabled\) \{[\s\S]{0,80}?setOff\(true\)[\s\S]{0,40}?return[\s\S]{0,120}?setOff\(false\)/, '关掉要隐块，改回开要自动复现（不能只置 true）')
+  assert.match(src, /if \(primed\.current\) return/, '默认 provider/model 只在首次回填，不覆用户手选')
+  assert.match(src, /clearInterval\(timer\)/, '卸载必须收定时器')
 })

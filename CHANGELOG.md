@@ -2,6 +2,21 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.5 (2026-12-04)
+
+**feat(settings)：`ops.enabled` 等 v0.7.0 四组开关第一次有了真正可达的表单入口；ops 操作块不再把开关位钉在首帧。**
+
+真机回灌（沙箱宿主 0.2.2-rc.5 + 0.7.4）：为了验「关掉 ops 后整块收起」，先往 profile 的 `cordis.patch.yml` 写 `ops: {enabled: false}`，重启后 `/progress-union/ops/providers` 照旧 `disabled:false`。同一条 patch 里 `assistant.mode: registered` 也已写了几个月，而 `configured` 回执一直是 `{mode:""}` —— 两个探针合起来指向同一个根因：**那条目的 `id` 写成了 `dsh-external/dsh-progress-union`，宿主里根本查无此串**。外部 bundle 的 patch 目标 id 是插件自身 `cordis.patch.yml` 里 `insert:` 的 **entry id**（本插件 = `progress-union`），既不是包名也不是 `dsh-external/<包名>`；且同层覆盖是**按键整体替换、不深合并**。改成 `id: progress-union` 后 `configured.mode` 立刻变 `registered`、`disabled` 立刻变 `true`。
+
+顺着这条线查下去又抓到一个更基本的缺口：**设置卡只渲染 `assistant` / `observer` / `todo` 三组**（`readField` 里写死三元，其余组一律落到 observer 的桶），宿主也不会为外部插件另生成通用表单 —— 两个座位（`settings.section` 与 `plugins.bundle.config`）实测都只有那 4 组 10 个控件，全 DOM 搜不到 `ops` 字样。也就是说 0.7.2 上线的「整块开关」和 download/toolGloss/notifyMajorChanges 一样，**只有 schema、没有用户可达的入口**。
+
+- **`ProgressUnionSettings` 补两张卡**：「下载感知与工序」（`download.enabled` / `showSubBar` / `markBackground` / `ttlMs` + `toolGloss.enabled` / `softNarrate` / `maxLen`）与「LLM 操作与队列提醒」（`ops.enabled` + 顶层标量 `notifyMajorChanges`）。开关走 `commitNow` 即时落盘，数字走草稿由「保存」提交，与既有三组同构。
+- **`readField` 改为组查表**（`buckets = { assistant, observer, todo, download, toolGloss, ops }`），`flush()` 同步补上三个新组的整体回写；此前若只接线开关不接回写，会表现成「拨了开关但从未落盘」。
+- **`LlmOpsBlock` 定期重探开关位**：新增 `OPS_POLL_MS = 15000`，`setOff(true)` 与 `setOff(false)` 成对出现，设置页拨完无需重挂载就跟上；默认 provider/model 只在首次探测回填（`primed` ref），不覆用户手选。卸载收定时器。
+- **文案**：zh/en 各 +17 键（`setDl*` / `setGloss*` / `setOps*` / `setNotifyMajor*`）。本插件只注册 `zh`/`en` 两语，其余语种按既有设计回退英文。
+- **测试**：`test/settings.test.mjs` +2 用例并扩写 volatile 叶子清单（补 `download.*`/`toolGloss.*`/`notifyMajorChanges`/`ops.enabled`，漏一个就红）：一张断言「有 volatile 就必须有表单入口」，一张断言开关位定期重探不钉首帧。`npm test` **244 pass / 0 fail**（242 → +2），零回归。
+
+
 ## 0.7.4 (2026-12-04)
 
 **fix(download)：工具名本身就是解释器（实测 `pwsh`）时不再被 `isShell` 门拦下。**

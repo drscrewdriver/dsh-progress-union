@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（242 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（244 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -312,7 +312,16 @@ npm test   # node --test test/*.test.mjs（242 用例，纯 mock ctx，无需宿
 
 选模型口径同 prime-memory：`GET /ops/providers` 读宿主 `llm.listProviders()` 与默认模型选择，宿主没给服务时退回设置页里的 `assistant.provider/model`（下拉显示「沿用设置页」），不报错。落盘走同一条 `callAssistant → parseProposal → applyChanges(origin:'ops')` 通道：改动截 8 条、未知 id 与空 title 丢弃、模型答非 JSON 返 502 且**板 revision 不动**、未配置模型返 400。`origin:'ops'` 不算「主模型刚刚同过步」，催办计时不被侧边栏操作抹平。
 
-**整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `validate` 照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关。该键与 `download.*` / `toolGloss.*` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全，设置页改完即生效，老 profile 零迁移。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
+**整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `validate` 照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关。该键与 `download.*` / `toolGloss.*` / `notifyMajorChanges` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全。表单入口从 **v0.7.5** 起真的存在（见下一节）；开关关掉时服务端的 403 / `disabled` 判定是即时的，客户端块的隐去靠一次轮询重探（最多 15s），无需重加载页面。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
+
+## 设置页开关（v0.7.5）
+
+设置 → 插件 → dsh-progress-union（与右侧栏「进度板」分区是同一张卡）现在共 6 组：除原有的辅助 LLM / 观察者 / 官方 todo 同步外，新增两张：
+
+- **下载感知与工序**：`download.enabled`（关掉即观察块不出 `⬇` 行、快照 `download.active` 恒为 false）、`download.showSubBar`（不再下发 download 字段）、`download.markBackground`（后台徽标）、`download.ttlMs`（一次下载算「还在跑」的窗口），以及 `toolGloss.enabled` / `toolGloss.softNarrate` / `toolGloss.maxLen`（关掉后「最近动作」逐字退回 0.6.x 的 `name×count`）。
+- **LLM 操作与队列提醒**：`ops.enabled`（整块开关）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
+
+开关类拨完即落盘（走宿主 `configForms` 句柄的 `scope.set(顶层键, 整组值)`），数字类进草稿、点「保存」提交。两个坑已经踩实：**一**是 `scope.set` 按顶层键**整体替换**、不深合并，所以代码里永远先 `{ ...旧组, ...改字段 }` 再写；**二**是从 profile 的 `cordis.patch.yml` 手工覆盖时，条目 `id` 必须是插件自身 `insert:` 里的 **entry id**（本插件 = `progress-union`），写成包名或 `dsh-external/<包名>` 会整段静默不下发（不报错，只是配置始终是默认值）。
 
 ## 重大变更落输入队列（v0.7.0）
 

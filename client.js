@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.4"; /* ladder:ver */
+  var STAR_VERSION = "0.7.5"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -477,6 +477,23 @@ window.__ModuleLoader__.load({
       setTodoReconcileMs: '裁决最小间隔（毫秒）',
       setTodoThrottleMs: '镜像去抖（毫秒）',
       setTodoWriteNote: '写入事件：agent.session.append(\'todo/write\', { todos })（只读说明）',
+      setDlGroup: '下载感知与工序',
+      setDlBadge: '感知',
+      setDlHint: '下载只做软感知（识别 + 催办），绝不拦截工具；关掉后观察块逐字退回 0.6.x 文案。',
+      setDlEnabled: '启用下载感知',
+      setDlSubBar: '迷你条下方画下载子进度条',
+      setDlSubBarHint: '关掉即快照不再下发 download 字段；无真值时只走条纹时长态，绝不显示假百分比。',
+      setDlBg: '后台下载加徽标',
+      setDlTtlMs: '下载存活窗口（毫秒）',
+      setGlossEnabled: '工序说人话（最近动作改写成一句）',
+      setGlossNarrate: '追加一行叙述纪律（▸ 动作 → 本步目的）',
+      setGlossMaxLen: '工序句上限（字）',
+      setOpsGroup: 'LLM 操作与队列提醒',
+      setOpsBadge: '操作',
+      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：提供方不再枚举，细化/改板/问询返回 403；「校验」是零 token 的本地板面体检，照常可用。',
+      setOpsEnabled: '开放 LLM 任务操作',
+      setNotifyMajor: '结构性变更落输入队列（黄档）',
+      setNotifyMajorHint: '增删/重排任务时往队列插一条提醒，让模型先对齐板面；纯状态刷新不触发。',
       setSaved: '已保存',
       setFailed: '保存失败',
       setReadOnly: '当前 config 不可写',
@@ -677,6 +694,23 @@ window.__ModuleLoader__.load({
       setTodoReconcileMs: 'Reconcile min interval (ms)',
       setTodoThrottleMs: 'Mirror debounce (ms)',
       setTodoWriteNote: 'Write event: agent.session.append(\'todo/write\', { todos }) (read-only)',
+      setDlGroup: 'Downloads & step gloss',
+      setDlBadge: 'Awareness',
+      setDlHint: 'Download awareness stays soft (detect + nudge) and never blocks a tool; switching it off restores the pre-0.7 observer text verbatim.',
+      setDlEnabled: 'Enable download awareness',
+      setDlSubBar: 'Draw the download sub-bar under the mini bar',
+      setDlSubBarHint: 'Off stops emitting the download field in the snapshot. Without a real figure only the striped elapsed state shows — never a fake percentage.',
+      setDlBg: 'Badge background downloads',
+      setDlTtlMs: 'Download liveness window (ms)',
+      setGlossEnabled: 'Plain-language step gloss',
+      setGlossNarrate: 'Append one narration-discipline line (▸ action → purpose)',
+      setGlossMaxLen: 'Max gloss length (chars)',
+      setOpsGroup: 'LLM actions & queue notices',
+      setOpsBadge: 'Actions',
+      setOpsHint: 'Off collapses the sidebar “LLM actions” block: providers stop enumerating and refine/mutate/ask return 403. Validate is a zero-token local check and stays available.',
+      setOpsEnabled: 'Allow LLM board actions',
+      setNotifyMajor: 'Route structural changes into the input queue (yellow tier)',
+      setNotifyMajorHint: 'Inserts one queue message on add/remove/reorder so the model re-aligns the board; pure status refreshes never trigger it.',
       setSaved: 'Saved',
       setFailed: 'Save failed',
       setReadOnly: 'Current config is not writable',
@@ -1593,6 +1627,10 @@ window.__ModuleLoader__.load({
       return { response, body }
     }
 
+    // ops 开关位的重探间隔：比快照轮询慢一档（省一次宿主 listProviders），
+    // 但足够让设置页拨完开关后无需重挂载就跟上。
+    const OPS_POLL_MS = 15000
+
     async function fetchOpsProviders() {
       const response = await fetch(`${API}/ops/providers`, { method: 'GET', credentials: 'same-origin' })
       const body = await response.json().catch(() => null)
@@ -1635,23 +1673,38 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [out, setOut] = useState(null)
       const [off, setOff] = useState(false)
+      const primed = useRef(false)
 
+      // 开关位不能只信首帧：ops.enabled 是 volatile，设置页改完服务端立刻 403/放行，
+      // 但客户端若在挂载前就拿到旧值，块会一直缺席（或一直留着）。因此按 OPS_POLL_MS
+      // 重探一次，并只在首次探测时回填默认 provider/model，避免覆掉用户手选。
       useEffect(() => {
         let alive = true
-        fetchOpsProviders()
-          .then((data) => {
-            if (!alive) return
-            if (data.disabled) {
-              setOff(true)
-              return
-            }
-            setProviders(data.providers)
-            const d = data.default || {}
-            if (d.provider) setProvider(String(d.provider))
-            if (d.model) setModel(String(d.model))
-          })
-          .catch(() => {})
-        return () => { alive = false }
+        const probe = () => {
+          fetchOpsProviders()
+            .then((data) => {
+              if (!alive) return
+              if (data.disabled) {
+                setOff(true)
+                return
+              }
+              // 改回开：块得自己回来，不能等重挂载。
+              setOff(false)
+              setProviders(data.providers)
+              if (primed.current) return
+              primed.current = true
+              const d = data.default || {}
+              if (d.provider) setProvider(String(d.provider))
+              if (d.model) setModel(String(d.model))
+            })
+            .catch(() => {})
+        }
+        probe()
+        const timer = setInterval(probe, OPS_POLL_MS)
+        return () => {
+          alive = false
+          clearInterval(timer)
+        }
       }, [sessionId])
 
       const active = providers.find((p) => p && p.id === provider) || null
@@ -2521,12 +2574,19 @@ window.__ModuleLoader__.load({
       const assistant = asObject(value.assistant)
       const observer = asObject(value.observer)
       const todo = asObject(value.todo)
+      // v0.7.5：download/toolGloss/ops 三组也要能在设置卡里拨——此前只有
+      // assistant/observer/todo 进了表单，导致 ops.enabled=false 这个整块开关
+      // 没有用户可达的入口（宿主不会为外部插件另生成通用表单）。
+      const download = asObject(value.download)
+      const toolGloss = asObject(value.toolGloss)
+      const ops = asObject(value.ops)
+      const buckets = { assistant, observer, todo, download, toolGloss, ops }
 
       // 文本/数字走草稿（避免逐字符写盘），开关与分段直接落盘（即时生效）。
       const readField = (group, key, fallback) => {
         const bucket = draft[group]
         if (bucket && Object.prototype.hasOwnProperty.call(bucket, key)) return bucket[key]
-        const stored = (group === 'assistant' ? assistant : group === 'todo' ? todo : observer)[key]
+        const stored = (buckets[group] || observer)[key]
         return stored === undefined || stored === null ? fallback : stored
       }
       const setDraftField = (group, key, v) => setDraft((prev) => ({ ...prev, [group]: { ...(prev[group] || {}), [key]: v } }))
@@ -2558,9 +2618,15 @@ window.__ModuleLoader__.load({
         const aKeys = dirtyKeys('assistant')
         const oKeys = dirtyKeys('observer')
         const todoKeys = dirtyKeys('todo')
+        const dlKeys = dirtyKeys('download')
+        const glossKeys = dirtyKeys('toolGloss')
+        const opsKeys = dirtyKeys('ops')
         if (aKeys.length) await commit('assistant', { ...assistant, ...draft.assistant })
         if (oKeys.length) await commit('observer', { ...observer, ...draft.observer })
         if (todoKeys.length) await commit('todo', { ...todo, ...draft.todo })
+        if (dlKeys.length) await commit('download', { ...download, ...draft.download })
+        if (glossKeys.length) await commit('toolGloss', { ...toolGloss, ...draft.toolGloss })
+        if (opsKeys.length) await commit('ops', { ...ops, ...draft.ops })
         setDraft({})
       }
 
@@ -2614,7 +2680,7 @@ window.__ModuleLoader__.load({
           },
         })
 
-      const hasDirty = dirtyKeys('assistant').length > 0 || dirtyKeys('observer').length > 0 || dirtyKeys('todo').length > 0 || Object.prototype.hasOwnProperty.call(draft, 'todoSync')
+      const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || Object.prototype.hasOwnProperty.call(draft, 'todoSync') || Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges')
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
@@ -2654,6 +2720,28 @@ window.__ModuleLoader__.load({
           h(SettingsRow, { label: t('setAutoSyncCurrent') }, switchInput('observer', observer, 'autoSyncCurrent', true)),
           h(SettingsRow, { label: t('setAutoSyncThrottleMs') }, numberInput('observer', 'autoSyncThrottleMs', 60000, 1000, 'ms')),
           h(SettingsRow, { label: t('setMaxItems') }, numberInput('observer', 'maxItems', 12, 1, '项')),
+        ),
+        h(
+          SettingsCard,
+          { title: t('setDlGroup'), badge: t('setDlBadge'), hint: t('setDlHint'), defaultOpen: false },
+          h(SettingsRow, { label: t('setDlEnabled') }, switchInput('download', download, 'enabled', true)),
+          h(SettingsRow, { label: t('setDlSubBar'), hint: t('setDlSubBarHint') }, switchInput('download', download, 'showSubBar', true)),
+          h(SettingsRow, { label: t('setDlBg') }, switchInput('download', download, 'markBackground', true)),
+          h(SettingsRow, { label: t('setDlTtlMs') }, numberInput('download', 'ttlMs', 480000, 1000, 'ms')),
+          h(SettingsRow, { label: t('setGlossEnabled') }, switchInput('toolGloss', toolGloss, 'enabled', true)),
+          h(SettingsRow, { label: t('setGlossNarrate') }, switchInput('toolGloss', toolGloss, 'softNarrate', true)),
+          h(SettingsRow, { label: t('setGlossMaxLen') }, numberInput('toolGloss', 'maxLen', 46, 1, '')),
+        ),
+        h(
+          SettingsCard,
+          { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint'), defaultOpen: false },
+          h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
+          h(SettingsRow, { label: t('setNotifyMajor'), hint: t('setNotifyMajorHint') },
+            h(SettingsSwitch, {
+              checked: Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges') ? draft.notifyMajorChanges : value.notifyMajorChanges !== false,
+              disabled: !writable || busy,
+              onChange: (v) => { setDraft((prev) => ({ ...prev, notifyMajorChanges: v })); void commit('notifyMajorChanges', v) },
+            })),
         ),
         h(
           SettingsCard,
