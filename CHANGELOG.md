@@ -2,6 +2,21 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.8 (2026-12-04)
+
+**docs：把 0.7.x 开发期写坏的四句中文注释/文案改回人话（零行为变更）。**
+
+发布前通读 `git diff v0.6.3..HEAD` 的新增注释行（181 行）时抓到四处字符伪影 —— 都是开发期写注释时打错的词，不是宿主或插件行为问题，但它们全在“解释为何这么做”的位置上，读下去会被误导：
+
+- `index.js` noteBoardWrite 上方：「模型刚刚**同过步**」→「刚刚**同步过**」；「催办会被**静拂**」→「会被**静默掉**」。
+- `index.js` B2b 段头：「**会把当成人话**留在黄档」→「会**把它**当成人话留在黄档」（主语丢了）。
+- `index.js` validate 分支：「面板随时能拿到**大磎**」→「拿到**体检结论**」。
+- `README.md` 侧边栏 LLM 操作节：同一处「刚刚**同过步**」→「**同步过**」。
+- `CHANGELOG.md` 0.7.0 节的 `origin:'ops'` 条目：把同一对「**同过步** / **静拂**」也改了 —— 它不是引用旧注释原文，而是用散文描述行为，留着会让读者以为代码里真有这两个词。
+- `index.js` 重大变更消息首句：「或**通到**侧边栏的 LLM 操作」→「或**经**侧边栏的 LLM 操作」（这句会真实落进输入队列给模型看，不只是注释）。
+
+行为、配置面、锚点契约、用例集均不变：`npm test` **246 pass / 0 fail**，与 0.7.7 同数；`node --check index.js client.js anchor.js` 绿；`verify-package.mjs --offline` ALL PASS。按本仓纪律，注释也属于产物（非 build 型插件仓内即发布件），所以不单独攒着，直接走同一条发布回路重发。
+
 ## 0.7.7 (2026-12-04)
 
 **fix(settings)：脏位改按「草稿值 ≠ 存值」算 —— 拨完即落盘的开关不再永久挂着「有未保存的改动」。**
@@ -120,7 +135,7 @@ POST api/settings/mutate  {"ns":"progress-union","ops":[{"op":"set","path":["ops
 - **新增导出纯函数** `validateBoard(input)`：接受 `[{...}]` 或 `{items:[...]}`，**绝不抛错**。硬错（项数 >60、缺/过长 title（>180）、`status` 不在枚举、`percent` 越界、`done` 但 round(pct)≠100、`order` 非数字）拦下不写；可疑但可写的只进 warnings（空板、重复 title、order 重复、同时 doing 多项）。它同时是 `/ops` 落盘前的最后一道闸。
 - **`GET ${ROUTE_BASE}/ops/providers`**：口径照 prime-memory——先 `ctx.llm.listProviders()`（退 `llm` 服务），映射成 `{id,label,models[]}`，再取 `ctx.get('agentDefaultModel')?.currentSelection?.()` 当默认选中；宿主没给服务时**退回空数组而不是 500**，`default` 退设置页里的 `assistant.provider/model`。路由只挂 union 主前缀，非 GET 返 405。
 - **`POST ${ROUTE_BASE}/ops`** `{sessionId,op,question?,provider?,model?}`：四 op 共用一条 `callAssistant → parseProposal → applyChanges` 通道（**零新增依赖、不新开标签**）。`refine`（细化拆分）/`mutate`（按指令增删改排序）落盘；`ask` 只回文本、模型硬塞 changes 也不写；`validate` 纯本地跑，**一次 token 都不花**。护栏：改动截 8 条、未知 id 与空 title 直接丢弃；参数不合法/辅助模型未配置 → 400 且板 revision 不动；模型答非 JSON → 502 且板不动。新增 `OPS_REFINE_SYSTEM` / `OPS_MUTATE_SYSTEM` / `OPS_ASK_SYSTEM` 三个严格 JSON system 常量（要求只输出对象、不写围栏、排序用 0-based `order`）；喂给模型的板**必带项 id**（`<progress-board ids="true">`），否则它无法指认 edit/remove 目标。
-- **`origin:'ops'` 新增值**：`noteBoardWrite` 将 `ops` 与 `observer`/`assistant` 同列，**侧边栏的 LLM 操作不算「主模型刚刚同过步」**（`stepsSinceModel` 不归零，催办不会被静拂）。
+- **`origin:'ops'` 新增值**：`noteBoardWrite` 将 `ops` 与 `observer`/`assistant` 同列，**侧边栏的 LLM 操作不算「主模型刚刚同步过」**（`stepsSinceModel` 不归零，催办不会被静默掉）。
 - **R4 重大变更落队** `maybeNotifyMajorChange(sid, records, rev)`：仅 `add`/`remove`/`order` 字段变更触发（`current`/`percent`/`status` 不算）。正文裹 `<progress-major-change rev="N">`，内含变更行（`+ 新增：` / `- 删除：` / `↕ 排序：（from → to`）+ 当前清单 + 「不要按旧顺序推进；动手前先用 progress_update 对账」，所以模型不用重新拉板。`agent.status==='running'` → `agent.steer(msg)`（本回合 next-step，在 dsh-input-traffic 里进黄档）；空闲 → `agent.followup(msg)`。消息 `role:'user'` + `source:{kind:'user',producer:'dsh-progress-union',rev}`，正对 `isHumanSteer(row)`（`source.kind` 为 `undefined|'user'`）的黄档渲染条件。**两层去重**：同 rev 不重投（`obs.noticeRev`）+ 同回合只提一次（`turn/start` 使 `obs.turnSeq += 1`，新回合才能再提）；`notifyMajorChanges=false`、关板、无活 agent 均零发；`steer` 抛错只记日志且**绝不退回 `followup` 补发**（避免同一次改板出现两条队列消息）。调用点在 `applyChanges` 的 revision 变更块尾部包 try/catch，提醒失败连带不会让改板失败。
 - **面板（client.js）**：`ProgressSidePanel` 在 AddTask 与页脚之间新增 `LlmOpsBlock`——provider/model 双 `select`（拉 `/ops/providers`，默认项为「沿用设置页」）+ 单行输入 + 细化拆分/按指令改板/问询/校验四按钮 → `POST /ops` → 回执里的 `snapshot` 经 `applyRemoteSnapshot` 就地刷板并 `broadcastProgress`（不额外 GET）。只挂一处、`sidebarRightTabs` 零动，**确认不新开顶级标签**。样式 `.pb-ops*` 全走 `--dsw-alias-*` 令牌（brand/error/warn 三档左边线），无硬编 hex/rgb；760px 收掉提示文案，520px 下拉竖排。新增 zh/en 各 15 个 `ops*` 键。
 - **测试**：新增 `test/ops.test.mjs`（14 例，含「ops 落盘后观察块仍报 `synced="N 步前"`」）与 `test/major-change-notice.test.mjs`（9 例：idle→followup / running→steer 不排 followup / 非结构性零发 / 同回合合并 / 新回合可再提且 rev 不重 / 开关与关板零发 / 无活 agent 与 steer 抛错只吞不炸 / 不叠加催办队列）；`test/client.test.mjs` 扩 5 例（`opsOutcome` 从源码抠出真跑 + 不新开标签/令牌/双语成对源码断言）。`npm test` 232 pass / 0 fail（rc.2 的 204 → +28），零回归。

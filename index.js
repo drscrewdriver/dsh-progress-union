@@ -2849,7 +2849,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
 
   // board 写后重置计数器：origin='observer'/'assistant' 只刷新"板新鲜度"，不抵消"模型未同步"。
   // v0.7.0 R3：origin='ops' 同理——侧边栏的 LLM 操作不是主模型写的，不能让它
-  // 看起来像「模型刚刚同过步」（否则催办会被静拂，stepsSinceModel 也不会归零）。
+  // 看起来像「模型刚刚同步过」（否则催办会被静默掉，stepsSinceModel 也不会归零）。
   function noteBoardWrite(sid, origin, at) {
     const o = obsOf(sid)
     o.lastBoardAt = at
@@ -3224,7 +3224,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   //      running → agent.steer（本回合 next-step，黄档可见可编辑）；
   //      idle    → agent.followup（下一回合排队）。消息 source.kind='user'，
   //      这样 dsh-input-traffic 的 isHumanSteer（kind===undefined||kind==='user'）
-  //      会把当成人话留在黄档；正文裹 <progress-major-change rev="N"> 供幂等与溯源。
+  //      会把它当成人话留在黄档；正文裹 <progress-major-change rev="N"> 供幂等与溯源。
   //      本插件不拦截、不强制：发完就返回，失败只记日志。
   // ==========================================================================
 
@@ -3244,7 +3244,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const close = `</${MAJOR_CHANGE_TAG}>`
     return [
       open,
-      '进度板发生了结构性变更（用户在面板直接改板，或通到侧边栏的 LLM 操作）：',
+      '进度板发生了结构性变更（用户在面板直接改板，或经侧边栏的 LLM 操作）：',
       ...lines,
       '',
       '当前清单（以此为准）：',
@@ -3453,7 +3453,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const question = text(body && body.question, 1200) || ''
     const targetId = String(body && body.targetId ? body.targetId : '')
 
-    // 校验是纯本地活：不进 LLM、不花 token，面板随时能拿到大磎。
+    // 校验是纯本地活：不进 LLM、不花 token，面板随时能拿到体检结论。
     if (op === 'validate') {
       const v = validateBoard(state.items)
       return {
