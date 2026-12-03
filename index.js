@@ -200,7 +200,10 @@ const INSTALLERS = new Map([
 ])
 
 // 单一下载器：命令首词即意图，无需第二个动词。
-const DOWNLOADERS = new Set(['curl', 'wget', 'aria2c', 'axel', 'rsync', 'scp', 'aws', 'gcs', 'rclone'])
+// 后五个是 Windows 宿主实测形状：Bash 工具落 pwsh 时，模型常写
+// `curl.exe -L -o …` 或 `Invoke-WebRequest -Uri …`，只认 POSIX 名的话整条漏识别。
+const DOWNLOADERS = new Set(['curl', 'wget', 'aria2c', 'axel', 'rsync', 'scp', 'aws', 'gcs', 'rclone',
+  'invoke-webrequest', 'iwr', 'invoke-restmethod', 'irm', 'start-bitstransfer'])
 
 // 把 `act` 包装透传回内层工具（宿主侧 act 的入参形状就是 `{tool, input}`）。
 // 只做一层，不递归展开嵌套 input：够用来避免「观察者把动作误记成 act」，不因此引入依赖。
@@ -226,20 +229,47 @@ function commandSegments(command) {
 
 // 跳过 env/时间/权限等前缀词，拿到真正的命令名。
 const COMMAND_PREFIX_WORDS = new Set(['sudo', 'env', 'time', 'nohup', 'doas', 'command', 'nice', 'setsid', 'noglob', 'cross-env', 'xargs'])
+// 真下载藏在引号体里时的外层壳：`pwsh -Command "curl.exe …"` / `sh -c 'wget …'` / `cmd /c "…"`。
+const SHELL_WRAPPERS = /(?:^|[\s;&(])(?:pwsh|powershell|sh|bash|zsh|dash|cmd|wsl)(?:\.exe)?[\s]+(?:-{0,2}(?:command|c|file|login|noexit|nologo)[\s]*|\/c[\s]+)("[^"]*"|'[^']*'|`[^`]*`)/gi
+/**
+ * 首词归一（Windows 实测必修）：剥引号、取 basename、去 `.exe/.cmd/.bat/.ps1` 后缀。
+ * 不这么做的话 `C:\Windows\System32\curl.exe`、`/mingw64/bin/git.exe` 全都认不出。
+ */
+function normalizeHead(word) {
+  let w = String(word || '').toLowerCase().replace(/^['"`]+/, '').replace(/['"`;)]+$/, '')
+  if (!w) return ''
+  w = w.split(/[\\/]/).pop()
+  return w.replace(/\.(?:exe|cmd|bat|ps1)$/, '')
+}
 function headWord(words) {
   for (const w of words) {
-    const key = w.toLowerCase()
-    if (COMMAND_PREFIX_WORDS.has(key) || key.startsWith('-')) continue
+    const key = normalizeHead(w)
+    if (!key) continue
+    if (COMMAND_PREFIX_WORDS.has(key) || w.trim().startsWith('-')) continue
     return key
   }
   return ''
+}
+
+// 把 shell 包层的引号体再切成段（只拆一层，不递归解嵌套引号——够用来补 Windows 漏识别）。
+function wrapperSegments(command) {
+  const out = []
+  SHELL_WRAPPERS.lastIndex = 0
+  let m
+  while ((m = SHELL_WRAPPERS.exec(String(command || '')))) out.push(...commandSegments(m[1]))
+  return out
 }
 
 // 取第一个非 flag 词作为目标（包名 / 镜像 / URL）。
 function firstOperand(words, from) {
   for (let i = from; i < words.length; i++) {
     const w = words[i]
-    if (w.startsWith('-')) { if (/^(?:-o|-O|--output|--target|-t)$/i.test(w)) { const nxt = words[i + 1]; if (nxt && !nxt.startsWith('-')) return nxt } continue }
+    if (/^(?:-o|-O|--output|--target|-t|--?outfile|-out-file|--filepath|-file|-destination|--url)$/i.test(w)) {
+      const nxt = words[i + 1]
+      if (nxt && !nxt.startsWith('-')) return nxt
+      continue
+    }
+    if (w.startsWith('-')) continue
     return w
   }
   return ''
@@ -278,12 +308,12 @@ function classifyDownload(name, argsRaw) {
   // 后台线索：独立的一个 &（两侧不是另一个 &，且自成一词）、nohup、--detach、> log &
   if (/(?:^|\s)&(?!&)(?:\s|$)/.test(command) || /\bnohup\b|--detach\b|\bdetached\b/i.test(command)) background = true
 
-  for (const words of commandSegments(command)) {
+  for (const words of commandSegments(command).concat(wrapperSegments(command))) {
     // `--dry-run` 只试跑不拉取：逐段判，不让同一条命令里的另一段背锅。
     if (/--dry-?run\b/i.test(words.join(' '))) continue
     const head = headWord(words)
     if (!head) continue
-    const headIdx = words.findIndex((w) => w.toLowerCase() === head)
+    const headIdx = words.findIndex((w) => normalizeHead(w) === head)
 
     if (head === 'git') {
       const sub = String(words[headIdx + 1] || '').toLowerCase()
@@ -479,6 +509,10 @@ const HEAD_GLOSS = new Map([
   ['export', '设环境变量'], ['source', '载入脚本'], ['git', '跑 git'], ['gh', '操作 GitHub'],
   ['aws', '调 AWS'], ['brew', '装软件'], ['cargo', '跑 Rust 工程'], ['go', '跑 Go 工程'],
   ['dotnet', '跑 .NET'], ['mix', '跑 Elixir'], ['composer', '跑 PHP 依赖'],
+  // Windows 宿主的 Bash 实落 pwsh，不补这几条就只能退回 `Bash×n`。
+  ['invoke-webrequest', '下载文件'], ['iwr', '下载文件'], ['invoke-restmethod', '发 HTTP 请求'],
+  ['irm', '发 HTTP 请求'], ['start-bitstransfer', '传输文件'], ['new-item', '建目录或文件'],
+  ['set-variable', '设环境变量'], ['test-path', '查路径'],
 ])
 
 function argText(o, keys) {
@@ -521,7 +555,7 @@ function glossCommand(command) {
   const words = segs[0]
   const head = headWord(words)
   if (!head) return ''
-  const at = words.findIndex((w) => w.toLowerCase() === head)
+  const at = words.findIndex((w) => normalizeHead(w) === head)
   const sub = String(words[at + 1] || '').toLowerCase().replace(/^-+/, '')
   if (head === 'git') return GIT_SUB_GLOSS.get(sub) || ''
   if (head === 'docker' || head === 'podman' || head === 'nerdctl') return CONTAINER_SUB_GLOSS.get(sub) || ''

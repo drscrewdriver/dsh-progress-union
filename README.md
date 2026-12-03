@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（234 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（239 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -290,6 +290,8 @@ npm test   # node --test test/*.test.mjs（234 用例，纯 mock ctx，无需宿
 `classifyDownload(name, argsRaw)` 把「正在等一个网络拉取」这件事识别出来：npm/pnpm/yarn/bun/pip/uv/conda/brew/cargo/go 的 `install|add|i|ci`、`git clone`、`docker pull`、`curl -O`、`wget`、`npx`，以及独立 `&` / `nohup` / `--detach` 的后台线索。**只识别与催办，绝不拦截**：不注册 `tools.guard`、不改写命令、`--dry-run` 段不记、猜不出目标返回 `null`（沿用 `filePathOf` 的「拿不到就不记」纪律，不写「处理中」这类空话）。
 
 识别结果进两条出口：观察块多一行下载事实（动作 · 目标 · 已下字节 · 耗时 · 真值来源），以及 `snapshot.download`（供客户端子条）。配置 `download.enabled=false` 整条链路关闭，`snapshot` 少一个字段，UI 逐字退回 0.6.x。
+
+**Windows 宿主形状（v0.7.3）**：DSH 的 Bash 工具在 Windows 上实落 pwsh，命令名常带 `.exe` 后缀与路径前缀，真下载还常被裹在 `pwsh -Command "…"` 的引号体里。分类器因此做三件事：首词先过 `normalizeHead`（剥引号 → 取 basename → 去 `.exe/.cmd/.bat/.ps1`），shell 包层的引号体额外再切一段（只拆一层），下载器词表补 PowerShell 自有的 `Invoke-WebRequest/iwr/Invoke-RestMethod/irm/Start-BitsTransfer`。反例仍然拦得住：`git.exe status`、`New-Item -ItemType Directory`、`pwsh -Command "Get-Process …"` 依旧返回 `null`。
 
 ## 下载子进度条（v0.7.0）
 

@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.3 (2026-12-04)
+
+**fix(download)：Windows 宿主上 `curl.exe` / `Invoke-WebRequest` / `pwsh -Command "…"` 全漏识别，下载子条根本不出来。**
+
+真机回灌（沙箱宿主 0.2.2-rc.5 + dsh-progress-union 0.7.2）：让模型跑 `mkdir -p dl072 && curl -L -o dl072/node.tar.gz https://…`，整个回合里 `snapshot.download` 恒为 idle、`.pb-dock-dl` 一次都没渲染（DOM 探针 20+ 次全为 `NO-SUBBAR`，后台轮询 0 样本）。查下来不是网络问题（curl 因 SChannel `SEC_E_NO_CREDENTIALS` 零字节退出），而是 **分类器只认 POSIX 首词**：DSH 的 Bash 工具在 Windows 上实落 pwsh，命令名带 `.exe` 后缀与路径前缀，首词比对永远对不上。
+
+- **首词归一**：新增 `normalizeHead()`——剥引号、取 basename（`\\` 与 `/` 都给）、去 `.exe/.cmd/.bat/.ps1` 后缀。`headWord()` 与三处 `findIndex(w => w.toLowerCase() === head)`（classifyDownload / glossCommand）统一改用它。于是 `C:\Windows\System32\curl.exe -O …`、`/mingw64/bin/git.exe clone …`、`WGET.EXE -q …` 均能识别。
+- **shell 包层拆引号体**：新增 `wrapperSegments()`（`pwsh|powershell|sh|bash|zsh|dash|cmd|wsl` + `-Command|-c|/c|-file` 后的引号体再切一段，只拆一层不递归），并入 `classifyDownload` 的逐段循环。`pwsh -Command "curl.exe -L -o out.bin …"` 不再因为外层首词是 `pwsh` 而整条静默。
+- **PowerShell 自有下载词入表**：`DOWNLOADERS` 补 `invoke-webrequest / iwr / invoke-restmethod / irm / start-bitstransfer`；`firstOperand` 的输出型 flag 扩到 `-OutFile / -FilePath / -Destination / -Uri` 等（`iwr URL -OutFile a.txt` 目标取 URL 末段，`iwr -Uri URL -OutFile big.iso` 目标取文件名）。
+- **工序可解释同步**：`HEAD_GLOSS` 补 `invoke-webrequest/iwr → 下载文件`、`invoke-restmethod/irm → 发 HTTP 请求`、`start-bitstransfer → 传输文件`、`new-item → 建目录或文件`、`set-variable → 设环境变量`、`test-path → 查路径`，避免 Windows 会话里「最近动作」退回 `Bash×n`。
+- **不误判**：新增反例用例 — `pwsh -Command "Get-Process | …"`、`git.exe status --short`、`New-Item -ItemType Directory out` 仍必须返回 `null`（软感知只认词表，不做语义猜）。POSIX 旧用例零修改全绿。
+- **测试**：`test/download-classify.test.mjs` +5 用例（共 19），`npm test` **239 pass / 0 fail**（234 → +5），零回归。
+
+
 ## 0.7.2 (2026-12-04)
 
 **feat(ops)：侧边栏 LLM 任务操作面补上整块开关 `ops.enabled`，关掉后不枚举宿主、不发 token、面板整块收起。**

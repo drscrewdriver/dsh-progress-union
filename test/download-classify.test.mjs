@@ -197,3 +197,55 @@ test('快照 items 追加 isDownload（老字段不动）', async () => {
     assert.ok(Object.keys(snap.items[0]).includes(key), `老字段 ${key} 不得丢`)
   }
 })
+
+// ── Windows 宿主实测形状（v0.7.3）───────────────────────────────────
+// 真机回灌：DSH 0.2.2 沙箱的 Bash 工具实落 pwsh，命令名带 .exe / 路径前缀，
+// 只认 POSIX 首词时 `curl.exe -L -o …` 整条漏识别（子条根本不出现）。
+
+test('classifyDownload：Windows 形态的 .exe / 绝对路径首词照样识别', () => {
+  const a = classifyDownload(...sh('New-Item -ItemType Directory -Force -Path dl072; curl.exe -L -o dl072/node.tar.gz https://nodejs.org/dist/v22.12.0/node-v22.12.0.tar.gz'))
+  assert.equal(a?.kind, 'download', '复合命令里带 curl.exe 的那一段必须被抓到')
+  assert.equal(a.target, 'node.tar.gz')
+  assert.equal(classifyDownload(...sh('C:\\Windows\\System32\\curl.exe -O https://example.com/a.bin')).kind, 'download')
+  assert.equal(classifyDownload(...sh('/mingw64/bin/git.exe clone https://github.com/a/b')).kind, 'clone')
+  assert.equal(classifyDownload(...sh('WGET.EXE -q https://example.com/x')).kind, 'download')
+})
+
+test('classifyDownload：pwsh/cmd 包层的引号体不再漏识别', () => {
+  assert.equal(classifyDownload(...sh('pwsh -Command "curl.exe -L -o out.bin https://example.com/out.bin"')).kind, 'download')
+  assert.equal(classifyDownload(...sh('powershell -Command "Invoke-WebRequest -Uri https://example.com/f.zip -OutFile f.zip"')).kind, 'download')
+  assert.equal(classifyDownload(...sh('cmd /c "wget -qO- https://example.com/y"')).kind, 'download')
+  assert.equal(classifyDownload(...sh('sh -c \'npm install left-pad\'')).kind, 'install')
+})
+
+test('classifyDownload：PowerShell 自有下载 cmdlet 入表', () => {
+  assert.equal(classifyDownload(...sh('Invoke-WebRequest -Uri https://example.com/big.iso -OutFile big.iso')).kind, 'download')
+  assert.equal(classifyDownload(...sh('iwr https://example.com/a -OutFile a.txt')).target, 'a', 'URL 在前时目标取 URL 末段')
+  assert.equal(classifyDownload(...sh('iwr -Uri https://example.com/big.iso -OutFile big.iso')).target, 'big.iso', '-OutFile 显式给目标时用文件名')
+  assert.equal(classifyDownload(...sh('Start-BitsTransfer -Source https://example.com/b -Destination b.bin')).kind, 'download')
+})
+
+test('classifyDownload：Windows 形状不得误判（无拉取语义的 pwsh 命令仍返回 null）', () => {
+  for (const cmd of [
+    'pwsh -Command "Get-Process | Select-Object -First 5"',
+    'curl.exe -s -X POST https://example.com/api -d \'{}\'',
+    'Invoke-WebRequest -Uri https://example.com/page',
+    'git.exe status --short',
+    'New-Item -ItemType Directory out',
+  ]) {
+    const r = classifyDownload(...sh(cmd))
+    if (cmd === 'curl.exe -s -X POST https://example.com/api -d \'{}\'' || cmd === 'Invoke-WebRequest -Uri https://example.com/page') {
+      // 拉取器就是单一动词，这两条允许命中（与 POSIX 口径一致），但不许是 install 型误判。
+      assert.ok(!r || r.kind !== 'install', cmd)
+      continue
+    }
+    assert.equal(r, null, `不该误判成下载：${cmd}`)
+  }
+})
+
+test('glossCommand：Windows 命令名给人话而不是退回 Bash×n', async () => {
+  const { glossCommand } = await import('../index.js')
+  assert.match(glossCommand('curl.exe -L -o a.bin https://x/a.bin'), /发 HTTP 请求|下载/)
+  assert.match(glossCommand('Invoke-WebRequest -Uri https://x -OutFile y'), /下载文件/)
+  assert.match(glossCommand('git.exe clone https://github.com/a/b'), /克隆|拉取/)
+})
