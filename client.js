@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.0-rc.1"; /* ladder:ver */
+  var STAR_VERSION = "0.7.0-rc.2"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -397,6 +397,18 @@ window.__ModuleLoader__.load({
       dockEdit: '编辑',
       dockOpenFull: '打开完整进度板',
       dockAllDone: '全部完成',
+      // v0.7.0 R2：下载子条（只读展示，不拦截）
+      dlDownload: '下载',
+      dlInstall: '安装',
+      dlClone: '克隆',
+      dlPull: '拉取',
+      dlUnnamed: '未具名',
+      dlBackground: '后台',
+      dlSecUnit: '秒',
+      dlMinUnit: '分钟',
+      dlBasisStdout: '输出实测',
+      dlBasisBoard: '板项百分比',
+      dlBasisElapsed: '仅计时（无真值）',
       dockPause: '暂停',
       dockResume: '继续',
       dockPauseHint: '暂停这个长程目标（进度板目标，独立于宿主的 /goal）：立即停止当前回合，之后不再自动续轮',
@@ -569,6 +581,18 @@ window.__ModuleLoader__.load({
       dockEdit: 'Edit',
       dockOpenFull: 'Open full board',
       dockAllDone: 'All done',
+      // v0.7.0 R2: download sub-bar (read-only, never blocks the tool)
+      dlDownload: 'download',
+      dlInstall: 'install',
+      dlClone: 'clone',
+      dlPull: 'pull',
+      dlUnnamed: 'unnamed',
+      dlBackground: 'bg',
+      dlSecUnit: 's',
+      dlMinUnit: 'min',
+      dlBasisStdout: 'parsed from output',
+      dlBasisBoard: 'board percent',
+      dlBasisElapsed: 'elapsed only (no real value)',
       dockPause: 'Pause',
       dockResume: 'Resume',
       dockPauseHint: 'Pause this long goal (board goal — separate from the host /goal): stop the live turn now and stop auto-continuing',
@@ -894,6 +918,33 @@ window.__ModuleLoader__.load({
       .pb-dock-item-title { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
       .pb-dock-item-meta { flex: none; color: var(--dsw-alias-label-secondary); font-size: 11px; font-variant-numeric: tabular-nums; }
       .pb-dock-more { border: 0; background: transparent; color: var(--dsw-alias-brand-primary); padding: 4px 1px; font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+      /* v0.7.0 R2：下载子进度条（主条下方单独一行）。有真值才画宽度，没真值只画条纹——
+         宁可显示「不知道多少」，也不拿随机数冒充百分比。颜色全走 --dsw-alias-* 令牌。 */
+      .pb-dock-dl {
+        display: flex; align-items: center; gap: 7px; margin: 3px 0 0 43px;
+        color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.3;
+      }
+      .pb-dock-dl-ico { flex: none; color: var(--dsw-alias-brand-primary); }
+      .pb-dock-dl-bar {
+        flex: none; width: 64px; height: 4px; border-radius: 999px; overflow: hidden;
+        background: var(--dsw-alias-bg-layer-2);
+      }
+      .pb-dock-dl-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--dsw-alias-brand-primary); transition: width .25s ease; }
+      .pb-dock-dl-bar.indeterminate > i {
+        width: 200%; background-image: repeating-linear-gradient(115deg, var(--dsw-alias-brand-primary) 0 5px, color-mix(in srgb, var(--dsw-alias-brand-primary) 30%, transparent) 5px 10px);
+        animation: pb-dock-dl-slide 1.2s linear infinite;
+      }
+      @keyframes pb-dock-dl-slide { from { transform: translateX(-50%) } to { transform: translateX(0) } }
+      @media (prefers-reduced-motion: reduce) { .pb-dock-dl-bar.indeterminate > i { animation: none } }
+      .pb-dock-dl-pct { flex: none; min-width: 30px; font-variant-numeric: tabular-nums; }
+      .pb-dock-dl-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+      .pb-dock-dl-time { flex: none; color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary)); font-variant-numeric: tabular-nums; }
+      /* 后台徽标：与「长时间无输出」同档（warn 色），不起新色板 */
+      .pb-badge-bg {
+        flex: none; padding: 0 4px; border-radius: 4px; font-size: 10px;
+        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l1));
+        color: var(--dsw-alias-state-warn-primary);
+      }
       .pb-side {
         box-sizing: border-box; height: 100%; overflow: auto; padding: 14px 14px 28px;
         color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-base);
@@ -952,6 +1003,9 @@ window.__ModuleLoader__.load({
       @media (max-width: 760px) {
         .pb-dock-bar { display: none; }
         .pb-dock-sub { max-width: 42vw; }
+        .pb-dock-dl { margin-left: 0; }
+        .pb-dock-dl-name { max-width: 26vw; }
+        .pb-dock-dl-time { display: none; }
         .pb-root { padding: 20px 16px 44px; }
         .pb-head { flex-direction: column; gap: 10px; }
         .pb-overview-top { align-items: flex-start; flex-direction: column; gap: 10px; }
@@ -966,6 +1020,10 @@ window.__ModuleLoader__.load({
         .pb-side { padding: 12px 10px 24px; }
         .pb-side-task-head { flex-wrap: wrap; }
         .pb-side-task-head .pb-status { width: 100%; }
+      }
+      /* 极窄（手机抽屉宽度）：子条整行收起，不给主条添高度 */
+      @media (max-width: 520px) {
+        .pb-dock-dl { display: none; }
       }
     `
 
@@ -1596,6 +1654,32 @@ window.__ModuleLoader__.load({
       return timing
     }
 
+    // v0.7.0 R2：下载子条。形态由 basis 定：stdout/board（有真值）画实际宽度，
+    // elapsed（只有动作记录）走 indeterminate 条纹 + 已用时长。**不拿随机数假扮百分比**。
+    // 后端不下发 download（关板 / showSubBar=false / 过期）时整行不渲染。
+    function downloadRow(dl, t) {
+      if (!dl || dl.active !== true) return null
+      const basis = String(dl.basis || '')
+      const raw = Number(dl.percent)
+      const pct = Number.isFinite(raw) ? Math.min(100, Math.max(0, Math.round(raw))) : null
+      const known = (basis === 'stdout' || basis === 'board') && pct !== null
+      const verbKey = dl.kind === 'install' ? 'dlInstall' : (dl.kind === 'clone' ? 'dlClone' : (dl.kind === 'pull' ? 'dlPull' : 'dlDownload'))
+      const secs = Math.max(0, Math.round(Number(dl.elapsedSec) || 0))
+      const spent = secs >= 60 ? `${Math.round(secs / 60)} ${t('dlMinUnit')}` : `${secs} ${t('dlSecUnit')}`
+      const basisKey = basis === 'stdout' ? 'dlBasisStdout' : (basis === 'board' ? 'dlBasisBoard' : 'dlBasisElapsed')
+      const tip = [t(verbKey), dl.target || t('dlUnnamed'), dl.bytes, spent, t(basisKey)].filter(Boolean).join(' \u00b7 ')
+      return h(
+        'div',
+        { className: 'pb-dock-dl', title: tip },
+        h('span', { className: 'pb-dock-dl-ico' }, '\u2b07'),
+        h('span', { className: known ? 'pb-dock-dl-bar' : 'pb-dock-dl-bar indeterminate' }, known ? h('i', { style: { width: `${pct}%` } }) : h('i')),
+        known ? h('span', { className: 'pb-dock-dl-pct' }, `${pct}%`) : null,
+        h('span', { className: 'pb-dock-dl-name' }, `${t(verbKey)} ${(dl.target || t('dlUnnamed'))}`),
+        dl.background ? h('span', { className: 'pb-badge-bg' }, t('dlBackground')) : null,
+        h('span', { className: 'pb-dock-dl-time' }, dl.bytes || spent),
+      )
+    }
+
     function ProgressDock(props) {
       const t = makeT(props)
       const { sessionId } = props
@@ -1782,6 +1866,7 @@ window.__ModuleLoader__.load({
               ),
             ),
           ),
+          downloadRow(snapshot.download, t),
           expanded
             ? h(
                 'div',

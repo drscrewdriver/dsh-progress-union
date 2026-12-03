@@ -429,8 +429,180 @@ function isDownloadItem(item) {
   return DOWNLOAD_TITLE_RE.test(String(item.title || ''))
 }
 
+// ── R5 工序可解释（层 1）：把一次工具调用翻成一句人话。纯规则表，不做语义推断。
+// 与 classifyDownload 共用同一批词表（SHELL_TOOL_NAMES / INSTALLERS / DOWNLOADERS / git 子动词），
+// 保证「认出这是下载」和「说出这步在干什么」不会各说各话。
+// 纪律同 filePathOf：猜不出返回 ''，调用方逐字退回旧的 name×count——宁可不说，
+// 也不写「处理中 / 执行命令」这种没有信息量的空话。
+const GIT_SUB_GLOSS = new Map([
+  ['clone', '克隆仓库'], ['fetch', '拉取远端'], ['pull', '拉取更新'], ['push', '推送远端'],
+  ['commit', '提交改动'], ['add', '暂存改动'], ['restore', '撤销改动'], ['checkout', '切换分支'],
+  ['switch', '切换分支'], ['branch', '看分支'], ['status', '看仓库状态'], ['diff', '看差异'],
+  ['log', '看提交记录'], ['show', '看提交'], ['init', '初始化仓库'], ['rebase', '变基'],
+  ['merge', '合并分支'], ['stash', '暂存工作区'], ['tag', '打标签'], ['submodule', '拉子模块'],
+  ['worktree', '开工作树'], ['blame', '追改动来源'],
+])
+// 包管理器二级动词（head 命中 INSTALLERS 时二跳取它）。
+const PKG_SUB_GLOSS = new Map([
+  ['install', '装依赖'], ['i', '装依赖'], ['isntall', '装依赖'], ['add', '加依赖'], ['ci', '按锁文件装依赖'],
+  ['update', '更新依赖'], ['upgrade', '更新依赖'], ['remove', '移除依赖'], ['rm', '移除依赖'],
+  ['uninstall', '移除依赖'], ['run', '跑脚本'], ['test', '跑测试'], ['build', '构建'],
+  ['start', '起服务'], ['dev', '起开发服务'], ['exec', '跑子命令'], ['pip', '装 Python 包'],
+  ['sync', '同步锁文件'], ['lock', '生成锁文件'], ['deps', '拉项目依赖'], ['restore', '还原依赖'],
+  ['tool', '装工具链'], ['fetch', '拉包缓存'], ['download', '下载包'], ['wheel', '构建 wheel'],
+  ['require', '加依赖'], ['publish', '发包'], ['pack', '打包'], ['link', '软链包'], ['global', '全局装'],
+])
+const CONTAINER_SUB_GLOSS = new Map([
+  ['pull', '拉镜像'], ['build', '构建镜像'], ['run', '起容器'], ['exec', '进容器执行'],
+  ['compose', '编排容器'], ['logs', '看容器日志'], ['ps', '看容器列表'], ['push', '推镜像'],
+])
+// 命令首词 → 人话动词。表外的一律返回 ''（不编「执行 X」）。
+const HEAD_GLOSS = new Map([
+  ['ls', '列目录'], ['dir', '列目录'], ['cd', '切目录'], ['cat', '看文件'], ['head', '看文件头'],
+  ['tail', '看文件尾'], ['less', '看文件'], ['more', '看文件'], ['sed', '按行改文本'],
+  ['awk', '按列算文本'], ['sort', '排序输出'], ['uniq', '去重'], ['wc', '数行列'], ['cut', '切字段'],
+  ['jq', '处理 JSON'], ['mkdir', '建目录'], ['rmdir', '删目录'], ['touch', '新建文件'],
+  ['rm', '删文件'], ['del', '删文件'], ['mv', '移动文件'], ['cp', '复制文件'], ['ln', '建链接'],
+  ['chmod', '改权限'], ['chown', '改归属'], ['find', '找文件'], ['fd', '找文件'], ['grep', '搜文本'],
+  ['rg', '搜文本'], ['tar', '解打包'], ['zip', '打包'], ['unzip', '解压'], ['gzip', '压缩'],
+  ['ps', '看进程'], ['kill', '杀进程'], ['pkill', '杀进程'], ['killall', '杀进程'], ['df', '看磁盘'],
+  ['du', '算目录体积'], ['free', '看内存'], ['top', '看负载'], ['env', '看环境变量'],
+  ['which', '找可执行文件'], ['whereis', '找可执行文件'], ['node', '跑 Node'], ['python', '跑 Python'],
+  ['python3', '跑 Python'], ['pytest', '跑测试'], ['vitest', '跑测试'], ['jest', '跑测试'],
+  ['make', '构建'], ['cmake', '构建'], ['docker', '操作容器'], ['podman', '操作容器'],
+  ['kubectl', '操作集群'], ['curl', '发 HTTP 请求'], ['wget', '下载文件'], ['ssh', '连远端'],
+  ['scp', '传文件'], ['rsync', '同步文件'], ['echo', '打印'], ['printf', '打印'],
+  ['export', '设环境变量'], ['source', '载入脚本'], ['git', '跑 git'], ['gh', '操作 GitHub'],
+  ['aws', '调 AWS'], ['brew', '装软件'], ['cargo', '跑 Rust 工程'], ['go', '跑 Go 工程'],
+  ['dotnet', '跑 .NET'], ['mix', '跑 Elixir'], ['composer', '跑 PHP 依赖'],
+])
+
+function argText(o, keys) {
+  for (const key of keys) {
+    const v = o && o[key]
+    if (typeof v === 'string' && v.trim()) return v.trim()
+  }
+  return ''
+}
+
+// 路径只留末段：模型对 `src/a/b.ts` 与 `b.ts` 的判断力差别不大，token 省一半。
+function baseName(raw) {
+  const s = String(raw || '').replace(/[\\/]+$/, '')
+  const seg = s.split(/[\\/]/).filter(Boolean)
+  return seg.length ? seg[seg.length - 1] : s.slice(0, 40)
+}
+
+function hostOf(url) {
+  const m = /^[a-z][\w+.:-]*:\/\/([^\/?#]+)/i.exec(String(url || ''))
+  return m ? m[1] : ''
+}
+
+// apply_patch / unified diff 没有 path 参数，目标文件名只能从补丁头反推。
+function patchFilesOf(text) {
+  const out = []
+  const re = /\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(\S+)|^\+\+\+\s+b\/(\S+)|^---\s+a\/(\S+)/gmi
+  let m
+  while ((m = re.exec(String(text || '')))) {
+    const f = baseName(m[1] || m[2] || m[3])
+    if (f && !out.includes(f)) out.push(f)
+    if (out.length >= 3) break
+  }
+  return out
+}
+
+// 一条 shell 命令的人话：只看第一段（复合命令里首段才是本轮意图）。
+function glossCommand(command) {
+  const segs = commandSegments(command)
+  if (!segs.length) return ''
+  const words = segs[0]
+  const head = headWord(words)
+  if (!head) return ''
+  const at = words.findIndex((w) => w.toLowerCase() === head)
+  const sub = String(words[at + 1] || '').toLowerCase().replace(/^-+/, '')
+  if (head === 'git') return GIT_SUB_GLOSS.get(sub) || ''
+  if (head === 'docker' || head === 'podman' || head === 'nerdctl') return CONTAINER_SUB_GLOSS.get(sub) || ''
+  if (head === 'npx' || head === 'pnpx' || head === 'dlx' || head === 'uvx') {
+    const pkg = cleanTarget(firstOperand(words, at + 1)).replace(/@[^@]+$/, '')
+    return pkg ? '临时跑 ' + pkg : ''
+  }
+  const inst = INSTALLERS.get(head)
+  if (inst) {
+    const sub2 = String(words[at + 2] || '').toLowerCase()
+    const verb = inst.verbs.has(sub) ? sub : (inst.verbs.has(sub2) ? sub2 : sub)
+    return PKG_SUB_GLOSS.get(verb) || ''
+  }
+  return HEAD_GLOSS.get(head) || ''
+}
+
+/**
+ * v0.7.0 R5 层 1：一次工具调用 → 一句人话（≤maxLen 字）。猜不出返回 ''。
+ * 只做名字/参数映射，不调 LLM、不拦截；与 tools.guard 无关。
+ */
+function describeToolStep(name, argsRaw, maxLen) {
+  const u = unwrapAct(name, argsRaw)
+  const key = String(u.name || '').toLowerCase()
+  if (!key) return ''
+  let o = null
+  try { const v = JSON.parse(String(u.argsRaw || '')); if (isObject(v)) o = v } catch (_err) {}
+  const cap = Math.max(8, Number(maxLen) || 46)
+  let out = ''
+  if (SHELL_TOOL_NAMES.has(key) || BACKGROUND_TOOL_NAMES.has(key)) {
+    const cmd = argText(o, ['command', 'cmd', 'input', 'text']) || (typeof u.argsRaw === 'string' ? u.argsRaw : '')
+    out = glossCommand(cmd)
+  } else if (FETCH_TOOL_NAMES.has(key)) {
+    const tgt = baseName(argText(o, ['url', 'path', 'output', 'dest']))
+    out = tgt ? '下载 ' + tgt : ''
+  } else if (/^(?:read|read_file|open_file|view_file|list_dir)$/.test(key)) {
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename', 'file', 'dir_path']))
+    out = f ? (key === 'list_dir' ? '列目录 ' + f : '读文件 ' + f) : ''
+  } else if (/^(?:write|write_file|create_file|new_file|save_file)$/.test(key)) {
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename', 'file']))
+    out = f ? '写文件 ' + f : ''
+  } else if (/^(?:edit|edit_file|str_replace_editor|str_replace|multi_edit|multiline_edit|apply_patch|patch)$/i.test(key)) {
+    const verb = String(o?.command || '').toLowerCase()
+    const f = baseName(argText(o, ['path', 'file_path', 'filePath', 'filename']))
+      || patchFilesOf(argText(o, ['input', 'patch', 'content', 'new_text', 'text']))[0] || ''
+    if (f) out = (verb === 'view' || verb === 'read') ? '读文件 ' + f : (verb === 'create' ? '写文件 ' + f : '改文件 ' + f)
+  } else if (/^(?:grep|search|glob|find_files|code_search|ripgrep|list_files|files_search)$/i.test(key)) {
+    const pat = argText(o, ['pattern', 'query', 'glob_pattern', 'glob', 'regex'])
+    out = pat ? '搜 ' + pat.slice(0, 24) : ''
+  } else if (/^(?:webfetch|web_fetch|fetch_url|browse|open_url|read_url)$/i.test(key)) {
+    const host = hostOf(argText(o, ['url', 'href', 'link']))
+    out = host ? '抓网页 ' + host : ''
+  } else if (/^(?:websearch|web_search|search_web|tavily_search|exa_search)$/i.test(key)) {
+    const q = argText(o, ['query', 'q', 'search_query'])
+    out = q ? '搜网页 ' + q.slice(0, 24) : ''
+  } else if (/^(?:subagent|spawn_teammate|task|delegate|agents)$/i.test(key)) {
+    const role = baseName(argText(o, ['agent', 'agent_type', 'subagent_type', 'role', 'name']))
+    out = role ? '派子代理 ' + role : '派子代理'
+  } else if (/^(?:todo_write|todo|todos|write_todos|task_create)$/i.test(key)) {
+    const list = o && (Array.isArray(o.todos) ? o.todos : (Array.isArray(o.items) ? o.items : null))
+    out = list && list.length ? `更新官方清单 ×${list.length}` : '更新官方清单'
+  } else if (/^(?:run_code|code_exec|python_exec|repl|script)$/i.test(key)) {
+    // PTC 会话外层只有 run_code，内层真身在 `tools.xxx(` 里——能解出来就说内层。
+    const code = argText(o, ['code', 'script', 'source'])
+    const inner = [...String(code).matchAll(/tools\.([a-z_][\w]*)\s*\(/gi)].map((mm) => mm[1])
+    out = inner.length ? 'PTC 内层 ' + inner.slice(0, 3).join('+') : (code ? '跑代码' : '')
+  }
+  if (!out && o) {
+    // 猜不出时退回「第一个非空标量参数」：这是事实而非空话（plan：key=value 兜底）。
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === 'string' && v.trim()) { out = `${k}=${v.trim().slice(0, 24)}`; break }
+      if (typeof v === 'number' || typeof v === 'boolean') { out = `${k}=${v}`; break }
+    }
+  }
+  return out.length > cap ? out.slice(0, cap - 1) + '…' : out
+}
+
+// 结果回显（层 2 的后半）：工具完成后把动作升级成「动作 → 结果：<摘要 ≤60 字>」。
+function resultDigest(text, failed) {
+  const s = String(text || '').replace(/\s+/g, ' ').trim()
+  if (!s) return failed ? '失败（无输出）' : ''
+  return ((failed ? '失败：' : '结果：') + (s.length > 54 ? s.slice(0, 54) + '…' : s)).slice(0, 60)
+}
+
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1632,7 +1804,7 @@ export async function apply(ctx, config) {
       '官方 todo（外部改动）：',
       ...todoLines,
       lastOutput ? `最近输出：${lastOutput.text}` : '最近输出：—',
-      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map((x) => x.name).join(' → ')}` : '最近动作：—',
+      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
     ]
     try {
       const raw = await callAssistant({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a })
@@ -2535,20 +2707,34 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return s.length > 90 ? s.slice(0, 90) + '…' : s
   }
 
+  // 动作标签：工具有人话就说「name 人话（→ 结果）」，猜不出或关了工具解释时
+  // 逐字退回 0.6.x 的 `name` / `name×count`（新用例断言两者字节一致）。
+  function toolLabel(x) {
+    const head = x && x.count > 1 ? `${x.name}×${x.count}` : String(x && x.name || '')
+    if (!cfg.toolGloss.enabled) return head
+    const gloss = String(x.gloss || '')
+    const tail = x.result ? ' → ' + String(x.result) : ''
+    return head + (gloss ? ' ' + gloss : '') + tail
+  }
+
   function recordTool(sid, data) {
     const d = data || {}
     if (typeof d.name !== 'string' || !d.name) return
     const o = obsOf(sid)
     const at = now()
     const brief = briefArgs(d.arguments)
+    // R5 层 1：规则表出人话（开关关掉时完全不算，o.tools 里就不会出现 gloss）。
+    const gloss = cfg.toolGloss.enabled ? describeToolStep(d.name, d.arguments, cfg.toolGloss.maxLen) : ''
     // PTC 一步可能派发几十条同名工具（实测某会话单会话 86 次 shell），全量 push 会把
     // 真实动作挤出 o.tools 窗口。同 name+brief 与末条相同时只推进时间戳。
     const last = o.tools[o.tools.length - 1]
     if (last && last.name === d.name && last.brief === brief) {
       last.at = at
       last.count = (last.count || 1) + 1
+      if (gloss && !last.gloss) last.gloss = gloss
+      last.result = ''
     } else {
-      o.tools.push({ at, name: d.name, brief, count: 1 })
+      o.tools.push({ at, name: d.name, brief, count: 1, gloss, result: '', cid: String(d.callId || '') })
       if (o.tools.length > 8) o.tools.splice(0, o.tools.length - 8)
     }
     // 文件改动（事实级）：任何带路径类参数的工具调用都记一笔，同路径去重留最新
@@ -2569,10 +2755,27 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
+  // R5 层 2 回显：把结果摘要挂到对应那条动作上（callId 优先，无 id 退到末条且未回显）。
+  // 失败只写自己的尾巴，不动既有 lastToolError（观察块的「最近失败」行另有其人）。
+  function attachToolResult(o, at, callId, digest) {
+    if (!cfg.toolGloss.enabled || !digest) return
+    let target = null
+    if (callId) {
+      for (let i = o.tools.length - 1; i >= 0; i -= 1) {
+        if (o.tools[i].cid === callId) { target = o.tools[i]; break }
+      }
+    }
+    if (!target) {
+      const x = o.tools[o.tools.length - 1]
+      if (x && !x.result && at - x.at < 120000) target = x
+    }
+    if (target) target.result = digest
+  }
+
   /**
-   * v0.7.0 R2：工具结果里抽真实进度（后台下载轮询日志、curl/wget/pip 末行）。
-   * 只留末条、截 400 字、不进归档事件环（归档侧的 interesting 白名单刻意不收 tool/result，
-   * 就是怕把工具输出这种大 payload 常驻内存）。
+   * v0.7.0 R2 + R5 层 2：一次 tool/result —— 既喂下载真值（downloadGuess），
+   * 也给末条动作补上「→ 结果：…」尾巴。只留末条、截 400 字、不进归档事件环
+   * （归档侧的 interesting 白名单刻意不收 tool/result，就是怕工具输出这种大 payload 常驻内存）。
    */
   function recordToolResult(sid, data) {
     const d = data || {}
@@ -2580,7 +2783,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const raw = textOf(msg)
     if (!raw) {
       const o = obsOf(sid)
-      if (msg.isError === true || d.error) o.lastResult = { at: now(), name: '', callId: String(msg.toolCallId || ''), text: '', failed: true }
+      if (msg.isError === true || d.error) {
+        const at0 = now()
+        o.lastResult = { at: at0, name: '', callId: String(msg.toolCallId || ''), text: '', failed: true }
+        attachToolResult(o, at0, String(msg.toolCallId || d.callId || ''), resultDigest('', true))
+      }
       return
     }
     const o = obsOf(sid)
@@ -2589,7 +2796,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const flat = raw.replace(/[\r\t]+/g, ' ').replace(/ {2,}/g, ' ').trim()
     const tail = flat.length > 400 ? flat.slice(-400) : flat
     const callId = String(msg.toolCallId || d.callId || '')
-    o.lastResult = { at, name: String(msg.toolName || ''), callId, text: tail, failed: msg.isError === true || Boolean(d.error) }
+    const failed = msg.isError === true || Boolean(d.error)
+    o.lastResult = { at, name: String(msg.toolName || ''), callId, text: tail, failed }
+    attachToolResult(o, at, callId, resultDigest(tail, failed))
     const ld = o.lastDownload
     if (!ld || !cfg.download.enabled) return
     const ttl = Math.max(1000, Number(cfg.download.ttlMs) || 480000)
@@ -2801,7 +3010,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       `目标：${state.goal && state.goal.phase === 'active' ? JSON.stringify(state.goal.objective) : '(无)'}`,
       ...renderChecklist(state, cfg.observer.maxItems),
       lastOutput ? `最近输出：${lastOutput.text}` : '最近输出：—',
-      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map((x) => x.name).join(' → ')}` : '最近动作：—',
+      o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
       files.length ? `最近改动：${files.join(' · ')}` : '最近改动：—',
     ]
     // plan 文档是**助手细化板的主原料**：用户明确要求让任务管理 LLM 读 spec/tasks/checklist。
@@ -3023,7 +3232,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const lastOutput = o.outputs[o.outputs.length - 1]
     if (lastOutput) lines.push(`最近输出：「${lastOutput.text}」`)
     const tools = o.tools.slice(-cfg.observer.maxTools)
-    if (tools.length) lines.push(`最近动作：${tools.map((x) => (x.count > 1 ? `${x.name}×${x.count}` : x.name)).join(' → ')}`)
+    if (tools.length) lines.push(`最近动作：${tools.map(toolLabel).join(' → ')}`)
     if (o.lastToolError) lines.push(`最近失败：${o.lastToolError.name}${o.lastToolError.message ? ' · ' + o.lastToolError.message : ''}`)
     // v0.7.0 R1：下载感知（软：只提醒 + 催办，绝不拦截工具）。关板/全完成在上面已 return。
     const dl = downloadView(state, at)
@@ -3046,6 +3255,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (o.assistantError) lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
     const planRow = planLine(sid)
     if (planRow) lines.push(planRow)
+    // R5 层 3：静态叙述纪律（只提一行、不逐条 pre-step 注入，softNarrate:false 可关）。
+    if (cfg.toolGloss.enabled && cfg.toolGloss.softNarrate) {
+      lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
+    }
     return `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
   }
 

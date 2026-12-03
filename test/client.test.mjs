@@ -188,3 +188,87 @@ test('0.6.3：提示卡与用量条间距成体系，且不再出现负 margin',
   assert.match(src, /\.pb-side > \.pb-usage \{[^}]*margin: 0 0 12px/, '用量条上边距必须归零')
   assert.match(src, /\.pb-side > \.pb-llm \+ \.pb-side-error \{ margin-top: 12px; \}/, '同类块相邻补 12px')
 })
+
+// ── 0.7.0 rc.2 / Phase 4：下载子进度条（R2 展示面）──────────────────────
+
+// 把 client.js 里的 downloadRow 抠出来在 vm 外单跑一次：源码正则只能证明「写了」，
+// 真调用才能证明「关板时返回 null、无真值时不吐假百分比」。
+function loadDownloadRow() {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const start = src.indexOf('function downloadRow(dl, t) {')
+  assert.ok(start > 0, 'downloadRow 助手必须存在')
+  const end = src.indexOf('\n    }\n', start)
+  assert.ok(end > start, 'downloadRow 函数体必须能定界')
+  // eslint-disable-next-line no-new-func
+  return new Function('h', 't', `${src.slice(start, end + 6)}\nreturn downloadRow`)(
+    (...args) => ({ __el: args }),
+    (key) => key,
+  )
+}
+
+test('rc.2：子条渲染门控——后端不下发 download 时整行不渲染', () => {
+  const downloadRow = loadDownloadRow()
+  const t = (k) => k
+  assert.equal(downloadRow(undefined, t), null, 'snapshot 无 download 键（关板/showSubBar=false/过期）必须不渲染')
+  assert.equal(downloadRow(null, t), null)
+  assert.equal(downloadRow({ active: false, basis: 'stdout', percent: 50 }, t), null, 'active=false 必须不渲染')
+})
+
+test('rc.2：真值档（stdout/board）画实际宽度并显示百分比', () => {
+  const downloadRow = loadDownloadRow()
+  const row = downloadRow({ active: true, basis: 'stdout', percent: 42.6, kind: 'install', target: 'zod', elapsedSec: 8 }, (k) => k)
+  assert.ok(row && row.__el, '子条必须产出元素')
+  const [, attrs, ...kids] = row.__el
+  assert.equal(attrs.className, 'pb-dock-dl')
+  assert.match(String(attrs.title), /dlInstall \u00b7 zod/, '悬停提示需带动作与目标')
+  const cls = (n) => (n && n.__el ? String(n.__el[1].className) : '')
+  const bar = kids.find((n) => cls(n).indexOf('pb-dock-dl-bar') === 0)
+  assert.ok(bar, '必须画进度条')
+  assert.equal(cls(bar), 'pb-dock-dl-bar', '有真值时不得加 indeterminate')
+  assert.equal(bar.__el[2].__el[1].style.width, '43%', '填充宽度取整百分比')
+  const pctNode = kids.find((n) => cls(n) === 'pb-dock-dl-pct')
+  assert.ok(pctNode && pctNode.__el[2] === '43%', '百分比文本只在真值档出现')
+})
+
+test('rc.2：elapsed 档禁假百分比，走 indeterminate 条纹 + 已用时长；后台加徽标', () => {
+  const downloadRow = loadDownloadRow()
+  const row = downloadRow({ active: true, basis: 'elapsed', kind: 'clone', target: 'repo.git', elapsedSec: 125, background: true }, (k) => k)
+  const [, , ...kids] = row.__el
+  const cls = (n) => (n && n.__el ? String(n.__el[1].className) : '')
+  const bar = kids.find((n) => cls(n).indexOf('pb-dock-dl-bar') === 0)
+  assert.equal(cls(bar), 'pb-dock-dl-bar indeterminate', '无真值必须走条纹档')
+  assert.equal(bar.__el[2].__el[1], undefined, '无真值不得写内联 style（假百分比）')
+  assert.equal(kids.some((n) => cls(n) === 'pb-dock-dl-pct'), false, '无真值不得出现百分比')
+  const badge = kids.find((n) => cls(n) === 'pb-badge-bg')
+  assert.ok(badge && badge.__el[2] === 'dlBackground', 'background=true 必须出徽标')
+  const time = kids.find((n) => cls(n) === 'pb-dock-dl-time')
+  assert.equal(time.__el[2], '2 dlMinUnit', '>=60s 换算成分钟')
+})
+
+test('rc.2：子条样式全走宿主令牌，且挂在主条行之后、展开区之前', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const cssStart = src.indexOf('.pb-dock-dl {')
+  const cssEnd = src.indexOf('.pb-side {')
+  assert.ok(cssStart > 0 && cssEnd > cssStart, '子条样式块必须在侧栏样式之前')
+  const css = src.slice(cssStart, cssEnd)
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}/, '子条样式不得硬编十六进制色')
+  assert.doesNotMatch(css, /rgba?\(/, '子条样式不得硬编 rgb 色（皮肤切换会失配）')
+  assert.match(css, /var\(--dsw-alias-brand-primary\)/, '填充色必须用主色令牌')
+  assert.match(css, /\.pb-badge-bg \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '后台徽标必须用 warn 令牌')
+  assert.match(css, /@media \(prefers-reduced-motion: reduce\)/, '条纹动画必须尊重「减少动效」')
+  assert.match(src, /\.pb-dock-dl \{ margin-left: 0; \}/, '760px 段需去掉左缩进')
+  assert.match(src, /@media \(max-width: 520px\) \{\s*\.pb-dock-dl \{ display: none; \}/, '极窄屏整行收起')
+  const rowIdx = src.indexOf("{ className: 'pb-dock-row' }")
+  const dlIdx = src.indexOf('downloadRow(snapshot.download, t),')
+  const expIdx = src.indexOf('expanded\n            ? h(', dlIdx)
+  assert.ok(rowIdx > 0 && rowIdx < dlIdx && dlIdx < expIdx, '子条必须渲染在主条行之后、展开列表之前')
+})
+
+test('rc.2：子条文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const keys = ['dlDownload', 'dlInstall', 'dlClone', 'dlPull', 'dlUnnamed', 'dlBackground', 'dlSecUnit', 'dlMinUnit', 'dlBasisStdout', 'dlBasisBoard', 'dlBasisElapsed']
+  for (const k of keys) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+})

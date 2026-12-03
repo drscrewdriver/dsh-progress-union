@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.0-rc.2 (2026-12-04)
+
+**feat(gloss+ui)：下载子进度条落到输入框迷你条，工序可解释三层上线（R2 展示面 + R5）——真值全部自解析，零跨插件依赖。**
+
+- **子进度条（client.js）**：`ProgressDock` 在主条行（`.pb-dock-row`）之后、展开列表之前渲染 `downloadRow(snapshot.download, t)`。两档形态严格对应后端 `basis`：`stdout` / `board` 才画实际填充宽度并显示百分比；`elapsed`（只有动作记录、没有真值）走 `indeterminate` 斜条纹 + 已用时长，**绝不拿随机数或驻留 100% 假扮百分比**。后台下载追加 warn 色徽标（`.pb-badge-bg`），悬停 title 拼「动作 · 目标 · 字节 · 耗时 · 真值来源」。
+- **窄屏与动效**：`@media (max-width: 760px)` 去掉左缩进、限名称宽、隐去时长；`520px` 整行收起，不给主条添高度。条纹动画受 `prefers-reduced-motion: reduce` 关闭。配色全部走 `--dsw-alias-*` 宿主令牌（含 `color-mix`），无硬编 hex/rgb，皮肤切换不失配（延续 0.6.x 的 `--dsw-alias-bg-base` 前景区分纪律）。
+- **关板不渲染**：`downloadRow` 首行 `if (!dl || dl.active !== true) return null` —— 后端在板关闭、`download.showSubBar=false` 或记录过期时不下发 `download`，浏览器半不留空行，迷你条高度逐字等于 0.6.x。
+- **R5 层 1（可解释规则表）**：新增导出纯函数 `describeToolStep(name, argsRaw, maxLen)` 与 `glossCommand(command)`。命令型工具按**首段首词**二跳分派（`git clone`→克隆仓库、`npm ci && npm test`→按锁文件装依赖、`docker build`→构建镜像、`npx create-vite`→临时跑 create-vite），另有约 70 条首词表覆盖 ls/cat/grep/curl 等；文件类走参数名并只留路径末段；`apply_patch` 从 `*** Update File:` / `+++ b/x` 反推被改文件；`run_code` 递归解 `tools.xxx(` 出「PTC 内层 shell+read」；`act` 包装先 `unwrapAct` 解一层。猜不出退回 `key=value`（单值截 24），全空返回空串——沿用 `filePathOf` 的「拿不到就不记」纪律，不写「执行了一个操作」这类空话。
+- **R5 层 2（结果回显）**：`recordTool` 给 `o.tools[]` 附 `gloss` 与 `cid`；`tool/result` 到达时 `attachToolResult()` 按 callId 对齐（缺失则退化为 120s 窗口内最后一条未挂结果的动作）写 `result = resultDigest(text, failed)`（≤60 字，区分 `结果：` / `失败：` / `失败（无输出）`，且不覆盖 `lastToolError`）。观察块「最近动作」行、todo 校对输入、助手审查输入三处统一走 `toolLabel()`，形如 `Bash 跑测试 → 结果：188 passed in 6.4s`。
+- **R5 层 3（叙述纪律）**：`systemPrompt.context` 观察块尾部追加一行静态纪律 `▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」`，`toolGloss.softNarrate=false` 可关；**不做 pre-step 逐条注入、不注册 act、不挂 tools.guard、不做 autoEventize**（grep 复核），与 dsh-better-tooluse 无任何运行期关系、零新增依赖。
+- **退回保证**：`toolGloss.enabled=false` 时三处渲染逐字退回 0.6.x 的 `name×count → name` 串（新用例按 0.6.x 原算法重算后逐字节比较）。
+- **locales**：client.js 内联 zh/en 两份字典各补 11 个 `dl*` 键（`dlDownload/dlInstall/dlClone/dlPull/dlUnnamed/dlBackground/dlSecUnit/dlMinUnit/dlBasisStdout/dlBasisBoard/dlBasisElapsed`），用例断言两字典成对出现。
+- **测试**：新增 `test/tool-gloss.test.mjs`（11 例）+ `test/client.test.mjs` 扩 5 例（子条三档形态与关板门控走**真调用**：从源码抠出 `downloadRow` 在 stub `h/t` 下实际渲染，而非只做源码正则）；`npm test` 204 pass / 0 fail（rc.1 的 188 → +16），零回归。
+
 ## 0.7.0-rc.1 (2026-12-04)
 
 **feat(download)：下载类软感知与进度真值数据面（R1 + R2 后端）——只识别与催办，绝不拦截工具。**
