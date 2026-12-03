@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.0 (2026-12-04)
+
+**feat(release)：下载感知 + 下载子进度条 + 侧边栏 LLM 任务操作 + 重大变更落输入队列 + 工序可解释，五项能力正式转正（rc.1→rc.3 阶梯收口）。**
+
+- **R1 下载软感知**：`classifyDownload(name, argsRaw)` 识别 clone/pull/curl/wget/npm/pip/docker 拉取类动作，只进观察块与催办语料，**绝不拦截、不改写工具调用**；`snapshot.download` 携带 `{active,name,target,bytes,elapsedMs,basis,inBackground}`。
+- **R2 下载子进度条**：输入框迷你条在主条下方多一行子条，真值全部来自**自解析 `tool/result` 标准输出**（`parseProgress` 解 `NN%` / `x/y MiB` / Cloning into… / Receiving objects），零跨插件依赖；解不出真值时走 `elapsed` 斜条纹 + 已用时长，**绝不用随机数假扮百分比**。
+- **R3 侧边栏 LLM 任务操作**：`ProgressSidePanel` 内 `LlmOpsBlock`（provider/model 双下拉 + 四按钮）→ `POST /progress-union/ops`，细化拆分/按指令改板/问询/校验四 op 共用一条 `callAssistant → parseProposal → validateBoard → applyChanges(origin:'ops')` 通道；**不新开顶级标签、不注册槽位、零新增依赖**，落盘回执经 `applyRemoteSnapshot` 就地刷板。
+- **R4 重大变更落输入队列**：`maybeNotifyMajorChange` 在 add/remove/order 型结构变更后把提醒递进 inbox——`running` → `agent.steer`（next-step 黄档可见可编辑），空闲 → `agent.followup`；正文裹 `<progress-major-change rev="N">`，同 rev 不重投、同回合只提一次。
+- **R5 工序可解释**：`describeToolStep`/`glossCommand` 规则表（约 70 条命令首词 + 文件类 + `apply_patch` 反推 + `run_code` 递归解 PTC 内层）让观察块「最近动作」行从 `Bash×3` 变成 `Bash 跑测试 → 结果：233 passed`；`toolGloss.enabled=false` 逐字退回 0.6.x 文案。**不注册 act、不挂 tools.guard、不做 autoEventize**，与 dsh-better-tooluse 无任何运行期关系。
+- **0.7.0 收口修复（真机实测偏差）**：面板新增任务后 `dsh-input-traffic` 里出现**两条同文排队条目**——客户端 `wakeAgent` 与 R4 服务端提醒是两条独立通道。`applyChanges` 现在回传 `notified`（`/action` 与 `/ops` 回执一并带上），客户端改为 `if (addedTitles.length > 0 && body.notified !== true)` 才补发 wake，**同一次改板在队列里只留一条**；服务端没落队列（关板/无活 agent/开关关掉）时 wake 行为与 0.6.x 完全一致，不退化。
+- **文档**：README 新增五小节（下载类感知 / 下载子进度条 / 侧边栏 LLM 任务操作 / 重大变更落输入队列 / 工序可解释），逐节写明「与 dsh-better-tooluse 无运行期关系、零新增依赖、不注册 act」。
+- **测试**：五个新文件 `test/download-classify.test.mjs`、`test/parse-progress.test.mjs`、`test/tool-gloss.test.mjs`、`test/ops.test.mjs`、`test/major-change-notice.test.mjs`，加 `test/client.test.mjs` 扩写（源码级契约 + 真调用渲染）；`npm test` **233 pass / 0 fail**（0.6.3 基线 165 → +68），零回归。装机侧：沙箱 profile 换钉后产物哈希与仓内一致（LF 归一），`/ops/providers` 返回 2 个 provider，面板四按钮与双下拉实测可用，队列条目可编辑可删除。
+
 ## 0.7.0-rc.3 (2026-12-04)
 
 **feat(ops)：侧边栏板内 LLM 任务操作（R3）+ 重大变更落输入队列（R4）——不新开顶级标签、零新增依赖。**

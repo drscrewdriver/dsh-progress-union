@@ -42,6 +42,7 @@ test('idle + 用户新增项 → followup 落队列，正文带 <progress-major-
   const before = await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} }).then((r) => r.json())
   const out = await userEdit(harness, [{ title: '补下载子条' }], before.revision)
   assert.equal(out.ok, true)
+  assert.equal(out.notified, true, '/action 必须把服务端是否已落队列告知客户端')
   assert.equal(harness.followups.length, 1, 'idle 必须走 followup')
   const msg = harness.followups[0]
   assert.equal(msg.role, 'user')
@@ -80,9 +81,15 @@ test('只有非结构性改动（current/percent/status）时一条都不发', a
 test('同回合连续两次结构性改板 → 合并成一条（同 rev 不重投）', async () => {
   const harness = await booted()
   let rev = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json().revision
-  rev = (await userEdit(harness, [{ title: 'A' }], rev)).revision
-  rev = (await userEdit(harness, [{ title: 'B' }], rev)).revision
-  rev = (await userEdit(harness, [{ title: 'C' }], rev)).revision
+  const first = await userEdit(harness, [{ title: 'A' }], rev)
+  assert.equal(first.notified, true, '首次结构性改板必须回执 notified=true，客户端据此不再另发 wake 消息')
+  rev = first.revision
+  const second = await userEdit(harness, [{ title: 'B' }], rev)
+  assert.equal(second.notified, false, '同回合第两次被合并，不得假装已投递')
+  rev = second.revision
+  const third = await userEdit(harness, [{ title: 'C' }], rev)
+  assert.equal(third.notified, false)
+  rev = third.revision
   assert.equal(harness.followups.length, 1, '同一回合只提一次')
   // 已发的那条对应第一次的 rev；后续 rev 不再补投
   assert.equal(harness.followups.filter((m) => m.source && m.source.producer === 'dsh-progress-union').length, 1)

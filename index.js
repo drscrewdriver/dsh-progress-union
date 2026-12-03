@@ -2209,6 +2209,7 @@ export async function apply(ctx, config) {
     for (const change of changes) applyOneChange(working, change, origin, at, records, warnings)
 
     let revisionChanged = false
+    let notified = false
     if (records.length > 0) {
       working.revision += 1
       working.updatedAt = at
@@ -2254,7 +2255,7 @@ export async function apply(ctx, config) {
       // v0.7.0 R4：用户或侧边栏 LLM 操作把板改出了结构性变化 → 落输入队列提醒。
       // 主模型自己写板（origin='agent'）不提醒——它知道刚写了什么；观察者自动同步也不提醒。
       if ((origin === 'user' || origin === 'ops') && records.length > 0) {
-        try { maybeNotifyMajorChange(sessionId, records, working.revision) } catch (_err) {}
+        try { notified = maybeNotifyMajorChange(sessionId, records, working.revision) } catch (_err) {}
       }
     }
     // 任何 agent 调用（含 changes=[] 确认）都算一次"模型已看板"：重置催办计时；
@@ -2270,7 +2271,7 @@ export async function apply(ctx, config) {
         fields: record.fields.map((field) => field.field),
       }
     })
-    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings }
+    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified }
   }
 
   // ==========================================================================
@@ -3447,6 +3448,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       changes: result.changed,
       warnings: (result.warnings || []).concat(post.errors),
       answer: answer || `已应用 ${result.changed.length} 条改动`,
+      notified: result.notified === true,
       snapshot: result.snapshot,
     }
   }
@@ -5195,7 +5197,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 expectedRevision: body.expectedRevision,
                 ackUserRevision: undefined,
               })
-              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed })
+              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed, notified: result.notified === true })
             } catch (error) {
               const status = error && error.statusCode ? error.statusCode : 400
               sendJson(res, status, {

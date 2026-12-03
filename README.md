@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（154 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（233 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -284,3 +284,46 @@ npm test   # node --test test/*.test.mjs（154 用例，纯 mock ctx，无需宿
 ## 面板间距（v0.6.3）
 
 黄色提示卡（`.pb-llm`）与「本会话语用量」条不再互相压边：提示卡 `10/12`、用量条 `0/12`、同类块相邻补 `12px`。不变式是 `.pb-side` 内相邻块最小间距 ≥ 8px 且任何 `margin-top` 不为负，`client.test.mjs` 直接断言源码，回归即红。
+
+## 下载类感知（v0.7.0）
+
+`classifyDownload(name, argsRaw)` 把「正在等一个网络拉取」这件事识别出来：npm/pnpm/yarn/bun/pip/uv/conda/brew/cargo/go 的 `install|add|i|ci`、`git clone`、`docker pull`、`curl -O`、`wget`、`npx`，以及独立 `&` / `nohup` / `--detach` 的后台线索。**只识别与催办，绝不拦截**：不注册 `tools.guard`、不改写命令、`--dry-run` 段不记、猜不出目标返回 `null`（沿用 `filePathOf` 的「拿不到就不记」纪律，不写「处理中」这类空话）。
+
+识别结果进两条出口：观察块多一行下载事实（动作 · 目标 · 已下字节 · 耗时 · 真值来源），以及 `snapshot.download`（供客户端子条）。配置 `download.enabled=false` 整条链路关闭，`snapshot` 少一个字段，UI 逐字退回 0.6.x。
+
+## 下载子进度条（v0.7.0）
+
+输入框上方的迷你条在主条行之后渲染一行子条，真值全部来自本插件自解析 `tool/result`（`parseProgress` 覆盖 wget/curl 的 `45%` 与 `12.3MB/27.8MB`、pip/uv 单尾单位、git `Receiving objects: 62%`、pnpm `[3/12]`），**零跨插件依赖**。
+
+两档形态严格对应 `basis`：`stdout` / `board` 才画实际填充宽度并显示百分比；只有动作记录（`elapsed`）走 indeterminate 斜条纹 + 已用时长，**绝不拿随机数或驻留 100% 假扮百分比**（用例直接断言「无真值不得写内联 style」）。后台下载追加 warn 色徽标。`@media (prefers-reduced-motion: reduce)` 关闭条纹动画；760px 去左缩进、520px 整行收起；配色全走 `--dsw-alias-*` 宿主令牌，无硬编 hex/rgb。
+
+## 侧边栏 LLM 任务操作（v0.7.0）
+
+侧边栏板内（AddTask 与页脚之间）多一块「LLM 操作」：provider/model 双下拉 + 输入 + 四个按钮，**不新开顶级标签**。
+
+- **细化拆分**：让辅助模型按板上现状把一个粗项拆成可交付小步（add/edit）。
+- **按指令改板**：一句自然语言翻成 add/edit/remove/`order` 排序。
+- **问询**：只回文本，模型硬塞 `changes` 也不写板。
+- **校验**：`validateBoard` 纯本地跑，一次 token 都不花；硬错（项数 >60、缺/过长 title、status 非枚举、percent 越界、`done` 但 pct≠100）与 warnings（空板、重复 title、多 doing）分档显示。
+
+选模型口径同 prime-memory：`GET /ops/providers` 读宿主 `llm.listProviders()` 与默认模型选择，宿主没给服务时退回设置页里的 `assistant.provider/model`（下拉显示「沿用设置页」），不报错。落盘走同一条 `callAssistant → parseProposal → applyChanges(origin:'ops')` 通道：改动截 8 条、未知 id 与空 title 丢弃、模型答非 JSON 返 502 且**板 revision 不动**、未配置模型返 400。`origin:'ops'` 不算「主模型刚刚同过步」，催办计时不被侧边栏操作抹平。
+
+## 重大变更落输入队列（v0.7.0）
+
+用户在面板直接改板（或经侧边栏 LLM 操作改板）导致**结构性**变化（add / remove / `order`）时，插件把这件事递到模型的收件队列，而不是等下一次审查才发现板变了：
+
+- 回合正在跑 → `agent.steer(msg)`，本回合 nearest step 就消费（在 dsh-input-traffic 里是黄档，可编辑可撤回）；空闲 → `agent.followup(msg)`，下一轮消费。
+- 消息 `role:'user'` + `source:{kind:'user', producer:'dsh-progress-union', rev}`，正对 `isHumanSteer` 的采信条件，因此它被当「人插的话」而不是插件自说自话。
+- 正文裹 `<progress-major-change rev="N">`：变更行 + 当前清单 + 「不要按旧顺序推进，动手前先用 progress_update 对账」，模型不必重新拉板。
+- **幂等**：同 `rev` 不重投，同回合只提一次（新回合可再提），所以连续改三次板不会在队列里留三条。`notifyMajorChanges=false`、板未启用、没有活着的 agent 时一条都不发；派发失败只记日志且**不退回 `followup` 补发**，绝不让改板本身失败。
+- **与客户端 wake 不叠加**：面板“新增任务”原本还会另发一条 wake 消息（0.6.x 就有的客户端通道）。服务端落队列成功时 `/action` 回执带 `notified:true`，客户端据此不再补发 —— 同一次改板在队列里只留一条带 `<progress-major-change>` 的正式提醒；服务端没落（关板 / 无活 agent / 开关关掉）时 wake 行为逐字退回 0.6.x。
+
+## 工序可解释（v0.7.0）
+
+三层，全部在本插件内部实现：**不注册 act、不挂 tools.guard、不做 autoEventize**，与 dsh-better-tooluse 没有任何运行期关系（不读它的状态、不共享事件），零新增依赖。
+
+1. **规则表**：`describeToolStep(name, argsRaw)` 把一次工具调用翻成人话。命令型按首段首词二跳分派（`git clone`→克隆仓库、`npm ci && npm test`→按锁文件装依赖、`docker build`→构建镜像），另有约 70 条首词表；文件类只留路径末段；`apply_patch` 从 `*** Update File:` 反推被改文件；`run_code` 递归解 `tools.xxx(`；猜不出退回 `key=value`，全空返回空串。
+2. **结果回显**：`tool/result` 按 callId 对齐，写 `resultDigest(text, failed)`（≤60 字，区分「结果：」/「失败：」/「失败（无输出）」）。观察块「最近动作」、todo 校对输入、助手审查输入三处统一成 `Bash 跑测试 → 结果：188 passed in 6.4s`。
+3. **叙述纪律**：systemPrompt 观察块尾部追加一行静态提示「每步工具前用一行写清「▸ <动作> → <本步目的>」」，`toolGloss.softNarrate=false` 可关。不做 pre-step 逐条注入。
+
+`toolGloss.enabled=false` 时三处渲染逐字退回 0.6.x 的 `name×count → name` 串。

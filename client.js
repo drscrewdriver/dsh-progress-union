@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.0-rc.3"; /* ladder:ver */
+  var STAR_VERSION = "0.7.0"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -2742,7 +2742,9 @@ window.__ModuleLoader__.load({
               .filter((change) => change && !change.id && !change.remove && typeof change.title === 'string')
               .map((change) => change.title.trim())
               .filter(Boolean)
-            if (addedTitles.length > 0) {
+            if (addedTitles.length > 0 && body.notified !== true) {
+              // v0.7.0 R4：服务端已经把「板结构变了」递进输入队列（notified=true）时，客户端
+              // 不再另发一条 wake 消息——同一次改板在队列里只留一条。
               props.wakeAgent?.(
                 sessionId,
                 `我在进度板新增了任务。请按新任务推进。`,
