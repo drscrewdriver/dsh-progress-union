@@ -158,6 +158,20 @@ test('设置卡：每条写路径必须是 Config 里的 volatile 叶子', () =>
   }
 })
 
+/**
+ * v0.7.7 真机回灌：0.7.6 修好写面后，页脚出现「已保存」与「有未保存的改动」并存
+ * —— 开关拨完即落盘，但乐观草稿仍按「键存在」计脏。脏位必须按值比对。
+ */
+test('设置卡：拨完即落盘的开关不再留脏（脏位按值比对）', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /const dirtyKeys = \(group\) => \{\s*const bucket = buckets\[group\] \|\| \{\}/, 'dirtyKeys 需要拿存储桶做值比对')
+  assert.match(src, /\.filter\(\(key\) => draft\[group\]\[key\] !== bucket\[key\]\)/, '脏键必须按「草稿值 ≠ 存值」过滤')
+  assert.match(src, /const scalarDirty = \(key\) => Object\.prototype\.hasOwnProperty\.call\(draft, key\) && draft\[key\] !== value\[key\]/, '顶层标量同样按值判脏')
+  assert.match(src, /scalarDirty\('todoSync'\) \|\| scalarDirty\('notifyMajorChanges'\)/, 'hasDirty 不得再用「键存在即脏」')
+  assert.ok(!src.includes('const dirtyKeys = (group) => Object.keys(draft[group] || {})'), '旧的按键存在判脏必须移除')
+})
+
 test('ops 块开关位定期重探，不钉在首帧（热生效无需重挂载）', () => {
   const file = fileURLToPath(new URL('../client.js', import.meta.url))
   const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')

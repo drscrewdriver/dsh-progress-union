@@ -2,6 +2,22 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.7 (2026-12-04)
+
+**fix(settings)：脏位改按「草稿值 ≠ 存值」算 —— 拨完即落盘的开关不再永久挂着「有未保存的改动」。**
+
+真机回灌（沙箱宿主 0.2.2-rc.5 + 0.7.6）：写面已修好（`settings/mutate` 的 `path` 实测为两段 `["ops","enabled"]` / `["download","enabled"]`，四次全部 `ok:true`，`expectedRevision` 0→1→2→3→4 逐次推远，刷新后值仍在），但页脚出现两个提示并存：
+
+```
+<span class="dsu-hint dsu-spacer">有未保存的改动</span><span class="dsu-hint">已保存</span>
+```
+
+因为 `switchInput` / `segmentInput` 为了避免受控控件闪回， onChange 会先写一份**乐观草稿**再即时提交；而 `dirtyKeys` 当时只看「草稿里有没有这个键」，快照追平后那份草稿已与存储值相同，却仍被计为脏 —— 结果「保存」按钮永远可点，点下去还会把同样的值再写一轮。
+
+- **`dirtyKeys(group)` 改为值比对**：拿 `buckets[group]` 做基准，`draft[group][key] !== bucket[key]` 才算脏；顶层标量走同式的 `scalarDirty(key)`（`todoSync` / `notifyMajorChanges`）。`hasDirty` 与 `flush()` 共用这一个口径，落盘完成后自动变清。仍保留乐观草稿（不改回纯受控），避免写入往返期间开关闪回。
+- **不动写面**：0.7.6 定下来的叶路径提交（`scope.mutate` + `[group, key]`）逐字保留，本次只改脏位判定。
+- **测试**：`test/settings.test.mjs` +1 用例「拨完即落盘的开关不再留脏」（钉住值比对、`scalarDirty` 接线，并反向断言旧的 `Object.keys(draft[group] || {})` 一行式必须消失）。`npm test` **246 pass / 0 fail**（245 → +1），零回归。
+
 ## 0.7.6 (2026-12-04)
 
 **fix(settings)：设置卡的嵌套组改走 `scope.mutate` 叶路径 —— 此前每一次组写都被宿主拒收。**

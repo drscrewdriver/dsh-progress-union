@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（245 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -314,14 +314,14 @@ npm test   # node --test test/*.test.mjs（245 用例，纯 mock ctx，无需宿
 
 **整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `validate` 照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关。该键与 `download.*` / `toolGloss.*` / `notifyMajorChanges` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全。表单入口从 **v0.7.5** 起真的存在（见下一节）；开关关掉时服务端的 403 / `disabled` 判定是即时的，客户端块的隐去靠一次轮询重探（最多 15s），无需重加载页面。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
 
-## 设置页开关（v0.7.5 表单入口，v0.7.6 写面修正）
+## 设置页开关（v0.7.5 表单入口，v0.7.6 写面修正，v0.7.7 脏位修正）
 
 设置页里的「进度板」分节（宿主把本插件的 composition entry 直接当成一个独立设置节，导航文案 = `setTitle`）现在共 6 组：除原有的辅助 LLM / 观察者 / 官方 todo 同步外，新增两张：
 
 - **下载感知与工序**：`download.enabled`（关掉即观察块不出 `⬇` 行、快照 `download.active` 恒为 false）、`download.showSubBar`（不再下发 download 字段）、`download.markBackground`（后台徽标）、`download.ttlMs`（一次下载算「还在跑」的窗口），以及 `toolGloss.enabled` / `toolGloss.softNarrate` / `toolGloss.maxLen`（关掉后「最近动作」逐字退回 0.6.x 的 `name×count`）。
 - **LLM 操作与队列提醒**：`ops.enabled`（整块开关）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
 
-开关类拨完即落盘，数字类进草稿、点「保存」提交。**v0.7.6 前这里全是坏的**：宿主 `ConfigForm.set(field, value)` 只支持**顶层标量**（它把 path 拼成单段 `[field]`），而 `isVolatilePath` 对 `path:["ops"]` 要的是组对象自己带 volatile——本插件按表单生成规则只在**叶子**上标，所以嵌套组的整对象写回一律 `settings/rejected: Config field "ops" is not volatile`（UI 表现为「保存失败」+「有未保存的改动」）。现在嵌套组走 `scope.mutate([{ op:'set', path:[group, key], value }])` 的**叶路径**（老宿主无 `mutate` 时才退回整组 `set`）；`test/settings.test.mjs` 把「设置卡实写的每条路径 ∈ volatile 叶子」钉成回归闸。
+开关类拨完即落盘，数字类进草稿、点「保存」提交。**v0.7.6 前这里全是坏的**：宿主 `ConfigForm.set(field, value)` 只支持**顶层标量**（它把 path 拼成单段 `[field]`），而 `isVolatilePath` 对 `path:["ops"]` 要的是组对象自己带 volatile——本插件按表单生成规则只在**叶子**上标，所以嵌套组的整对象写回一律 `settings/rejected: Config field "ops" is not volatile`（UI 表现为「保存失败」+「有未保存的改动」）。现在嵌套组走 `scope.mutate([{ op:'set', path:[group, key], value }])` 的**叶路径**（老宿主无 `mutate` 时才退回整组 `set`）；`test/settings.test.mjs` 把「设置卡实写的每条路径 ∈ volatile 叶子」钉成回归闸。**v0.7.7** 再把脏位改成「草稿值 ≠ 存值」——开关拨完即落盘，快照追平后不该再算未保存（否则「已保存」与「有未保存的改动」会并存，「保存」永远可点、还会重写同值）。
 
 两个已经踩实的坑：**一** 叶路径只写用户真正动过的字段，顺便避免了旧写法的隐患——`assistant.apiKey` 是 `role('secret')`，快照里只有脱敏值，整对象铺回一旦成功就是用脱敏串盖掉真密钥；**二** 从 profile 的 `cordis.patch.yml` 手工覆盖时，条目 `id` 必须是插件自身 `insert:` 里的 **entry id**（本插件 = `progress-union`），写成包名或 `dsh-external/<包名>` 会整段静默不下发（不报错，只是配置始终是默认值）；且同层覆盖**按顶层键整体替换、不深合并**。
 

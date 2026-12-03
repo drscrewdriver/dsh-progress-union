@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.6"; /* ladder:ver */
+  var STAR_VERSION = "0.7.7"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -2590,7 +2590,15 @@ window.__ModuleLoader__.load({
         return stored === undefined || stored === null ? fallback : stored
       }
       const setDraftField = (group, key, v) => setDraft((prev) => ({ ...prev, [group]: { ...(prev[group] || {}), [key]: v } }))
-      const dirtyKeys = (group) => Object.keys(draft[group] || {})
+      // 脏键按「草稿值 ≠ 存值」算，不是「草稿里有这个键」：开关与分段拨完
+      // 即落盘（也会先写一份乐观草稿），快照追平后那份草稿已经和存储一致，
+      // 若仍计为脏，页脚会永久挂着「有未保存的改动」、点「保存」还会把同样的值
+      // 再写一轮（真机 0.7.6 实测并存）。
+      const dirtyKeys = (group) => {
+        const bucket = buckets[group] || {}
+        return Object.keys(draft[group] || {}).filter((key) => draft[group][key] !== bucket[key])
+      }
+      const scalarDirty = (key) => Object.prototype.hasOwnProperty.call(draft, key) && draft[key] !== value[key]
 
       // 宿主 ConfigForm 的写面（0.2.2 实证）：`set(field, value)` 只支持**顶层标量**
       // —— 它把 path 拼成单段 [field]，而 Config 的 volatile 是逐叶子标的（组对象
@@ -2711,7 +2719,7 @@ window.__ModuleLoader__.load({
           },
         })
 
-      const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || Object.prototype.hasOwnProperty.call(draft, 'todoSync') || Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges')
+      const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges')
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
