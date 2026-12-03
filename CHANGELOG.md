@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.2 (2026-12-04)
+
+**feat(ops)：侧边栏 LLM 任务操作面补上整块开关 `ops.enabled`，关掉后不枚举宿主、不发 token、面板整块收起。**
+
+- **配置面**：`Config` 新增 `ops: z.object({ enabled: z.boolean().default(true).volatile() }).default({})`，与 `download` / `toolGloss` 同构。三处同步齐全（schema 叶子 `.volatile()` + `DEFAULT_CONFIG.ops = { enabled: true }` + `apply()` 里 `flatSection('ops', DEFAULT_CONFIG.ops)` 解包），所以设置页改完立即热生效，老 profile 零迁移。
+- **`GET /ops/providers`**：`ops.enabled !== true` 时早退，直接报 `{ok:true, disabled:true, providers:[], default:{provider:'',model:''}, configured:{…}}`，且**不再打宿主 `llm.listProviders()`**（省一次宿主调用）。正常路径新增显式 `disabled:false`，让客户端区分「没配服务」和「整块关了」两种空下拉。
+- **`POST /ops`**：新增 `forbidden()`（`error.statusCode = 403`），门只卡在三个花 token 的动作上 —— `refine` / `mutate` / `ask` 一律 403 并回可读文案；`validate` 是纯本地零 token 的板面体检，照常 200，不因开关被封。
+- **客户端**：`fetchOpsProviders()` 透出 `disabled`；`LlmOpsBlock` 新增 `off` 状态，在全部 hooks 之后 `if (off) return null` 整块不渲染（而不是摆一排点了就报错的按钮，也不是给一个空白下拉）。
+- **默认模型口径不变**：仍只走 `assistant.*` 与宿主 `agentDefaultModel.currentSelection()`，本开关不提供 `defaultProvider/defaultModel` 覆盖 —— 计划里的这两个字段由宿主模型选择器承担，避免插件里长出第二套模型配置面（与 rc.3 已实现的 providers 逻辑一致，属口径收敛而非删功能）。
+- **测试**：`test/ops.test.mjs` 新增开关用例（providers 报 `disabled:true` 且 `listProviders` 调用数为 0、三动作 403、validate 200）并在原 providers 用例补 `disabled===false`；`test/client.test.mjs` 补 disabled 透出 / `setOff` 早退 / hook 顺序断言。`npm test` **234 pass / 0 fail**，零回归。
+
+
 ## 0.7.1 (2026-12-04)
 
 **fix(ops)：同回合被合并的重大变更也要告知客户端，否则面板 wake 与 R4 提醒还是会在队列里各留一条。**

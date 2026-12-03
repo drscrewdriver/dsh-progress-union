@@ -93,6 +93,10 @@ export const Config = z.object({
   }).default({}),
   // v0.7.0 R4：任务板重大（结构性）变更提醒落输入队列。
   notifyMajorChanges: z.boolean().default(true).volatile(),
+  // v0.7.0 R3：侧边栏 LLM 任务操作面（整块开关；默认模型仍走 assistant.* 与宿主默认）。
+  ops: z.object({
+    enabled: z.boolean().default(true).volatile(),
+  }).default({}),
 })
 
 // —— 路由与存储标识 ——
@@ -1481,6 +1485,9 @@ const DEFAULT_CONFIG = {
   },
   // v0.7.0 R4：任务板结构性变更（add/remove/order）提醒落输入队列；关掉则完全不插队。
   notifyMajorChanges: true,
+  // v0.7.0 R3：侧边栏 LLM 任务操作块。enabled=false 时 providers 面报 disabled、
+  //   POST /ops 直接 403，客户端整块收起（不依赖 assistant 是否已配）。
+  ops: { enabled: true },
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -1625,6 +1632,7 @@ export async function apply(ctx, config) {
   }
   Object.defineProperty(cfg, 'download', { get: flatSection('download', DEFAULT_CONFIG.download), configurable: true, enumerable: true })
   Object.defineProperty(cfg, 'toolGloss', { get: flatSection('toolGloss', DEFAULT_CONFIG.toolGloss), configurable: true, enumerable: true })
+  Object.defineProperty(cfg, 'ops', { get: flatSection('ops', DEFAULT_CONFIG.ops), configurable: true, enumerable: true })
   const majorRaw = config && typeof config === 'object' ? config.notifyMajorChanges : undefined
   Object.defineProperty(cfg, 'notifyMajorChanges', {
     get: () => readVolatile(majorRaw, DEFAULT_CONFIG.notifyMajorChanges),
@@ -3251,6 +3259,18 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   // 再读 agentDefaultModel.currentSelection() 拿宿主当前选择。服务缺失就空数组，
   // 面板据此隐藏下拉（而不是报错）。
   async function opsProviders() {
+    const a0 = liveAssistant()
+    // ops.enabled=false：整块开关关掉。不再去枚举宿主 provider（省一次宿主调用），
+    // 直接报 disabled，客户端据此把操作块整体收起（而不是报错）。
+    if (cfg.ops.enabled !== true) {
+      return {
+        ok: true,
+        disabled: true,
+        providers: [],
+        default: { provider: '', model: '' },
+        configured: { mode: String(a0.mode || ''), provider: String(a0.provider || ''), model: String(a0.model || '') },
+      }
+    }
     const providers = []
     const src = ctx.llm && typeof ctx.llm.listProviders === 'function' ? ctx.llm : llm
     try {
@@ -3274,6 +3294,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const sel = isObject(selection) ? { provider: String(selection.provider ?? ''), model: String(selection.model ?? '') } : { provider: '', model: '' }
     return {
       ok: true,
+      disabled: false,
       providers,
       default: sel.provider && sel.model ? sel : { provider: String(a.provider || ''), model: String(a.model || '') },
       configured: { mode: String(a.mode || ''), provider: String(a.provider || ''), model: String(a.model || '') },
@@ -3368,11 +3389,19 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     throw error
   }
 
+  function forbidden(message) {
+    const error = new Error(message)
+    error.statusCode = 403
+    throw error
+  }
+
   async function runOps(body) {
     const sessionId = String(body && body.sessionId ? body.sessionId : '')
     if (!sessionId || sessionId.length > 240) badRequest('缺少有效的 sessionId')
     const op = String(body && body.op ? body.op : '').toLowerCase()
     if (!OPS_KINDS.has(op)) badRequest(`未知操作：${op || '(空)'}（可用 refine|mutate|ask|validate）`)
+    // ops.enabled=false 只封花 token 的三个 LLM 动作；validate 是纯本地零 token 的板面体检，照常可用。
+    if (op !== 'validate' && cfg.ops.enabled !== true) forbidden('LLM 任务操作已在设置页关闭（ops.enabled=false）')
     const state = ensureState(sessionId)
     const question = text(body && body.question, 1200) || ''
     const targetId = String(body && body.targetId ? body.targetId : '')

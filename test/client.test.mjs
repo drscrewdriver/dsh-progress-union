@@ -332,6 +332,14 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   // 落盘回执就地刷板，不额外 GET 一次
   assert.match(src, /if \(body\.applied === true && body\.snapshot\) onApplied\(body\.snapshot\)/)
   assert.match(src, /const applyRemoteSnapshot = useCallback\(/)
+  // 宿主侧 ops.enabled=false 时整块收起（不是报错、不是空下拉）
+  assert.match(src, /disabled: !!\(body && body\.disabled === true\)/, 'providers 回执里的 disabled 必须透出来')
+  const blockStart = src.indexOf('function LlmOpsBlock({')
+  const blockEnd = src.indexOf('\n    }\n', blockStart)
+  const block = src.slice(blockStart, blockEnd)
+  assert.match(block, /if \(data\.disabled\) \{[\s\S]*setOff\(true\)/, 'disabled 必须先于 setProviders 短路')
+  assert.match(block, /if \(off\) return null/, '开关关掉时整个操作块不渲染')
+  assert.ok(block.indexOf('if (off) return null') > block.indexOf('useEffect('), '早退必须在全部 hooks 之后，不破坏 hook 顺序')
 })
 
 test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {

@@ -92,6 +92,7 @@ test('providers：llm.listProviders 有值就列出来；服务缺失退回空�
   const res = await callRoute(harness, `${OPS}/providers`, { method: 'GET', url: `${OPS}/providers`, headers: {} })
   const json = res.json()
   assert.equal(json.ok, true)
+  assert.equal(json.disabled, false, '默认开关下 providers 必须报 disabled=false')
   assert.deepEqual(json.providers.map((p) => p.id), ['local', 'other'])
   assert.deepEqual(json.providers[0].models.map((m) => m.id), ['qwen', 'deepseek'])
   assert.equal(json.default.provider, 'local', '无宿主默认选择时退回设置页')
@@ -103,6 +104,29 @@ test('providers：llm.listProviders 有值就列出来；服务缺失退回空�
 
   const wrong = await callRoute(harness, `${OPS}/providers`, { method: 'POST', url: `${OPS}/providers`, headers: {} })
   assert.equal(wrong.status, 405)
+})
+
+test('ops.enabled=false：providers 报 disabled 且不枚举宿主、refine/mutate/ask 一律 403，validate 照常可用', async () => {
+  let listed = 0
+  const harness = await booted({
+    config: { ops: { enabled: false } },
+    providers: [{ id: 'local', models: ['qwen'] }],
+  })
+  const src = harness.ctx.get('llm')
+  const origin = src.listProviders
+  src.listProviders = async () => { listed += 1; return origin() }
+  const prov = (await callRoute(harness, `${OPS}/providers`, { method: 'GET', url: `${OPS}/providers`, headers: {} })).json()
+  assert.equal(prov.disabled, true, '开关关掉必须告知客户端，而不是只给空数组')
+  assert.deepEqual(prov.providers, [])
+  assert.equal(listed, 0, '关了就不再打宿主 listProviders')
+  for (const op of ['refine', 'mutate', 'ask']) {
+    const r = await ops(harness, { sessionId: SESSION, op, question: '拆一下' })
+    assert.equal(r.status, 403, `${op} 在 ops.enabled=false 时必须 403`)
+    assert.match(r.json.error, /关闭|ops\.enabled/)
+  }
+  const v = await ops(harness, { sessionId: SESSION, op: 'validate' })
+  assert.equal(v.status, 200, 'validate 是零 token 的本地体检，不被开关封掉')
+  assert.equal(v.json.ok, true)
 })
 
 // ── /ops validate：本地活，不进 LLM ────────────────────────────────────

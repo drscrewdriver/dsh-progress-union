@@ -268,7 +268,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（233 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（234 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）
@@ -307,6 +307,8 @@ npm test   # node --test test/*.test.mjs（233 用例，纯 mock ctx，无需宿
 - **校验**：`validateBoard` 纯本地跑，一次 token 都不花；硬错（项数 >60、缺/过长 title、status 非枚举、percent 越界、`done` 但 pct≠100）与 warnings（空板、重复 title、多 doing）分档显示。
 
 选模型口径同 prime-memory：`GET /ops/providers` 读宿主 `llm.listProviders()` 与默认模型选择，宿主没给服务时退回设置页里的 `assistant.provider/model`（下拉显示「沿用设置页」），不报错。落盘走同一条 `callAssistant → parseProposal → applyChanges(origin:'ops')` 通道：改动截 8 条、未知 id 与空 title 丢弃、模型答非 JSON 返 502 且**板 revision 不动**、未配置模型返 400。`origin:'ops'` 不算「主模型刚刚同过步」，催办计时不被侧边栏操作抹平。
+
+**整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `validate` 照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关。该键与 `download.*` / `toolGloss.*` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全，设置页改完即生效，老 profile 零迁移。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
 
 ## 重大变更落输入队列（v0.7.0）
 

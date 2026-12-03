@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.1"; /* ladder:ver */
+  var STAR_VERSION = "0.7.2"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -1599,6 +1599,8 @@ window.__ModuleLoader__.load({
       return {
         providers: body && Array.isArray(body.providers) ? body.providers : [],
         default: body && body.default ? body.default : null,
+        // 宿主侧 ops.enabled=false 时的整块开关信号（旧版回执没这个字段 = 未关）。
+        disabled: !!(body && body.disabled === true),
       }
     }
 
@@ -1632,12 +1634,17 @@ window.__ModuleLoader__.load({
       const [question, setQuestion] = useState('')
       const [busy, setBusy] = useState('')
       const [out, setOut] = useState(null)
+      const [off, setOff] = useState(false)
 
       useEffect(() => {
         let alive = true
         fetchOpsProviders()
           .then((data) => {
             if (!alive) return
+            if (data.disabled) {
+              setOff(true)
+              return
+            }
             setProviders(data.providers)
             const d = data.default || {}
             if (d.provider) setProvider(String(d.provider))
@@ -1688,6 +1695,8 @@ window.__ModuleLoader__.load({
           setBusy('')
         }
       }
+
+      if (off) return null
 
       return h(
         'section',
