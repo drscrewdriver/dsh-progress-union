@@ -24,7 +24,7 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
-  pickRestoreTarget, truncateArchive, pruneArchives,
+  pickRestoreTarget, truncateArchive, pruneArchives, isArchive,
 } from './archive.js'
 
 // 设置页可见性：0.1.7+ 宿主把 composition entry 当设置节，直接按导出的 Config
@@ -236,6 +236,8 @@ function emptyState(sessionId) {
     // v0.6.0：会话归档（版号 / 最近一次归档失败原因；只回显，不阻断板）
     archiveSeq: 0,
     archiveError: '',
+    // v0.6.2：冷启动从归档回灌的痕迹（null=自建板；读取处一律 isObject 判空，老记录零迁移）
+    restoredFrom: null,
   }
 }
 
@@ -259,6 +261,54 @@ function emptyGoal() {
 
 function newItemId() {
   return `p_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`
+}
+
+/**
+ * v0.6.2：从归档 head 回灌板（纯函数，不碰 I/O）。
+ * 触发条件：板为空，或归档 revision 比 KV 新——归档是 200ms 去抖写的，无条件覆盖会把板往回拽。
+ * revision 取 max(state, archive)：版本号是用户可见的连续性指标，必须单调，绝不回到 0。
+ */
+export function mergeArchiveIntoState(state, archive, atMs = Date.now()) {
+  if (!isObject(state) || !isArchive(archive)) return { adopted: false, reason: 'invalid' }
+  const items = Array.isArray(archive.board && archive.board.items) ? archive.board.items : []
+  if (items.length === 0) return { adopted: false, reason: 'empty-archive' }
+  const archiveRev = Math.trunc(Number(archive.revision) || 0)
+  const stateRev = Math.trunc(Number(state.revision) || 0)
+  const emptyBoard = !Array.isArray(state.items) || state.items.length === 0
+  if (!emptyBoard && archiveRev <= stateRev) return { adopted: false, reason: 'kv-newer' }
+  const seqBase = Math.max(0, ...state.items.map((i) => Math.trunc(Number(i.order) || 0))) + 1
+  state.items = items.map((item, index) => ({
+    id: String(item.id || '') || newItemId(),
+    title: String(item.title || '').slice(0, MAX_TITLE),
+    status: STATUSES.has(item.status) ? item.status : 'todo',
+    percent: Math.max(0, Math.min(100, Math.trunc(Number(item.percent) || 0))),
+    current: String(item.current || '').slice(0, MAX_TEXT),
+    next: String(item.next || '').slice(0, MAX_TEXT),
+    approach: '',
+    note: '',
+    order: Number.isSafeInteger(item.order) ? item.order : seqBase + index,
+    unit: typeof item.unit === 'string' ? item.unit : '',
+    targetTurns: Math.max(1, Math.trunc(Number(item.targetTurns) || 2)),
+    closedAt: Math.max(0, Math.trunc(Number(item.closedAt) || 0)),
+    startedTurn: 0,
+    updatedAt: Math.trunc(Number(archive.at) || atMs),
+  }))
+  // 归档只可能由「板已开」的会话写出（captureArchive 有 enabled 前置），所以接续时一并接续开关；
+  // 否则冷启动后板有任务却静默（kickoff 被 isEnabled 挡住），用户仍要手动开板。
+  if (archive.board && archive.board.enabled === true) state.enabled = true
+  state.revision = Math.max(stateRev, archiveRev)
+  state.userRevision = Math.max(Math.trunc(Number(state.userRevision) || 0), state.revision)
+  state.agentSeenRevision = state.revision
+  state.updatedAt = Math.trunc(Number(archive.at) || atMs)
+  state.restoredFrom = {
+    seq: Math.trunc(Number(archive.seq) || 0),
+    revision: archiveRev,
+    at: Math.trunc(Number(archive.at) || atMs),
+    reason: String(archive.reason || ''),
+    degraded: false,
+    items: state.items.length,
+  }
+  return { adopted: true, reason: emptyBoard ? 'empty-board' : 'archive-newer', seq: state.restoredFrom.seq, revision: state.revision }
 }
 
 function summarize(items) {
@@ -1097,6 +1147,7 @@ export async function apply(ctx, config) {
     if (!Number.isSafeInteger(state.archiveSeq) || state.archiveSeq < 0) state.archiveSeq = 0
     if (typeof state.archiveError !== 'string') state.archiveError = ''
     if (typeof state.enabled !== 'boolean') state.enabled = false
+    if (!isObject(state.restoredFrom)) state.restoredFrom = null
     if (state.todoMirror !== null && !isObject(state.todoMirror)) state.todoMirror = null
     if (!isObject(state.goal)) state.goal = emptyGoal()
     else {
@@ -1110,6 +1161,7 @@ export async function apply(ctx, config) {
       if (typeof g.objective !== 'string') g.objective = ''
       if (typeof g.id !== 'string' || !g.id) g.id = newGoalId()
     }
+    hydrateOnce(sessionId)
     return state
   }
 
@@ -1125,6 +1177,38 @@ export async function apply(ctx, config) {
         storageError = `进度保存失败，改动可能只在内存中：${error instanceof Error ? error.message : String(error)}`
       })
     return writeChain
+  }
+
+  // —— v0.6.2：冷启动从会话归档回灌板 ——
+  // ensureState() 是全部读/写路径的唯一建态入口，在这里接线一次就覆盖快照/锚点/HTTP 路由。
+  // hydrated 保证每会话每进程只读一次盘（快照轮询很密，回灌不能当热点）。
+  const hydrated = new Set() // sessionId -> 已尝试过归档回灌（含「没有归档」）
+  const restoredNudged = new Set() // sessionId -> 本进程已就恢复态催办过（同进程只催一次）
+
+  function hydrateOnce(sessionId) {
+    if (hydrated.has(sessionId)) return
+    hydrated.add(sessionId)
+    if (cfg.archiveEnabled === false) return
+    const state = states.get(sessionId)
+    if (!state) return
+    try {
+      const loaded = loadLatestArchive(sessionId) // head → head-1，已有 degraded 语义
+      if (!loaded || !loaded.archive) return
+      const res = mergeArchiveIntoState(state, loaded.archive, now())
+      if (!res.adopted) return
+      if (loaded.degraded === true) state.restoredFrom.degraded = true
+      state.archiveSeq = Math.max(Math.trunc(Number(state.archiveSeq) || 0), state.restoredFrom.seq)
+      void persist(sessionId) // 回灌必须立刻落盘，否则下次重启又走一遍
+      // 归档视图缓存同步，避免面板/锚点读到空
+      archiveHeadCache.set(sessionId, {
+        seq: state.restoredFrom.seq,
+        revision: state.restoredFrom.revision,
+        at: state.restoredFrom.at,
+        reason: state.restoredFrom.reason,
+        handoff: loaded.archive.handoff,
+        degraded: loaded.degraded === true,
+      })
+    } catch (_err) {}
   }
 
   // —— v0.3.0：官方 todo 镜像 + 冲突裁决（全在 apply 闭包内，共享 states/cfg）——
@@ -1308,6 +1392,8 @@ export async function apply(ctx, config) {
       updatedAt: state.updatedAt,
       persistent: Boolean(unit) && !storageError.includes('失败'),
       storageError: storageError || null,
+      // v0.6.2：恢复来源（null=自建板）；面板据此区分「接续板」与「新板」
+      restoredFrom: isObject(state.restoredFrom) ? { ...state.restoredFrom } : null,
       items,
       summary: summarize(items),
       // v0.3.0：官方 todo 同步状态回声
@@ -2041,8 +2127,20 @@ ${lines.join('\n')}
   }
 
   function kickoffContext(sessionId) {
-    if (!isEnabled(sessionId)) return ''
-    const state = states.get(sessionId)
+    // 走 ensureState 而不是 states.get：模型请求可能早于面板轮询，冷启动回灌必须在这里也能发生，
+    // 否则重启后第一轮模型看到的是「板为空」——正是 0.6.2 要修的那个假象。
+    const state = ensureState(sessionId)
+    if (state.enabled !== true) return ''
+    // v0.6.2：接续板优先于「当前为空」——冷启动回灌过的板必须先对账，绝不从 0 重建。
+    const restored = state && isObject(state.restoredFrom) ? state.restoredFrom : null
+    if (restored && state.items.length > 0 && !restoredNudged.has(sessionId)) {
+      restoredNudged.add(sessionId)
+      const at = new Date(Number(restored.at) || now())
+      const hhmm = String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0')
+      return `<progress-board-kickoff>
+进度板已从上一版会话归档接续（归档 v${restored.seq} · rev ${restored.revision} · ${hhmm}，共 ${state.items.length} 项），版本号从 rev ${restored.revision} 继续，**不要从 0 重建计划**。本回合第一个工具调用仍是 progress_update：先按板上现状对账（完成的标 done、在做的改 current、已作废的移除），再动手；不是新任务就传 changes=[] 确认。
+</progress-board-kickoff>`
+    }
     if (!state || state.items.length === 0) {
       return `<progress-board-kickoff>
 进度板已启用但当前为空。本回合的第一个工具调用必须是 progress_update：先建立 2–5 个扁平任务（第一项设为 doing，current 写正在做什么），然后再调用其他工具或开始实现。
@@ -3454,6 +3552,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       const result = writeArchiveVersion(dir, entry)
       state.archiveSeq = result.seq
       state.archiveError = ''
+      // v0.6.2：归档序号属于板状态的一部分；不落盘重启后就会和 index.headSeq 对不上。
+      void persist(sid)
       archiveMemoOf(sid).lastSeq = result.seq
       archiveHeadCache.set(sid, { seq: result.seq, revision: entry.revision, at: entry.at, reason: entry.reason, handoff: entry.handoff, degraded: false })
       return result
@@ -3530,7 +3630,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /** <progress_resume> 注入块（模型侧一次性；/progress-resume 命令复用同一渲染）。 */
-  function renderResumeBlock(loaded) {
+  function renderResumeBlock(loaded, state) {
     const archive = loaded && loaded.archive
     if (!archive) return ''
     const h = isObject(archive.handoff) ? archive.handoff : {}
@@ -3548,6 +3648,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (Array.isArray(h.doneSoFar) && h.doneSoFar.length) lines.push('已确认/已完成：' + h.doneSoFar.slice(0, 5).join('；'))
     if (Array.isArray(h.filesTouched) && h.filesTouched.length) lines.push('涉及文件：' + h.filesTouched.slice(0, 8).join('、'))
     if (Array.isArray(h.openUnits) && h.openUnits.length) lines.push('未闭合单元：' + h.openUnits.slice(0, 5).map((u) => String(u.title || '') + '（' + (Number(u.overTurns) || 0) + ' turn 未闭合）').join('；'))
+    const restored = isObject(state && state.restoredFrom) ? state.restoredFrom : null
+    if (restored) lines.push('板已按本归档回灌（rev ' + String(restored.revision) + ' · ' + String(restored.items || 0) + ' 项），直接沿用，勿从 0 重建。')
     lines.push('恢复说明：以上来自会话归档（非从零重建）；需要完整原文时用 /progress-resume <seq>。')
     lines.push('</progress_resume>')
     return lines.join('\n')
@@ -3560,7 +3662,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!sid || resumeInjected.has(sid)) return ''
     resumeInjected.add(sid)
     try {
-      return renderResumeBlock(loadLatestArchive(sid))
+      return renderResumeBlock(loadLatestArchive(sid), states.get(sid))
     } catch (_err) {
       return ''
     }
@@ -4263,7 +4365,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 const seq = Math.trunc(Number(raw))
                 const archive = dir ? readArchiveVersion(dir, seq) : null
                 if (!archive) return { kind: 'error', text: '找不到 seq=' + String(seq) + ' 的归档' }
-                return { kind: 'success', text: renderResumeBlock({ archive, degraded: !verifyChecksum(archive) }) }
+                return { kind: 'success', text: renderResumeBlock({ archive, degraded: !verifyChecksum(archive) }, states.get(sid)) }
               }
               const loaded = loadLatestArchive(sid)
               if (!loaded.archive) {
@@ -4274,7 +4376,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                     : '本会话还没有归档（板启用后跑一回合即生成）。',
                 }
               }
-              return { kind: 'success', text: renderResumeBlock(loaded) }
+              return { kind: 'success', text: renderResumeBlock(loaded, states.get(sid)) }
             } catch (err) {
               return { kind: 'error', text: err instanceof Error ? err.message : String(err) }
             }

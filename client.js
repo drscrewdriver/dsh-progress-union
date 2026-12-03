@@ -332,6 +332,7 @@ window.__ModuleLoader__.load({
       title: '进度板',
       bsDesc: '任务串联的进度板（不是 better-sidebar 的「任务管理」）',
       subtitle: '你可以直接修改；Agent 只会在下一步读取你改动的那一部分。',
+      sideRestore: '已从归档 v{seq} · rev {revision} 恢复，共 {n} 项',
       live: '实时同步',
       saving: '保存中…',
       loading: '正在读取进度…',
@@ -503,6 +504,7 @@ window.__ModuleLoader__.load({
       title: 'Progress board',
       bsDesc: 'Linked-task progress board (not better-sidebar task manager)',
       subtitle: 'Edit anything directly; the agent reads only the changed part at its next step.',
+      sideRestore: 'Restored from archive v{seq} · rev {revision}, {n} items',
       live: 'Live sync',
       saving: 'Saving…',
       loading: 'Loading progress…',
@@ -706,8 +708,9 @@ window.__ModuleLoader__.load({
         flex: none; padding: 3px 8px; border: 1px solid var(--dsw-alias-border-l1);
         border-radius: 999px; background: var(--dsw-alias-bg-layer-1);
       }
+      /* v0.6.3：负上边距会把用量条顶进上方黄色提示卡的下边框（截图实测 0 间距）。 */
       .pb-side > .pb-usage {
-        margin: -4px 0 12px; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l1);
+        margin: 0 0 12px; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l1);
         border-radius: var(--dsw-radius-md, 8px); background: var(--dsw-alias-bg-layer-1);
       }
       .pb-live { display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; white-space: nowrap; }
@@ -818,7 +821,8 @@ window.__ModuleLoader__.load({
       .pb-footer span { white-space: nowrap; }
       .pb-sep { opacity: .45; }
       .pb-blocked-hint { margin: 0 0 8px; color: var(--dsw-alias-state-warn-primary); font-size: 12px; }
-      .pb-llm { margin: 10px 0 0; padding: 10px 12px; border: 1px solid rgba(217,119,6,.35); border-left: 3px solid #d97706; border-radius: 8px; background: rgba(217,119,6,.06); }
+      /* v0.6.3：提示卡下边距 12，与用量条上边距 0 成对——相邻块最小间距 >= 8px，且不出现负 margin。 */
+      .pb-llm { margin: 10px 0 12px; padding: 10px 12px; border: 1px solid rgba(217,119,6,.35); border-left: 3px solid #d97706; border-radius: 8px; background: rgba(217,119,6,.06); }
       .pb-llm-off { opacity: .92; }
       .pb-llm-title { font-size: 12px; font-weight: 650; }
       .pb-llm-line { margin-top: 4px; font-size: 12px; line-height: 1.5; }
@@ -900,6 +904,12 @@ window.__ModuleLoader__.load({
       .pb-side-title { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
       /* 副标题单独占满整行：窄栏里不再被右侧按钮挤成竖排，而是用到按钮下方的空白铺开 */
       .pb-side-sub { margin: 5px 0 14px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; max-width: none; }
+      /* v0.6.2：接续板来源行（只在 snapshot.restoredFrom 存在时渲染） */
+      .pb-side-restore {
+        margin: 0 0 12px; padding: 6px 9px; border: 1px dashed var(--dsw-alias-border-l1);
+        border-radius: 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.45;
+      }
+      .pb-side > .pb-llm + .pb-side-error { margin-top: 12px; }
       .pb-side-section { margin-top: 15px; }
       .pb-side-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; color: var(--dsw-alias-label-secondary); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
       .pb-side-card { border: 1px solid var(--dsw-alias-border-l1); border-radius: 9px; background: var(--dsw-alias-bg-layer-1); padding: 9px 10px; }
@@ -2474,6 +2484,16 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('p', { className: 'pb-side-sub' }, t('subtitle')),
+          snapshot?.restoredFrom
+            ? h(
+                'div',
+                { className: 'pb-side-restore' },
+                t('sideRestore')
+                  .replace('{seq}', String(snapshot.restoredFrom.seq))
+                  .replace('{revision}', String(snapshot.restoredFrom.revision))
+                  .replace('{n}', String(snapshot.restoredFrom.items || 0)),
+              )
+            : null,
           readError ? h('div', { className: 'pb-side-error' }, `${t('readError')}${readError}`) : null,
           h(LlmAssistNotice, { assistant: snapshot?.assistant, t: props.t }),
           actionError ? h('div', { className: 'pb-side-error' }, `${t('saveError')}${actionError}`) : null,
