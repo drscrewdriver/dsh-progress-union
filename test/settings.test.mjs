@@ -118,15 +118,44 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
   assert.match(src, /\(buckets\[group\] \|\| observer\)\[key\]/, 'readField 必须走组查表取值')
   // 保存通道也得把新组写回去（不写 = 拨了开关但从未落盘，看着像“配置不下发”）。
   for (const line of [
-    "await commit('download', { ...download, ...draft.download })",
-    "await commit('toolGloss', { ...toolGloss, ...draft.toolGloss })",
-    "await commit('ops', { ...ops, ...draft.ops })",
+    "const canMutate = () => Boolean(scope) && typeof scope.mutate === 'function'",
+    'const writeOps = async (ops) => {',
+    "if (canMutate()) return void writeOps([{ op: 'set', path: [group, key], value: next }])",
+    "await writeOps(keys.map((key) => ({ op: 'set', path: [group, key], value: draft[group][key] })))",
   ]) {
-    assert.ok(src.includes(line), `flush() 未提交新组：${line}`)
+    assert.ok(src.includes(line), `写面缺少叶路径接线：${line}`)
+  }
+  for (const dead of [
+    "await commit('ops', { ...ops, ...draft.ops })",
+    "await commit('download', { ...download, ...draft.download })",
+    "await commit('assistant', { ...assistant, ...draft.assistant })",
+  ]) {
+    assert.ok(!src.includes(dead), `嵌套组不得再整对象铺回（会被 settings/rejected 拒）：${dead}`)
   }
   // 双语齐（本插件只注册 zh/en，其余语种按设计回退英文）
   assert.equal((src.match(/setOpsEnabled:/g) || []).length, 2, 'setOpsEnabled 需 zh/en 两份')
   assert.equal((src.match(/setDlEnabled:/g) || []).length, 2, 'setDlEnabled 需 zh/en 两份')
+})
+
+/**
+ * v0.7.6 真机回灌：设置卡此前把嵌套组整对象铺回（scope.set('ops', {...})），
+ * 而宿主 ConfigForm.set 只接受顶层标量、Config 的 volatile 又是逐叶子标的，
+ * 于是每一次组写都被 settings/rejected 拒（Config field "ops" is not volatile）。
+ * 这条把“设置卡实际写的每条路径 ∈ volatile 叶子”钉成回归闸。
+ */
+test('设置卡：每条写路径必须是 Config 里的 volatile 叶子', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const leaves = volatileLeaves(Config)
+  const paths = new Set()
+  for (const m of src.matchAll(/(?:switchInput|segmentInput)\('(\w+)',\s*\w+,\s*'(\w+)'/g)) paths.add(`${m[1]}.${m[2]}`)
+  for (const m of src.matchAll(/(?:numberInput|textInput|secretInput)\('(\w+)',\s*'(\w+)'/g)) paths.add(`${m[1]}.${m[2]}`)
+  for (const m of src.matchAll(/void commit\('(\w+)'/g)) paths.add(m[1])
+  assert.ok(paths.size >= 24, `扫到的写路径只有 ${paths.size} 条，正则可能失效`)
+  for (const p of [...paths].sort()) {
+    assert.ok(p in leaves, `设置卡要写 ${p}，但 Config 里没这个键`)
+    assert.equal(leaves[p], true, `设置卡要写 ${p}，但它不是 volatile 叶子 → 宿主 settings/rejected`)
+  }
 })
 
 test('ops 块开关位定期重探，不钉在首帧（热生效无需重挂载）', () => {

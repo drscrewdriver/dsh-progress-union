@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.5"; /* ladder:ver */
+  var STAR_VERSION = "0.7.6"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -204,7 +204,7 @@ window.__ModuleLoader__.load({
       window.dispatchEvent(new CustomEvent(PROGRESS_EVENT, { detail: { sessionId, snapshot } }))
     }
 
-    // 辅助 LLM 的配置面不在客户端：宿主设置页（设置 → 插件 → dsh-progress-union）
+    // 辅助 LLM 的配置面不在客户端：宿主设置页（设置 → 进度板）
     // 按插件导出的 Config 逐叶子 .volatile() 自动生成表单，本面板只做只读状态展示。
 
     /*
@@ -420,7 +420,7 @@ window.__ModuleLoader__.load({
       llmOn: '已启用',
       llmOff: '未启用：观察者为规则版（零 LLM 费用）。启用后由辅助模型管理任务槽位、产出续轮建议。',
       llmAuto: '，自动落地',
-      llmHint: '配置在「设置 → 插件 → dsh-progress-union」：mode 选 registered 复用 Settings→模型 里的 provider/model（走宿主，免密钥），或 direct 直连自建 OpenAI 兼容端点。仅滞后时触发，每回合至多一次。助手可增删改槽位并产出轮次草案（仅供参考），判断权归主模型。',
+      llmHint: '配置在「设置 → 进度板」：mode 选 registered 复用 Settings→模型 里的 provider/model（走宿主，免密钥），或 direct 直连自建 OpenAI 兼容端点。仅滞后时触发，每回合至多一次。助手可增删改槽位并产出轮次草案（仅供参考），判断权归主模型。',
       llmSettingsHint: '在设置页修改',
       // v0.7.0 R3：侧边栏「LLM 操作」小块（就地写回本板，不新开顶级标签）
       opsTitle: 'LLM 操作',
@@ -637,7 +637,7 @@ window.__ModuleLoader__.load({
       llmOn: 'Enabled',
       llmOff: 'Disabled: the observer is rule-based (zero LLM cost). When enabled, the assistant manages task slots and produces round suggestions.',
       llmAuto: ', auto-applied',
-      llmHint: 'Configure in Settings → Plugins → dsh-progress-union: set mode=registered to reuse a provider/model from Settings → Models (via host, no API key), or mode=direct for a self-hosted OpenAI-compatible endpoint. Triggered only while overdue, at most once per turn. The assistant may add/edit/remove slots and emit round suggestions (advice only); the main model decides.',
+      llmHint: 'Configure in Settings → Progress board: set mode=registered to reuse a provider/model from Settings → Models (via host, no API key), or mode=direct for a self-hosted OpenAI-compatible endpoint. Triggered only while overdue, at most once per turn. The assistant may add/edit/remove slots and emit round suggestions (advice only); the main model decides.',
       llmSettingsHint: 'Change in Settings',
       // v0.7.0 R3: in-panel "LLM actions" block (writes back here, no new top-level tab)
       opsTitle: 'LLM actions',
@@ -2300,7 +2300,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // 只读状态行：配置面归宿主设置页（设置 → 插件 → dsh-progress-union），
+    // 只读状态行：配置面归宿主设置页（设置 → 进度板），  
     // 侧边栏不再放编辑表单（避免两处写同一命名空间）。
     function LlmAssistNotice(props) {
       const t = makeT(props)
@@ -2592,7 +2592,37 @@ window.__ModuleLoader__.load({
       const setDraftField = (group, key, v) => setDraft((prev) => ({ ...prev, [group]: { ...(prev[group] || {}), [key]: v } }))
       const dirtyKeys = (group) => Object.keys(draft[group] || {})
 
+      // 宿主 ConfigForm 的写面（0.2.2 实证）：`set(field, value)` 只支持**顶层标量**
+      // —— 它把 path 拼成单段 [field]，而 Config 的 volatile 是逐叶子标的（组对象
+      // 本身没标），于是整对象写嵌套组一律被 settings/rejected 挡掉：
+      //   Config field "ops" is not volatile
+      // 症状就是“拨了开关→保存失败→值不落盘”（0.7.5 真机实测）。嵌套组必须走
+      // scope.mutate 的多段 path；顺带也避免把整组铺回去——assistant 里有
+      // role('secret') 的 apiKey，前端只拿到脱敏后的值，整对象写回会抹掉真密钥。
+      const canMutate = () => Boolean(scope) && typeof scope.mutate === 'function'
+      const writeOps = async (ops) => {
+        if (!scope) {
+          setStatus(t('setNoScope'))
+          return false
+        }
+        if (!writable) {
+          setStatus(t('setReadOnly'))
+          return false
+        }
+        setBusy(true)
+        try {
+          const ok = await scope.mutate(ops)
+          setStatus(ok === false ? t('setFailed') : t('setSaved'))
+          return ok !== false
+        } catch (_error) {
+          setStatus(t('setFailed'))
+          return false
+        } finally {
+          setBusy(false)
+        }
+      }
       const commit = async (group, patch) => {
+        if (canMutate()) return writeOps([{ op: 'set', path: [group], value: patch }])
         if (!scope) {
           setStatus(t('setNoScope'))
           return false
@@ -2613,20 +2643,21 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }
-      const commitNow = (group, base, key, next) => void commit(group, { ...base, [key]: next })
+      // 单字段落盘：有 mutate 就只写这一条 path，老宿主才退回整组铺回。
+      const commitNow = (group, base, key, next) => {
+        if (canMutate()) return void writeOps([{ op: 'set', path: [group, key], value: next }])
+        return void commit(group, { ...(base || {}), [key]: next })
+      }
       const flush = async () => {
-        const aKeys = dirtyKeys('assistant')
-        const oKeys = dirtyKeys('observer')
-        const todoKeys = dirtyKeys('todo')
-        const dlKeys = dirtyKeys('download')
-        const glossKeys = dirtyKeys('toolGloss')
-        const opsKeys = dirtyKeys('ops')
-        if (aKeys.length) await commit('assistant', { ...assistant, ...draft.assistant })
-        if (oKeys.length) await commit('observer', { ...observer, ...draft.observer })
-        if (todoKeys.length) await commit('todo', { ...todo, ...draft.todo })
-        if (dlKeys.length) await commit('download', { ...download, ...draft.download })
-        if (glossKeys.length) await commit('toolGloss', { ...toolGloss, ...draft.toolGloss })
-        if (opsKeys.length) await commit('ops', { ...ops, ...draft.ops })
+        for (const group of ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops']) {
+          const keys = dirtyKeys(group)
+          if (!keys.length) continue
+          if (canMutate()) {
+            await writeOps(keys.map((key) => ({ op: 'set', path: [group, key], value: draft[group][key] })))
+          } else {
+            await commit(group, { ...(buckets[group] || {}), ...draft[group] })
+          }
+        }
         setDraft({})
       }
 

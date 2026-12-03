@@ -2,6 +2,24 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.6 (2026-12-04)
+
+**fix(settings)：设置卡的嵌套组改走 `scope.mutate` 叶路径 —— 此前每一次组写都被宿主拒收。**
+
+真机回灌（沙箱宿主 0.2.2-rc.5 + dsh-progress-union 0.7.5）：拿新上的「LLM 操作与队列提醒」卡拨 `ops.enabled` 关，UI 直接报「**有未保存的改动**」+「**保存失败**」；抓同源请求：
+
+```
+POST api/settings/mutate  {"ns":"progress-union","ops":[{"op":"set","path":["ops"],"value":{"enabled":false}}],"expectedRevision":0}
+→ {"result":{"ok":false,"error":{"code":"settings/rejected","message":"Config field \"ops\" is not volatile"}}}
+```
+
+查宿主 `@deepseek-ai/dsh-settings`：`isVolatilePath(schema, path)` 从根节点逐段下钻，`path:["ops"]` 要的是 **`ops` 这个对象自己**带 volatile，而本插件（按宿主表单生成的规则）只在**叶子上**标 `.volatile()`；再看客户端 `config-form.ts` —— `set(field, value)` 写死 `path: [field]` 单段，注释也明说 field 是 “scalar field inside the namespace section”。两条合起来：**嵌套组永远写不进去**。也就是说这个缺陷从设置卡上线那天起就存在，`assistant` / `observer` / `todo` 三组的开关和分段控件同样是“拨得动、落不了盘”（`notifyMajorChanges` / `todoSync` 这类顶层标量不受影响）。用户能真正把配置写进去一直是靠 profile 的 `cordis.patch.yml`，所以从未暴露。
+
+- **新增 `writeOps(ops)`**：走 `scope.mutate` 的多段 path，`commitNow` 只写 `[…, key]` 这一条叶子，`flush()` 把草稿里的脏键一次原子提交；老宿主没有 `mutate` 句柄时才退回原来的整组 `set`（`canMutate()` 判定）。
+- **顺带堵住一个静默数据丢失**：原来的整组铺回会把 `assistant` 整对象写回去，而 `apiKey` 是 `role('secret')`、前端快照里只有脱敏值 —— 一旦写入成功就会用脱敏串覆盖真密钥。叶路径只写用户真正动过的字段，`mutate` 的注释也正是为这种“视图不完整”的调用方设计的。
+- **文案纠错**：侧边栏 `llmHint` 与实际座位不符（写的是「设置 → 插件 → dsh-progress-union」，实测在「设置 → 进度板」独立分节；bundle 详情页那个座位在本宿主里并不渲染本插件的卡），zh/en 均改为「设置 → 进度板」/ “Settings → Progress board”。
+- **测试**：`test/settings.test.mjs` +1 用例「设置卡：每条写路径必须是 Config 里的 volatile 叶子」——从 client.js 扫出全部 `switchInput/segmentInput/numberInput/textInput/secretInput/commit` 接线（26 条）逐条对照 schema，漏标 volatile 或缺键即红；并把“嵌套组不得再整对象铺回”钉成反向断言。`npm test` **245 pass / 0 fail**（244 → +1），零回归。
+
 ## 0.7.5 (2026-12-04)
 
 **feat(settings)：`ops.enabled` 等 v0.7.0 四组开关第一次有了真正可达的表单入口；ops 操作块不再把开关位钉在首帧。**
