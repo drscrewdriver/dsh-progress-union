@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.7.9 (2026-12-04)
+
+**feat(ops)：校验不再上按钮；LLM 每次回答分「思考 / 输出」两区；输出不符合校验格式一律打回重问（最多三轮）。**
+
+侧边栏「LLM 操作」原来把 `validateBoard` 做成了第四个按钮，但它本质是每次改板都该跑的内部闸门 —— 摆在界面上既误导用户「不点一下就不安全」，又与落盘后的自动体检重复。同时它掩盖了一个更实质的问题：旧 `runOps` 对模型输出是**宽容丢弃**（`opsChanges` 把幽灵 id、空 title、非法 status 一条条滤掉、剩下的照常落盘），于是一次 refine 可能只改半块板，而模型永远收不到「你刚才哪一条不合规」的反馈。本版改成严格闸门：
+
+- **`validateProposal(state, proposal, op)`（纯函数，新增）**：判定模型这一次的输出吃不吃得下 —— 非对象 / 缺 `changes` 数组 / 条目不是对象 / `kind` 非 `add|edit|remove` / `edit|remove` 指认板上没有的 id / `add` 缺 title 或 title 过长 / `edit` 空转 / `status` 非枚举 / `percent` 越界 / `order` 非数字 / 问询没给 `answer`。与 `validateBoard` 分工明确：后者管板数据合不合法，前者管模型输出能不能吃，它的 `errors` 就是打回时要逐条喂回去的话术。
+- **打回重试（`OPS_MAX_ATTEMPTS = 3`）**：`withOpsFeedback` 把逐条原因贴回原提示重新要一次；三轮仍不合规则 **502 且板 revision 一次都不动**（取消半应用）。两条护栏**不**打回：条数超 8 走截断（可部分交付，不为格式多烧一次 token），问询硬塞的 `changes` 直接丢弃。
+- **回答分两区**：三路 system 的输出形状升级为 `{"thinking":"…","changes":[…],"answer":"…"}`；`opsOutcome` 返回 `{think, kind, text}`，面板把 `thinking` 渲染成低一档灰字（`--dsw-alias-label-tertiary`）的思考区（模型没给就整块缺席、不留空框），结论进输出区；回执新增 `thinking` / `attempts` / `validation`。
+- **界面去掉「校验」按钮**：`OPS_ACTIONS` 降为三项（refine/mutate/ask）；体检随每次回答自动跑，**顺利通过时不再占输出区一行**，只在硬错或有提醒时落进结论。`op:"validate"` 路由保留（外部消费者与单测仍在用）。i18n 去掉 `opsValidate`，补 `opsThink` / `opsOut` / `opsRetried`。
+
+门禁：`node --check index.js client.js anchor.js` 绿；`npm test` **253 pass / 0 fail**（较 0.7.8 +7：`validateProposal` 三例、打回重试与 ask 空答打回三例、两区渲染一例）。`ANCHOR_VERSION` 仍为 1（只追加回执字段，不动既有键）。传输失败（宿主报错/超时）不在打回范围内 —— 那不是格式问题，重试只会多花一份 token。
+
 ## 0.7.8 (2026-12-04)
 
 **docs：把 0.7.x 开发期写坏的四句中文注释/文案改回人话（零行为变更）。**

@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.8"; /* ladder:ver */
+  var STAR_VERSION = "0.7.9"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -424,7 +424,7 @@ window.__ModuleLoader__.load({
       llmSettingsHint: '在设置页修改',
       // v0.7.0 R3：侧边栏「LLM 操作」小块（就地写回本板，不新开顶级标签）
       opsTitle: 'LLM 操作',
-      opsHint: '让辅助模型拆分细化、按指令改板、问询或校验；结果直接写回这块板，不会新开标签。',
+      opsHint: '让辅助模型拆分细化、按指令改板或问询；回答分「思考 / 输出」两区，输出不合格会被打回重问。结果直接写回这块板，不会新开标签。',
       opsProvider: '提供方',
       opsModel: '模型',
       opsProviderNone: '沿用设置页',
@@ -432,9 +432,11 @@ window.__ModuleLoader__.load({
       opsRefine: '细化拆分',
       opsMutate: '按指令改板',
       opsAsk: '问询',
-      opsValidate: '校验',
       opsBusy: '处理中…',
       opsNoChanges: '没有可落地的改动',
+      opsThink: '思考',
+      opsOut: '输出',
+      opsRetried: '打回重问了',
       opsValidOk: '校验通过',
       opsValidBad: '校验未通过',
       opsItemsUnit: '项',
@@ -490,7 +492,7 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: '工序句上限（字）',
       setOpsGroup: 'LLM 操作与队列提醒',
       setOpsBadge: '操作',
-      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：提供方不再枚举，细化/改板/问询返回 403；「校验」是零 token 的本地板面体检，照常可用。',
+      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：提供方不再枚举，细化/改板/问询返回 403。板面体检从 v0.7.9 起不再占按钮：它随每次回答自动跑，输出不合格直接打回重问。',
       setOpsEnabled: '开放 LLM 任务操作',
       setNotifyMajor: '结构性变更落输入队列（黄档）',
       setNotifyMajorHint: '增删/重排任务时往队列插一条提醒，让模型先对齐板面；纯状态刷新不触发。',
@@ -641,7 +643,7 @@ window.__ModuleLoader__.load({
       llmSettingsHint: 'Change in Settings',
       // v0.7.0 R3: in-panel "LLM actions" block (writes back here, no new top-level tab)
       opsTitle: 'LLM actions',
-      opsHint: 'Let the helper model refine, apply an instruction, ask or validate. Results write straight back to this board — no new tab.',
+      opsHint: 'Let the helper model refine, apply an instruction or ask. Each reply shows a thinking area and an output area, and non-conforming output is rejected and asked again. Results write straight back to this board — no new tab.',
       opsProvider: 'Provider',
       opsModel: 'Model',
       opsProviderNone: 'Use settings',
@@ -649,9 +651,11 @@ window.__ModuleLoader__.load({
       opsRefine: 'Refine',
       opsMutate: 'Apply',
       opsAsk: 'Ask',
-      opsValidate: 'Validate',
       opsBusy: 'Working…',
       opsNoChanges: 'Nothing to apply',
+      opsThink: 'Thinking',
+      opsOut: 'Output',
+      opsRetried: 'Asked again',
       opsValidOk: 'Board is valid',
       opsValidBad: 'Board has errors',
       opsItemsUnit: 'items',
@@ -707,7 +711,7 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: 'Max gloss length (chars)',
       setOpsGroup: 'LLM actions & queue notices',
       setOpsBadge: 'Actions',
-      setOpsHint: 'Off collapses the sidebar “LLM actions” block: providers stop enumerating and refine/mutate/ask return 403. Validate is a zero-token local check and stays available.',
+      setOpsHint: 'Off collapses the sidebar “LLM actions” block: providers stop enumerating and refine/mutate/ask return 403. The board check no longer needs a button — since v0.7.9 it runs on every reply, and non-conforming output is rejected and asked again.',
       setOpsEnabled: 'Allow LLM board actions',
       setNotifyMajor: 'Route structural changes into the input queue (yellow tier)',
       setNotifyMajorHint: 'Inserts one queue message on add/remove/reorder so the model re-aligns the board; pure status refreshes never trigger it.',
@@ -1077,6 +1081,9 @@ window.__ModuleLoader__.load({
       .pb-ops-out { margin-top: 7px; border-left: 2px solid var(--dsw-alias-brand-primary); padding: 2px 0 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 11px; white-space: pre-wrap; word-break: break-word; }
       .pb-ops-out.bad { border-left-color: var(--dsw-alias-state-error-primary); }
       .pb-ops-out.warn { border-left-color: var(--dsw-alias-state-warn-primary); }
+      .pb-ops-think { margin-top: 7px; border-left: 2px solid var(--dsw-alias-border-l2); padding: 2px 0 2px 7px; }
+      .pb-ops-think-body { color: var(--dsw-alias-label-tertiary); font-size: 10px; white-space: pre-wrap; word-break: break-word; }
+      .pb-ops-area-label { display: block; color: var(--dsw-alias-label-tertiary); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
       @media (max-width: 760px) { .pb-ops-hint { display: none; } }
       @media (max-width: 520px) { .pb-ops-row { flex-direction: column; } }
       .pb-side-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--dsw-alias-border-l1); color: var(--dsw-alias-label-secondary); font-size: 11px; }
@@ -1608,12 +1615,12 @@ window.__ModuleLoader__.load({
 
     // v0.7.0 R3：侧边栏「LLM 操作」小块。选模型口径学 prime-memory——provider/model
     // 两个下拉由 GET /ops/providers 喂（宿主没给 llm 服务时退回「沿用设置页」）。
-    // 四个动作一律 POST /ops，结果就地写回本板（onApplied），不新开顶级标签。
+    // 三个动作一律 POST /ops，结果就地写回本板（onApplied），不新开顶级标签。
+    // v0.7.9：「校验」不再是按钮——板面体检随每次回答自动跑，输出不合格服务端直接打回重问。
     const OPS_ACTIONS = [
       ['refine', 'opsRefine'],
       ['mutate', 'opsMutate'],
       ['ask', 'opsAsk'],
-      ['validate', 'opsValidate'],
     ]
 
     async function postOps(payload) {
@@ -1650,19 +1657,27 @@ window.__ModuleLoader__.load({
       return String(m && typeof m === 'object' ? (m.label || m.id || '') : (m || ''))
     }
 
-    /** 把 /ops 回执压成一小段可读文本 + 档位（ok/warn/bad 只影响左边条颜色）。 */
+    /**
+     * 把 /ops 回执拆成两区：think = 模型给的一句话理由，text = 结论区。
+     * kind 只决定结论区左边条颜色（ok / warn / bad）。
+     * 体检结论不再单独占一个按钮：refine/mutate 回执里的 validation 顺利通过时
+     * 不占输出区，只有硬错或提醒才落进结论；op=validate（仅剩外部/单测在用）依旧给结论。
+     */
     function opsOutcome(t, json) {
-      if (json.op === 'validate') {
-        const v = json.validation || {}
-        const head = `${v.ok ? t('opsValidOk') : t('opsValidBad')} · ${Number(v.count) || 0} ${t('opsItemsUnit')}`
-        const lines = [].concat(v.errors || [], v.warnings || [])
-        return { kind: lines.length ? (v.ok ? 'warn' : 'bad') : 'ok', text: [head].concat(lines).join('\n') }
-      }
+      const think = String(json.thinking || '').trim()
+      const v = json.validation && typeof json.validation === 'object' ? json.validation : null
       const answer = String(json.answer || '').trim()
       const changed = Array.isArray(json.changes) ? json.changes.length : 0
       const notes = [].concat(json.warnings || [])
-      const text = [answer || (changed ? '' : t('opsNoChanges')), notes.join('\n')].filter(Boolean).join('\n')
-      return { kind: notes.length ? 'warn' : 'ok', text }
+      const lines = v ? [].concat(v.errors || [], v.warnings || []) : []
+      const verdict = v && (json.op === 'validate' || v.ok !== true || lines.length > 0)
+        ? `${v.ok ? t('opsValidOk') : t('opsValidBad')} · ${Number(v.count) || 0} ${t('opsItemsUnit')}`
+        : ''
+      const retried = Number(json.attempts) > 1 ? `${t('opsRetried')} ${Number(json.attempts) - 1}` : ''
+      const filler = (answer || changed || json.op === 'validate') ? '' : t('opsNoChanges')
+      const text = [filler, answer, verdict, retried, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
+      const kind = v && v.ok !== true ? 'bad' : (notes.length || lines.length ? 'warn' : 'ok')
+      return { think, kind, text }
     }
 
     function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError }) {
@@ -1825,7 +1840,18 @@ window.__ModuleLoader__.load({
             busy === pair[0] ? t('opsBusy') : t(pair[1]),
           )),
         ),
-        out ? h('div', { className: out.kind === 'ok' ? 'pb-ops-out' : `pb-ops-out ${out.kind}` }, out.text) : null,
+        out && out.think ? h(
+          'div',
+          { className: 'pb-ops-think' },
+          h('span', { className: 'pb-ops-area-label' }, t('opsThink')),
+          h('div', { className: 'pb-ops-think-body' }, out.think),
+        ) : null,
+        out && out.text ? h(
+          'div',
+          { className: out.kind === 'ok' ? 'pb-ops-out' : `pb-ops-out ${out.kind}` },
+          h('span', { className: 'pb-ops-area-label' }, t('opsOut')),
+          out.text,
+        ) : null,
       )
     }
 

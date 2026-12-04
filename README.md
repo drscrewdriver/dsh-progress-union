@@ -303,16 +303,21 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
 
 ## 侧边栏 LLM 任务操作（v0.7.0）
 
-侧边栏板内（AddTask 与页脚之间）多一块「LLM 操作」：provider/model 双下拉 + 输入 + 四个按钮，**不新开顶级标签**。
+侧边栏板内（AddTask 与页脚之间）多一块「LLM 操作」：provider/model 双下拉 + 输入 + **三个按钮**，**不新开顶级标签**。
 
 - **细化拆分**：让辅助模型按板上现状把一个粗项拆成可交付小步（add/edit）。
 - **按指令改板**：一句自然语言翻成 add/edit/remove/`order` 排序。
 - **问询**：只回文本，模型硬塞 `changes` 也不写板。
-- **校验**：`validateBoard` 纯本地跑，一次 token 都不花；硬错（项数 >60、缺/过长 title、status 非枚举、percent 越界、`done` 但 pct≠100）与 warnings（空板、重复 title、多 doing）分档显示。
 
-选模型口径同 prime-memory：`GET /ops/providers` 读宿主 `llm.listProviders()` 与默认模型选择，宿主没给服务时退回设置页里的 `assistant.provider/model`（下拉显示「沿用设置页」），不报错。落盘走同一条 `callAssistant → parseProposal → applyChanges(origin:'ops')` 通道：改动截 8 条、未知 id 与空 title 丢弃、模型答非 JSON 返 502 且**板 revision 不动**、未配置模型返 400。`origin:'ops'` 不算「主模型刚刚同步过」，催办计时不被侧边栏操作抹平。
+**回答分两区（v0.7.9）**：模型这一次的输出形状是 `{"thinking":"…","changes":[…],"answer":"…"}` —— `thinking` 渲染成低一档灰字的**思考区**（`--dsw-alias-label-tertiary`，模型没给就整块缺席、不留空框），`answer` 与改动条数、体检提醒渲染成**输出区**，输出区按 ok/warn/bad 三档取左边条颜色。
 
-**整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `validate` 照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关。该键与 `download.*` / `toolGloss.*` / `notifyMajorChanges` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全。表单入口从 **v0.7.5** 起真的存在（见下一节）；开关关掉时服务端的 403 / `disabled` 判定是即时的，客户端块的隐去靠一次轮询重探（最多 15s），无需重加载页面。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
+**校验不再上按钮（v0.7.9）**：`validateBoard` 是零 token 的纯本地体检，现在**随每次回答自动跑**，结论只在「有硬错或有提醒」时落进输出区，顺利通过时不再占一行。`POST /ops` 的 `op:"validate"` 路由保留给外部消费者与单测。
+
+**输出不合格 → 打回重试（v0.7.9）**：`validateProposal` 先判模型输出吃不吃得下 —— 非对象 / 缺 `changes` 数组 / 条目不是对象 / `kind` 非 `add|edit|remove` / `edit|remove` 指认板上没有的 id / `add` 缺 title 或 title 过长 / `edit` 空转 / `status` 非枚举 / `percent` 越界 / `order` 非数字 / 问询没给 `answer`。任一项不过，就把逐条原因贴回原提示**重新要一次**（`withOpsFeedback`），最多 `OPS_MAX_ATTEMPTS = 3` 轮（一次原始 + 两次打回）；三轮仍不合规则 **502 且板 revision 一次都不动**——不再有「丢弃非法条目、落盘其余」的半应用。两条**不**打回的护栏：条数超 8 走截断（可部分交付，不为格式多烧一次 token），问询硬塞的 `changes` 直接丢弃。回执带 `attempts`，客户端只在 `>1` 时往输出区补一行「打回重问了 N」。
+
+选模型口径同 prime-memory：`GET /ops/providers` 读宿主 `llm.listProviders()` 与默认模型选择，宿主没给服务时退回设置页里的 `assistant.provider/model`（下拉显示「沿用设置页」），不报错。落盘走同一条 `callAssistant → parseProposal → validateProposal → applyChanges(origin:'ops')` 通道：改动截 8 条、非法输出整条打回、未配置模型返 400。`origin:'ops'` 不算「主模型同步过这块板」，催办计时不被侧边栏操作抹平。
+
+**整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true` 且**不再打宿主 `listProviders`**，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `op:"validate"` 这条路由照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关（v0.7.9 后面板上已无此按钮，路由只为外部消费者与单测保留）。该键与 `download.*` / `toolGloss.*` / `notifyMajorChanges` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全。表单入口从 **v0.7.5** 起真的存在（见下一节）；开关关掉时服务端的 403 / `disabled` 判定是即时的，客户端块的隐去靠一次轮询重探（最多 15s），无需重加载页面。默认模型仍只走 `assistant.*` 与宿主当前选择，本开关不提供 `defaultProvider/defaultModel` 覆盖（计划里的那两个字段由宿主选择器承担，避免第二套模型配置面）。
 
 ## 设置页开关（v0.7.5 表单入口，v0.7.6 写面修正，v0.7.7 脏位修正）
 

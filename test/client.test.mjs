@@ -315,11 +315,44 @@ test('rc.3：opsOutcome 对 refine/mutate/ask 只回文本，没落地也不冒�
   assert.equal(warned.text, '只有 1 项在做\n同时 doing 2 项')
 })
 
+test('0.7.9：回执拆「思考 / 输出」两区，体检通过不占输出区，打回次数只在 >1 时出现', () => {
+  const outcome = loadOpsOutcome()
+  const t = (key) => key
+  const clean = outcome(t, {
+    op: 'refine',
+    thinking: '按数据面与展示面拆两步',
+    answer: '已拆成两步',
+    changes: [{ id: 'a' }],
+    warnings: [],
+    attempts: 1,
+    validation: { ok: true, count: 4, errors: [], warnings: [] },
+  })
+  assert.equal(clean.think, '按数据面与展示面拆两步', '思考区拿 thinking 字段')
+  assert.equal(clean.text, '已拆成两步', '体检顺利通过时不再往输出区插一行「校验通过」')
+  assert.equal(clean.kind, 'ok')
+  const retried = outcome(t, { op: 'mutate', answer: '重新给一版', changes: [{ id: 'a' }], warnings: [], attempts: 2 })
+  assert.match(retried.text, /opsRetried 1/, '被打回过一次必须告知用户重问了几轮')
+  const noRetry = outcome(t, { op: 'mutate', answer: '删掉了', changes: [{ id: 'a' }], warnings: [], attempts: 1 })
+  assert.equal(noRetry.text.includes('opsRetried'), false, '一次过的不应多一行噪声')
+  const warned = outcome(t, { op: 'refine', answer: '已落盘', changes: [{ id: 'a' }], warnings: [], attempts: 1, validation: { ok: true, count: 4, errors: [], warnings: ['同时 doing 2 项'] } })
+  assert.equal(warned.kind, 'warn', '体检有提醒 → warn 档，要落进输出区')
+  assert.match(warned.text, /同时 doing 2 项/)
+  const broken = outcome(t, { op: 'refine', answer: '已落盘', changes: [{ id: 'a' }], warnings: [], attempts: 1, validation: { ok: false, count: 61, errors: ['项数 61 超过上限'], warnings: [] } })
+  assert.equal(broken.kind, 'bad')
+  assert.match(broken.text, /opsValidBad/)
+  assert.match(broken.text, /项数 61 超过上限/)
+  const quiet = outcome(t, { op: 'ask', answer: '只有 1 项在做', changes: [], warnings: [] })
+  assert.equal(quiet.think, '', '模型没给 thinking 时思考区整块缺席，不留空框')
+})
+
 test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不动路由面', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   assert.match(src, /fetch\(`\$\{API\}\/ops\/providers`/, 'provider 下拉必须拉宿主面，不在客户端写死')
-  assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '四个动作统一走 POST /ops')
-  assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],\s*\['validate', 'opsValidate'\],/, '恰好四个动作，不多不少')
+  assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '动作统一走 POST /ops')
+  assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],/, '恰好三个动作——v0.7.9 起「校验」不再上按钮')
+  assert.equal(src.includes("['validate', 'opsValidate']"), false, '按钮位不得残留 validate')
+  const server = fs.readFileSync(path.join(path.dirname(clientFile), 'index.js'), 'utf8')
+  assert.ok(server.includes("if (op === 'validate')"), '服务端 validate 路由必须保留（只是面板不再露出）')
   // 不新开顶级标签：只允许在 ProgressSidePanel 里渲染一次，且不能新增任何 tab/slot 注册
   const panelStart = src.indexOf('function ProgressSidePanel(props) {')
   const panelEnd = src.indexOf("inject: ['slots', 'locale'", panelStart)
@@ -340,6 +373,9 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   assert.match(block, /if \(data\.disabled\) \{[\s\S]*setOff\(true\)/, 'disabled 必须先于 setProviders 短路')
   assert.match(block, /if \(off\) return null/, '开关关掉时整个操作块不渲染')
   assert.ok(block.indexOf('if (off) return null') > block.indexOf('useEffect('), '早退必须在全部 hooks 之后，不破坏 hook 顺序')
+  // 两区渲染：思考区只在模型给了 thinking 时出现，不留空框
+  assert.match(block, /out && out\.think \? h\(\s*'div',\s*\{ className: 'pb-ops-think' \}/, '思考区挂在输出区之前')
+  assert.match(block, /out && out\.text \? h\(\s*'div',\s*\{ className: out\.kind === 'ok' \? 'pb-ops-out'/, '结论区仍按 ok/warn/bad 三档取色')
 })
 
 test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
@@ -355,11 +391,14 @@ test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
   assert.match(css, /\.pb-ops-out\.warn \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '可疑档用 warn 令牌')
   assert.match(css, /@media \(max-width: 760px\) \{ \.pb-ops-hint \{ display: none; \} \}/, '窄屏收掉提示文案')
   assert.match(css, /@media \(max-width: 520px\) \{ \.pb-ops-row \{ flex-direction: column; \} \}/, '极窄屏下拉竖排')
+  assert.match(css, /\.pb-ops-think \{[^}]*var\(--dsw-alias-border-l2\)/, '思考区左边线用次级边框令牌')
+  assert.match(css, /\.pb-ops-think-body \{[^}]*var\(--dsw-alias-label-tertiary\)/, '思考区正文用三级文字令牌（比输出区低一档）')
+  assert.match(css, /\.pb-ops-area-label \{[^}]*var\(--dsw-alias-label-tertiary\)/, '分区标题用文字令牌')
 })
 
 test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
-  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsProviderNone', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsValidate', 'opsBusy', 'opsNoChanges', 'opsValidOk', 'opsValidBad', 'opsItemsUnit']
+  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsProviderNone', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsBusy', 'opsNoChanges', 'opsThink', 'opsOut', 'opsRetried', 'opsValidOk', 'opsValidBad', 'opsItemsUnit']
   for (const k of keys) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)

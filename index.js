@@ -661,7 +661,11 @@ function resultDigest(text, failed) {
 const OPS_MAX_ITEMS = 60
 const OPS_MAX_TITLE = 180
 const OPS_MAX_CHANGES = 8
+const OPS_MAX_ATTEMPTS = 3
 const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate'])
+const OPS_CHANGE_KINDS = new Set(['add', 'edit', 'remove'])
+// edit 至少要动这一个字段，否则这条改动落下去什么都没变（模型爱犯的空转）。
+const OPS_EDIT_FIELDS = ['title', 'status', 'percent', 'current', 'next', 'note', 'order']
 // R4：只认这三类结构性变更（增/删/排序）——它们会让「板上第几项在做什么」整体位移。
 const MAJOR_CHANGE_TAG = 'progress-major-change'
 const STRUCTURAL_KINDS = new Set(['add', 'remove', 'order'])
@@ -728,34 +732,113 @@ function validateBoard(input) {
   return { ok: errors.length === 0, count: items.length, errors, warnings }
 }
 
-// ops 三路 system：严格 JSON、统一形状 `{changes,answer}`、最多 8 条改动。
+/**
+ * 校验辅助模型「这一次的输出」吃不吃得下 —— 与 validateBoard 分工不同：
+ * validateBoard 管板数据本身合不合法，validateProposal 管模型给回来的形状，
+ * 它的 errors 就是打回时要逐条喂回去的话术。绝不抛错。
+ * 拦下：非对象 / refine-mutate 缺 changes 数组 / 条目不是对象 / kind 非枚举 /
+ *   edit-remove 指认板上没有的 id / add 缺 title 或 title 过长 / edit 空转 /
+ *   status 非枚举 / percent 越界 / order 非数字 / ask 没给 answer。
+ * 不拦（走截断或丢弃）：条数超 OPS_MAX_CHANGES（截断后仍可部分交付）、
+ *   ask 硬塞 changes（路由丢弃，不改板就算通过）。
+ */
+function validateProposal(state, proposal, op) {
+  const errors = []
+  if (!isObject(proposal)) {
+    return { ok: false, errors: ['输出不是可解析的 JSON 对象（只许输出一个对象，不要解释或代码围栏）'] }
+  }
+  const answer = typeof proposal.answer === 'string' ? proposal.answer.trim() : ''
+  if (op === 'ask') {
+    if (!answer) errors.push('answer 必须是非空字符串（问询只回文本，不动板）')
+    return { ok: errors.length === 0, errors }
+  }
+  const raw = Array.isArray(proposal.changes)
+    ? proposal.changes
+    : (isObject(proposal.board) && Array.isArray(proposal.board.changes) ? proposal.board.changes : null)
+  if (!raw) {
+    return { ok: false, errors: ['缺少 changes 数组（形状应为 {"thinking":"…","changes":[…],"answer":"…"}）'] }
+  }
+  const items = state && Array.isArray(state.items) ? state.items : []
+  const byId = new Map(items.map((item) => [item.id, item]))
+  raw.slice(0, OPS_MAX_CHANGES).forEach((c, index) => {
+    const at = `第 ${index + 1} 条`
+    if (!isObject(c)) {
+      errors.push(`${at} 不是对象`)
+      return
+    }
+    const kind = String(c.kind || (c.id ? 'edit' : 'add')).toLowerCase()
+    if (!OPS_CHANGE_KINDS.has(kind)) {
+      errors.push(`${at} kind 非法：${c.kind}（合法值 add|edit|remove）`)
+      return
+    }
+    if (kind === 'add') {
+      const title = typeof c.title === 'string' ? c.title.trim() : ''
+      if (!title) errors.push(`${at} kind=add 缺少 title`)
+      else if (title.length > OPS_MAX_TITLE) errors.push(`${at} title 过长（${title.length} 字 >${OPS_MAX_TITLE}）`)
+    } else if (!byId.has(String(c.id || ''))) {
+      errors.push(`${at} kind=${kind} 指认的 id 不在板上：${String(c.id || '(空)')}（只能用清单里给过的 id）`)
+      return
+    } else if (kind === 'edit' && !OPS_EDIT_FIELDS.some((field) => c[field] !== undefined && c[field] !== null && String(c[field]).trim() !== '')) {
+      errors.push(`${at} kind=edit 没有任何要改的字段`)
+    }
+    let status
+    if (c.status !== undefined && c.status !== null && String(c.status).trim() !== '') {
+      status = normalizeStatus(c.status)
+      if (status === undefined) errors.push(`${at} status 非法：${c.status}（合法值 todo|doing|done|blocked）`)
+    }
+    if (c.percent !== undefined && c.percent !== null) {
+      const pct = Number(c.percent)
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) errors.push(`${at} percent 越界：${c.percent}（应为 0-100）`)
+    }
+    if (c.order !== undefined && c.order !== null && !Number.isFinite(Number(c.order))) {
+      errors.push(`${at} order 不是数字：${c.order}`)
+    }
+  })
+  return { ok: errors.length === 0, errors }
+}
+
+// 打回时要重新要一次：把上一轮的不合规条目逐条贴回原提示之后。
+function withOpsFeedback(prompt, errors) {
+  if (!Array.isArray(errors) || errors.length === 0) return prompt
+  return `${prompt}\n\n上一次输出不符合校验格式，逐条问题：\n${errors.map((line) => `- ${line}`).join('\n')}\n请重新只输出一个 JSON 对象（字段与格式同上），不要解释、不要代码围栏。`
+}
+
+// ops 三路 system：严格 JSON、统一形状 `{thinking,changes,answer}`、最多 8 条改动。
 // 只有 refine/mutate 会动板；ask 只回文本，模型若硬塞 changes 也会被路由丢掉。
+// thinking 是给面板「思考区」看的一句话理由，不参与格式判定（缺了不打回）。
+const OPS_JSON_SHAPE = '{"thinking":"<一句话说明你为什么这样改，与板同语言，≤200 字>",'
+  + '"changes":[{"kind":"add|edit|remove","id"?:string,"title"?:string,"status"?:"todo|doing|done|blocked","percent"?:0-100,"current"?:string,"next"?:string,"order"?:number}],'
+  + '"answer":"<一行结论，同语言>"}'
+const OPS_STRICT_NOTE = ' Your output is checked line by line before it touches the board: every id must exist in the list given to you, '
+  + 'kind must be add|edit|remove, status must be one of todo|doing|done|blocked, percent must be 0-100. '
+  + 'If anything fails you get the exact reasons back and must output the object again.'
+
 const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is easier to track. '
   + 'Given the board checklist and an optional focus item, split coarse items into smaller verifiable ones, '
   + 'give each a concrete title and (when known) current/next text. '
   + 'Rules: at most ' + OPS_MAX_CHANGES + ' changes; only ONE item may be doing; keep existing ids when editing; '
   + 'never invent completed work; never touch items outside the given board. '
   + 'Output strictly ONE JSON object: '
-  + '{"changes":[{"kind":"add|edit|remove","id"?:string,"title"?:string,"status"?:"todo|doing|done|blocked","percent"?:0-100,"current"?:string,"next"?:string,"order"?:number}],"answer":"<one line, same language as the board>"}. '
-  + 'Respond with the JSON object only — no prose, no code fences.'
+  + OPS_JSON_SHAPE + '.' + OPS_STRICT_NOTE
+  + ' Respond with the JSON object only — no prose, no code fences.'
 
 const OPS_MUTATE_SYSTEM = 'You apply one user instruction to a user-facing task board: add, edit, reorder or remove items. '
   + 'Rules: change only what the instruction asks for; at most ' + OPS_MAX_CHANGES + ' changes; use the ids given in the board for edit/remove; '
   + 'use "order" (0-based) to reorder; never invent completed work; if the instruction is not actionable on a task board, '
   + 'return zero changes and say why in the answer. '
   + 'Output strictly ONE JSON object: '
-  + '{"changes":[{"kind":"add|edit|remove","id"?:string,"title"?:string,"status"?:"todo|doing|done|blocked","percent"?:0-100,"current"?:string,"next"?:string,"order"?:number}],"answer":"<one line, same language as the board>"}. '
-  + 'Respond with the JSON object only — no prose, no code fences.'
+  + OPS_JSON_SHAPE + '.' + OPS_STRICT_NOTE
+  + ' Respond with the JSON object only — no prose, no code fences.'
 
 const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using ONLY the checklist given to you. '
   + 'You must not change the board: always return an empty changes array. '
   + 'If the board does not contain the answer, say so plainly instead of guessing. '
   + 'Answer in the same language as the board, in at most 600 characters. '
-  + 'Output strictly ONE JSON object: {"changes":[],"answer":"<text>"}. '
+  + 'Output strictly ONE JSON object: {"thinking":"<你凭什么这么答，≤200 字>","changes":[],"answer":"<text>"}. '
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -3453,7 +3536,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const question = text(body && body.question, 1200) || ''
     const targetId = String(body && body.targetId ? body.targetId : '')
 
-    // 校验是纯本地活：不进 LLM、不花 token，面板随时能拿到体检结论。
+    // 校验是纯本地活：不进 LLM、不花 token。面板从 v0.7.9 起不再把它做成按钮
+    // （体检随每次回答自动跑），但路由保留：外部消费者与单测仍能直接要一份体检结论。
     if (op === 'validate') {
       const v = validateBoard(state.items)
       return {
@@ -3494,28 +3578,47 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       lines.push(`指令：${question}`)
     }
     const system = op === 'refine' ? OPS_REFINE_SYSTEM : (op === 'mutate' ? OPS_MUTATE_SYSTEM : OPS_ASK_SYSTEM)
-    let raw
-    try {
-      raw = await callAssistant({ system, user: lines.join('\n'), a })
-    } catch (err) {
-      const error = new Error(`辅助模型调用失败：${err instanceof Error ? err.message : String(err)}`)
-      error.statusCode = 502
-      throw error
+    // 打回重试（v0.7.9）：模型这一次的输出必须先过 validateProposal，不过就把
+    // 逐条原因喂回去重新要一次，最多 OPS_MAX_ATTEMPTS 次。不再「丢弃非法条目、
+    // 落盘其余」——那样板会半改，模型也永远收不到「你刚才哪条不合规」的反馈。
+    // 传输失败（宿主报错/超时）不重跑：那不是格式问题，重试只会多花一份 token。
+    const basePrompt = lines.join('\n')
+    let proposal = null
+    let reject = null
+    let attempts = 0
+    while (attempts < OPS_MAX_ATTEMPTS) {
+      attempts += 1
+      let raw
+      try {
+        raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a })
+      } catch (err) {
+        const error = new Error(`辅助模型调用失败：${err instanceof Error ? err.message : String(err)}`)
+        error.statusCode = 502
+        throw error
+      }
+      const parsed = parseProposal(raw)
+      const check = validateProposal(state, parsed, op)
+      if (check.ok) {
+        proposal = parsed
+        reject = null
+        break
+      }
+      reject = check.errors
     }
-    const proposal = parseProposal(raw)
     if (!proposal) {
-      const error = new Error('辅助模型没有返回可解析的 JSON')
+      const error = new Error(`辅助模型没有返回符合校验格式的输出（已打回 ${OPS_MAX_ATTEMPTS - 1} 次）：${(reject || []).join('；')}`)
       error.statusCode = 502
       throw error
     }
+    const thinking = text(String(proposal.thinking || proposal.reason || ''), 600)
     const answer = text(String(proposal.answer || proposal.note || ''), 1200)
     if (op === 'ask') {
       // 问询只回文本：即使模型硬塞了 changes 也不落盘。
-      return { ok: true, op, applied: false, changes: [], warnings: [], answer: answer || '（模型未给出回答）' }
+      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts, answer: answer || '（模型未给出回答）' }
     }
     const mapped = opsChanges(state, proposal)
     if (mapped.length === 0) {
-      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], answer: answer || '无需改动' }
+      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts, answer: answer || '无需改动' }
     }
     const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
     const post = validateBoard(result.snapshot.items)
@@ -3524,7 +3627,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       op,
       applied: true,
       changes: result.changed,
-      warnings: (result.warnings || []).concat(post.errors),
+      warnings: result.warnings || [],
+      thinking,
+      attempts,
+      // 落盘后的板面体检结论：不再占一个按钮，随每次回答自动跑。
+      // 客户端只在「不 ok 或有提醒」时才把它显示出来，顺利通过时不占输出区。
+      validation: { ok: post.ok, count: post.count, errors: post.errors, warnings: post.warnings },
       answer: answer || `已应用 ${result.changed.length} 条改动`,
       notified: result.notified === true,
       noticeMerged: result.noticeMerged === true,
