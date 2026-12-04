@@ -309,12 +309,12 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
 - **按指令改板**：一句自然语言翻成 add/edit/remove/`order` 排序。
 - **问询**：只回文本，模型硬塞 `changes` 也不写板。
 
-**介入范围 = 配置白名单（v0.8.0）**。哪些模型能动这块板，只由三个键决定：
+**介入范围 = 配置白名单（v0.8.0）**。哪些模型能动这块板，只由四个键决定（**v0.8.1 起四个都能在设置面编**，不再需要手写 yml）：
 
 | 键 | 作用 | 默认 |
 |---|---|---|
-| `ops.routeProvider` / `ops.routeModel` | 主路由，两者都填才算钉定；走宿主已注册渠道（registered） | `''` = 未钉定 |
-| `ops.fallbacks[]` | 有序降级链，元素 `{provider, model}`；缺 provider/model 的条目剔除，与主路由同串的剔除 | `[]` |
+| `ops.routeProvider` / `ops.routeModel` | 主路由（链编辑器第 1 行），两者都填才算钉定；走宿主已注册渠道（registered） | `''` = 未钉定 |
+| `ops.fallbacks[]` | 有序降级链（编辑器第 2 行起），元素 `{provider, model}`；缺 provider/model 的条目剔除，与主路由同串的剔除 | `[]` |
 | `ops.preferLocal` | 链上同时有本地与云端候选时，把**按名字判定**的本地路由排到链首（只重排、不删、不裁决） | `true` |
 
 - **未钉定即 403**：链为空时 refine/mutate/ask 一律 403，**不会退回宿主主模型**（旧行为是静默沿用 `assistant.*` 与宿主当前选择，那往往就是最贵的云端旗舰）。`GET /ops/providers` 同时报 `unconfigured:true`，面板把三个按钮与输入一起禁用，并在块内给一行「该去哪配」的引导，而不是给一堆禁用下拉。
@@ -333,7 +333,13 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
 
 **整块开关 `ops.enabled`（v0.7.2，默认开）**：关掉后 `GET /ops/providers` 直接报 `disabled:true`，客户端据此把「LLM 操作」块整块收起（不是一堆禁用按钮，也不是报错）；`POST /ops` 的 refine / mutate / ask 一律 **403**，唯独 `op:"validate"` 这条路由照常 200 —— 它是零 token 的本地板面体检，与花不花钱无关（v0.7.9 后面板上已无此按钮，路由只为外部消费者与单测保留）。该键与 `download.*` / `toolGloss.*` / `notifyMajorChanges` 同级：逐叶子 `.volatile()`、`DEFAULT_CONFIG.ops`、`flatSection('ops', …)` 三处齐全。表单入口从 **v0.7.5** 起真的存在（见下一节）；开关关掉时服务端的 403 / `disabled` 判定是即时的，客户端块的隐去靠一次轮询重探（最多 15s），无需重加载页面。
 
-模型选择面从 **v0.8.0** 起归本插件自己：`ops.routeProvider` / `ops.routeModel` / `ops.preferLocal` 三个叶子都是 volatile，设置页「LLM 操作与队列提醒」卡里有对应输入行与开关（上一段旧说法「不提供 defaultProvider/defaultModel 覆盖、由宿主选择器承担」已被本次改判推翻 —— 当时担心的是第二套模型配置面，而真机证明「沿用宿主选择」的实际后果是默认拉到付费旗舰）。`ops.fallbacks` 是数组，仍只走 `cordis.patch.yml`：
+模型选择面从 **v0.8.0** 起归本插件自己（上一段旧说法「不提供 defaultProvider/defaultModel 覆盖、由宿主选择器承担」已被本次改判推翻 —— 当时担心的是第二套模型配置面，而真机证明「沿用宿主选择」的实际后果是默认拉到付费旗舰）。
+
+**v0.8.1：整条链改在设置面里编。**形态照 dsh-prime-memory 的「全局默认链」：设置页「LLM 操作与队列提醒」卡内是一张统一列表 —— 第 1 行主路由、其后为有序回退链，每行两个下拉（供应商 / 模型）加上移、下移、删除，底部「+ 添加回退路由」与「清空链」，再挂一行「实际链」只读预览（带 本地 / 云端 标注，与动板时的裁决同一口径）。一次改动提交 `routeProvider` + `routeModel` + `fallbacks` 三个键，不留「主路由已改、降级链还是旧的」的半截状态；不成对的行（只选了供应商没选模型）不入库。链长上限 6 行（含主路由），到顶后添加按钮禁用。
+
+候选数据源是新增的 `GET /ops/catalog`：供应商目录走宿主 `llm.listProviders()`，模型清单走逐家 `llm.listModels(provider)`（内置适配器读本地快照不触网，仍加 4s 限时与 60s TTL 缓存）。**该家不供清单、报错或超时时，那一行降级为手输框**（回执里带 `modelsAvailable:false`）—— 只给下拉会让不供列表的第三方适配器把整个编辑器填不了。当前值不在目录里（手写配置、或该渠道刚被删）时也会补一个标着「不在册」的选项回显，不让它静默消失。
+
+`ops.fallbacks` 也标了 `.volatile()`（宿主成文规则：数组可以作为 volatile 值，只要在固定对象路径上且外面没包着别的 volatile；`ops` 节本身未标，所以 `ops.fallbacks` 合法）。写入必须走 `scope.mutate` 的叶路径，嵌套组整组铺回仍会被 `settings/rejected` 拒。手写 yml 这条路照常有效（数组本来就只能这么维护），例：
 
 ```yaml
 - id: dsh-progress-union
@@ -351,7 +357,7 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
 设置页里的「进度板」分节（宿主把本插件的 composition entry 直接当成一个独立设置节，导航文案 = `setTitle`）现在共 6 组：除原有的辅助 LLM / 观察者 / 官方 todo 同步外，新增两张：
 
 - **下载感知与工序**：`download.enabled`（关掉即观察块不出 `⬇` 行、快照 `download.active` 恒为 false）、`download.showSubBar`（不再下发 download 字段）、`download.markBackground`（后台徽标）、`download.ttlMs`（一次下载算「还在跑」的窗口），以及 `toolGloss.enabled` / `toolGloss.softNarrate` / `toolGloss.maxLen`（关掉后「最近动作」逐字退回 0.6.x 的 `name×count`）。
-- **LLM 操作与队列提醒**：`ops.enabled`（整块开关）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
+- **LLM 操作与队列提醒**：`ops.enabled`（整块开关）、**模型路由链编辑器**（v0.8.1：主路由 + 有序降级链，行级下拉/增删/排序）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
 
 开关类拨完即落盘，数字类进草稿、点「保存」提交。**v0.7.6 前这里全是坏的**：宿主 `ConfigForm.set(field, value)` 只支持**顶层标量**（它把 path 拼成单段 `[field]`），而 `isVolatilePath` 对 `path:["ops"]` 要的是组对象自己带 volatile——本插件按表单生成规则只在**叶子**上标，所以嵌套组的整对象写回一律 `settings/rejected: Config field "ops" is not volatile`（UI 表现为「保存失败」+「有未保存的改动」）。现在嵌套组走 `scope.mutate([{ op:'set', path:[group, key], value }])` 的**叶路径**（老宿主无 `mutate` 时才退回整组 `set`）；`test/settings.test.mjs` 把「设置卡实写的每条路径 ∈ volatile 叶子」钉成回归闸。**v0.7.7** 再把脏位改成「草稿值 ≠ 存值」——开关拨完即落盘，快照追平后不该再算未保存（否则「已保存」与「有未保存的改动」会并存，「保存」永远可点、还会重写同值）。
 

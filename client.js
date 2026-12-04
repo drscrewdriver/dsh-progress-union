@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.8.0"; /* ladder:ver */
+  var STAR_VERSION = "0.8.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -442,7 +442,7 @@ window.__ModuleLoader__.load({
       opsLocalTag: '本地',
       opsCloudTag: '云端',
       opsRouteDowngraded: '已降级到链上第 N 条路由',
-      opsUnconfigured: '未钉定模型路由：三个动作都不会调用模型。请在「设置 → 进度板 → LLM 操作」填主路由的 provider/model（降级链 ops.fallbacks 在 cordis.patch.yml 里配）。',
+      opsUnconfigured: '未钉定模型路由：三个动作都不会调用模型。请在「设置 → 进度板 → LLM 操作」的路由链里添加主路由与回退行。',
       setTitle: '进度板',
       setLlmGroup: '辅助 LLM（监控/审查）',
       setLlmHint: '选「已注册」复用 Settings→模型 里的 provider/model（走宿主 llm.stream，免密钥）；「直连」打自建 OpenAI 兼容端点。仅在进度板滞后时触发，每回合至多一次。',
@@ -495,14 +495,26 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: '工序句上限（字）',
       setOpsGroup: 'LLM 操作与队列提醒',
       setOpsBadge: '操作',
-      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：细化/改板/问询返回 403。v0.8.0 起介入范围由白名单决定：只有下面钉定的主路由（加 cordis.patch.yml 里的 ops.fallbacks）能动板；未钉定时三个动作一律 403，不会退回宿主主模型去烧高价 token。板面体检随每次回答自动跑，输出不合格直接打回重问。',
+      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：细化/改板/问询返回 403。介入范围由白名单决定：只有下面路由链里显式写出的模型能动板；链为空时三个动作一律 403，不会退回宿主主模型去烧高价 token。板面体检随每次回答自动跑，输出不合格直接打回重问。',
       setOpsEnabled: '开放 LLM 任务操作',
-      setOpsRouteProvider: '主路由 provider',
-      setOpsRouteProviderHint: '宿主已注册渠道名（白名单，不填则 ops 一律 403）',
-      setOpsRouteModel: '主路由 model',
+      setOpsChain: '模型路由链',
+      setOpsChainHint: '第 1 行是主路由，其后为有序降级链（每条各享全额超时，前一条不通才走下一条）。改完即时落盘，无需重启。',
+      setOpsChainPrimary: '主',
+      setOpsChainProvider: '选择供应商',
+      setOpsChainProviderManual: '供应商名（手输）',
+      setOpsChainModel: '选择模型',
+      setOpsChainModelManual: '模型 id（手输）',
+      setOpsChainAdd: '+ 添加回退路由',
+      setOpsChainClear: '清空链',
+      setOpsChainMax: '链最长 N 行（含主路由）',
+      setOpsChainEffective: '实际链（保存后更新）',
+      setOpsChainUnlisted: '不在册',
+      setOpsChainEmpty: '链为空：三个动作都不会调用模型（403）。',
+      setOpsChainUp: '上移',
+      setOpsChainDown: '下移',
+      setOpsChainRemove: '删除该行',
       setOpsPreferLocal: '本地候选优先',
-      setOpsPreferLocalHint: '只把按名字判定的本地路由排到链首，不参与裁决；关掉则严格按配置顺序。',
-      setOpsFallbackNote: '降级链 ops.fallbacks 是数组，不在本表单编辑：请在 profile 的 cordis.patch.yml 里配 ops.fallbacks: [{provider, model}]。',
+      setOpsPreferLocalHint: '只把按名字判定的本地路由排到链首，不参与裁决；关掉则严格按链上顺序。',
       setNotifyMajor: '结构性变更落输入队列（黄档）',
       setNotifyMajorHint: '增删/重排任务时往队列插一条提醒，让模型先对齐板面；纯状态刷新不触发。',
       setSaved: '已保存',
@@ -670,7 +682,7 @@ window.__ModuleLoader__.load({
       opsLocalTag: 'local',
       opsCloudTag: 'cloud',
       opsRouteDowngraded: 'Fell back to chain route N',
-      opsUnconfigured: 'No model route pinned: none of the three actions will call a model. Set the primary provider/model under Settings → Progress board → LLM actions (the ops.fallbacks chain lives in cordis.patch.yml).',
+      opsUnconfigured: 'No model route pinned: none of the three actions will call a model. Add a primary route and fallback rows under Settings → Progress board → LLM actions.',
       setTitle: 'Progress board',
       setLlmGroup: 'Assistant LLM (monitor/audit)',
       setLlmHint: 'Pick "Registered" to reuse a provider/model from Settings → Models (via host llm.stream, no API key), or "Direct" for a self-hosted OpenAI-compatible endpoint. Runs only while the board is overdue, at most once per turn.',
@@ -723,14 +735,26 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: 'Max gloss length (chars)',
       setOpsGroup: 'LLM actions & queue notices',
       setOpsBadge: 'Actions',
-      setOpsHint: 'Off collapses the sidebar “LLM actions” block: refine/mutate/ask return 403. Since v0.8.0 the scope is an allowlist — only the primary route pinned below (plus ops.fallbacks in cordis.patch.yml) may touch the board; with nothing pinned all three actions return 403 instead of silently using the main model of the host. The board check runs on every reply, and non-conforming output is rejected and asked again.',
+      setOpsHint: 'Off collapses the sidebar “LLM actions” block: refine/mutate/ask return 403. The scope is an allowlist — only routes explicitly listed in the chain below may touch the board; with an empty chain all three actions return 403 instead of silently using the main model of the host. The board check runs on every reply, and non-conforming output is rejected and asked again.',
       setOpsEnabled: 'Allow LLM board actions',
-      setOpsRouteProvider: 'Primary provider',
-      setOpsRouteProviderHint: 'A host-registered provider name (allowlist; empty means ops returns 403)',
-      setOpsRouteModel: 'Primary model',
+      setOpsChain: 'Model route chain',
+      setOpsChainHint: 'Row 1 is the primary route; the rest is the ordered fallback chain (each entry gets the full timeout and is only tried after the previous one fails). Saved live, no restart needed.',
+      setOpsChainPrimary: 'Main',
+      setOpsChainProvider: 'Select provider',
+      setOpsChainProviderManual: 'Provider name (manual)',
+      setOpsChainModel: 'Select model',
+      setOpsChainModelManual: 'Model id (manual)',
+      setOpsChainAdd: '+ Add fallback route',
+      setOpsChainClear: 'Clear chain',
+      setOpsChainMax: 'Chain capped at N rows (primary included)',
+      setOpsChainEffective: 'Effective chain (updates after save)',
+      setOpsChainUnlisted: 'not registered',
+      setOpsChainEmpty: 'Empty chain: none of the three actions will call a model (403).',
+      setOpsChainUp: 'Move up',
+      setOpsChainDown: 'Move down',
+      setOpsChainRemove: 'Remove this row',
       setOpsPreferLocal: 'Prefer local candidates',
       setOpsPreferLocalHint: 'Only reorders name-detected local routes to the head of the chain; it never vetoes a route. Off keeps the configured order.',
-      setOpsFallbackNote: 'The ops.fallbacks chain is an array and is not editable in this form: set ops.fallbacks: [{provider, model}] in the profile cordis.patch.yml.',
       setNotifyMajor: 'Route structural changes into the input queue (yellow tier)',
       setNotifyMajorHint: 'Inserts one queue message on add/remove/reorder so the model re-aligns the board; pure status refreshes never trigger it.',
       setSaved: 'Saved',
@@ -2464,6 +2488,15 @@ window.__ModuleLoader__.load({
       .dsu-input, .dsu-select { flex: 1; min-width: 0; padding: 7px 10px; font: inherit; font-size: 12px; color: inherit; background: var(--dsw-alias-bg-base, rgba(255,255,255,.04)); border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.3)); border-radius: 8px; outline: none; transition: border-color .15s, box-shadow .15s; }
       .dsu-input:focus, .dsu-select:focus { border-color: #2f6fed; box-shadow: 0 0 0 3px rgba(47,111,237,.14); }
       .dsu-input[disabled] { opacity: .6; }
+      .dsu-chain { display: grid; gap: 8px; min-width: 0; }
+      .dsu-chain-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+      .dsu-chain-idx { font-size: 11px; opacity: .7; text-align: center; white-space: nowrap; }
+      .dsu-chain-tools { display: flex; gap: 4px; }
+      .dsu-chain-btn { font: inherit; font-size: 11px; padding: 4px 8px; border-radius: 7px; border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.3)); background: transparent; color: inherit; cursor: pointer; white-space: nowrap; }
+      .dsu-chain-btn:hover:not([disabled]) { background: rgba(128,128,128,.1); }
+      .dsu-chain-btn[disabled] { opacity: .45; cursor: default; }
+      .dsu-chain-foot { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .dsu-chain-eff { font-size: 11px; line-height: 1.6; opacity: .72; word-break: break-all; }
       .dsu-unit { flex: none; font-size: 11px; opacity: .6; min-width: 18px; }
       .dsu-switch { position: relative; display: inline-flex; width: 38px; height: 21px; flex: none; }
       .dsu-switch input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
@@ -2595,6 +2628,170 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /** 配置里的链拆成编辑行：第 1 行恒是主路由，其后是降级链。 */
+    function chainRowsOf(ops) {
+      const o = ops && typeof ops === 'object' ? ops : {}
+      const out = []
+      const primary = { provider: String(o.routeProvider || ''), model: String(o.routeModel || '') }
+      if (primary.provider !== '' || primary.model !== '') out.push(primary)
+      for (const e of Array.isArray(o.fallbacks) ? o.fallbacks : []) {
+        if (!e || typeof e !== 'object') continue
+        const provider = String(e.provider || '')
+        const model = String(e.model || '')
+        if (provider === '' && model === '') continue
+        out.push({ provider, model })
+      }
+      return out
+    }
+
+    /**
+     * v0.8.1 模型路由链编辑器：形态照 dsh-prime-memory 的「全局默认链」——统一列表，
+     * 第 1 行主路由、其后为回退链，每行两个下拉 + 上移/下移/删除，底部添加与清空。
+     * 数据源 GET /ops/catalog：provider 目录走宿主 listProviders()，模型清单走逐
+     * provider listModels()。目录拿不到（宿主无该方法、超时、或该家不供列表）时
+     * 该行降级为手输——只给下拉会让不供列表的适配器把整个编辑器填不了。
+     * 写入一次提交整链三个键，不留「主路由已改、降级链还是旧的」这种半截状态。
+     */
+    function SettingsChainEditor(props) {
+      const t = props.t
+      const stored = chainRowsOf(props.ops)
+      const storedSig = JSON.stringify(stored)
+      const [draft, setDraft] = useState(null)
+      const [catalog, setCatalog] = useState(null)
+      const [tick, setTick] = useState(0)
+      const rows = draft || stored
+      const maxChain = Number(catalog && catalog.maxChain) > 0 ? Number(catalog.maxChain) : 6
+      const providers = catalog && Array.isArray(catalog.providers) ? catalog.providers : []
+      const routes = catalog && Array.isArray(catalog.routes) ? catalog.routes : []
+      const disabled = props.writable !== true || props.busy === true
+
+      useEffect(() => {
+        setDraft(null)
+      }, [storedSig])
+
+      useEffect(() => {
+        let alive = true
+        fetch(`${API}/ops/catalog`, { method: 'GET', credentials: 'same-origin' })
+          .then((response) => response.json().catch(() => null))
+          .then((body) => {
+            if (alive && body && typeof body === 'object') setCatalog(body)
+          })
+          .catch(() => {
+            // 目录读失败不抛白屏：两个下拉退成手输框
+          })
+        return () => {
+          alive = false
+        }
+      }, [tick])
+
+      const apply = (next) => {
+        setDraft(next)
+        setTick((v) => v + 1)
+        props.onSubmit(next)
+      }
+      const patchRow = (index, key, value) => {
+        apply(rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)))
+      }
+      const move = (index, delta) => {
+        const to = index + delta
+        if (to < 0 || to >= rows.length) return
+        const next = rows.slice()
+        const held = next[index]
+        next[index] = next[to]
+        next[to] = held
+        apply(next)
+      }
+      const remove = (index) => apply(rows.filter((_row, i) => i !== index))
+      const add = () => {
+        if (rows.length >= maxChain) return
+        apply(rows.concat([{ provider: '', model: '' }]))
+      }
+
+      // 当前值不在目录里也要能回显（手写配置、或该渠道刚被删）：补一个带标注的选项。
+      const optionSet = (list, current, unlistedLabel) => {
+        const out = list.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id))
+        if (current && !list.some((item) => item.id === current)) {
+          out.unshift(h('option', { key: `__unlisted-${current}`, value: current }, `${current} · ${unlistedLabel}`))
+        }
+        return out
+      }
+
+      const rowEls = rows.map((row, index) => {
+        const bucket = providers.find((p) => p.id === row.provider) || null
+        const models = bucket && bucket.modelsAvailable === true && Array.isArray(bucket.models) ? bucket.models : []
+        const manualModel = !models.length
+        return h(
+          'div',
+          { key: `row-${index}`, className: 'dsu-chain-row', 'data-row': String(index) },
+          h('span', { className: 'dsu-chain-idx' }, index === 0 ? t('setOpsChainPrimary') : String(index + 1)),
+          providers.length
+            ? h(
+                'select',
+                {
+                  className: 'dsu-select',
+                  value: row.provider,
+                  disabled,
+                  onChange: (e) => patchRow(index, 'provider', e.target.value),
+                },
+                h('option', { key: '__none', value: '' }, t('setOpsChainProvider')), ...optionSet(providers, row.provider, t('setOpsChainUnlisted')),
+              )
+            : h('input', {
+                className: 'dsu-input',
+                type: 'text',
+                value: row.provider,
+                disabled,
+                placeholder: t('setOpsChainProviderManual'),
+                onBlur: (e) => patchRow(index, 'provider', e.target.value.trim()),
+              }),
+          manualModel
+            ? h('input', {
+                className: 'dsu-input',
+                type: 'text',
+                value: row.model,
+                disabled: disabled || !row.provider,
+                placeholder: t('setOpsChainModelManual'),
+                onBlur: (e) => patchRow(index, 'model', e.target.value.trim()),
+              })
+            : h(
+                'select',
+                {
+                  className: 'dsu-select',
+                  value: row.model,
+                  disabled: disabled || !row.provider,
+                  onChange: (e) => patchRow(index, 'model', e.target.value),
+                },
+                h('option', { key: '__none', value: '' }, t('setOpsChainModel')), ...optionSet(models, row.model, t('setOpsChainUnlisted')),
+              ),
+          h(
+            'span',
+            { className: 'dsu-chain-tools' },
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainUp'), disabled: disabled || index === 0, onClick: () => move(index, -1) }, '↑'),
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainDown'), disabled: disabled || index === rows.length - 1, onClick: () => move(index, 1) }, '↓'),
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainRemove'), disabled, onClick: () => remove(index) }, '×'),
+          ),
+        )
+      })
+
+      const effective = routes.map((r) => `${r.provider}/${r.model} · ${t(r.local === true ? 'opsLocalTag' : 'opsCloudTag')}`).join(' → ')
+      return h(
+        'div',
+        { className: 'dsu-chain' },
+        rowEls.length ? rowEls : h('div', { className: 'dsu-hint' }, t('setOpsChainEmpty')),
+        h(
+          'div',
+          { className: 'dsu-chain-foot' },
+          h('button', { type: 'button', className: 'dsu-chain-btn', disabled: disabled || rows.length >= maxChain, onClick: add }, t('setOpsChainAdd')),
+          rows.length
+            ? h('button', { type: 'button', className: 'dsu-chain-btn', disabled, onClick: () => apply([]) }, t('setOpsChainClear'))
+            : null,
+          rows.length >= maxChain ? h('span', { className: 'dsu-hint' }, t('setOpsChainMax').replace('N', String(maxChain))) : null,
+        ),
+        effective
+          ? h('div', { className: 'dsu-chain-eff' }, `${t('setOpsChainEffective')}：${effective}`)
+          : null,
+      )
+    }
+
     function ProgressUnionSettings(props) {
       const t = makeT(props)
       const scope = useUnionScope()
@@ -2721,6 +2918,28 @@ window.__ModuleLoader__.load({
         if (canMutate()) return void writeOps([{ op: 'set', path: [group, key], value: next }])
         return void commit(group, { ...(base || {}), [key]: next })
       }
+      // 路由链整块提交（v0.8.1）：三个键一起写，不留「主路由已改、降级链还是旧的」。
+      // 不成对的行（只选了 provider 没选 model）不入库：链构建本来也会剔除它，
+      // 写进去只会让下次打开看到一个填不动的幽灵行。
+      // 只能走 mutate 的多段 path：嵌套组不能整组铺回（宿主只认 volatile 叶子，
+      // `Config field "ops" is not volatile` 是 0.7.5 的真机实测），本仓的写面闸
+      // settings.test 就是拿这条拦它的，所以这里不留 commit('ops', …) 分支。
+      const commitChain = (rows) => {
+        if (!canMutate()) {
+          setStatus(t('setNoScope'))
+          return
+        }
+        const list = Array.isArray(rows) ? rows : []
+        const primary = list[0] || { provider: '', model: '' }
+        const fallbacks = list.slice(1)
+          .filter((row) => row && row.provider && row.model)
+          .map((row) => ({ provider: String(row.provider), model: String(row.model) }))
+        void writeOps([
+          { op: 'set', path: ['ops', 'routeProvider'], value: String(primary.provider || '') },
+          { op: 'set', path: ['ops', 'routeModel'], value: String(primary.model || '') },
+          { op: 'set', path: ['ops', 'fallbacks'], value: fallbacks },
+        ])
+      }
       const flush = async () => {
         for (const group of ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops']) {
           const keys = dirtyKeys(group)
@@ -2840,12 +3059,15 @@ window.__ModuleLoader__.load({
           SettingsCard,
           { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint'), defaultOpen: false },
           h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
-          h(SettingsRow, { label: t('setOpsRouteProvider'), hint: t('setOpsRouteProviderHint') },
-            textInput('ops', 'routeProvider', '', 'local-35')),
-          h(SettingsRow, { label: t('setOpsRouteModel') },
-            textInput('ops', 'routeModel', '', 'Qwen3.6-35B-A3B')),
+          h(SettingsRow, { label: t('setOpsChain'), hint: t('setOpsChainHint') },
+            h(SettingsChainEditor, {
+              t,
+              ops,
+              writable,
+              busy,
+              onSubmit: commitChain,
+            })),
           h(SettingsRow, { label: t('setOpsPreferLocal'), hint: t('setOpsPreferLocalHint') }, switchInput('ops', ops, 'preferLocal', true)),
-          h('div', { className: 'dsu-hint' }, t('setOpsFallbackNote')),
           h(SettingsRow, { label: t('setNotifyMajor'), hint: t('setNotifyMajorHint') },
             h(SettingsSwitch, {
               checked: Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges') ? draft.notifyMajorChanges : value.notifyMajorChanges !== false,

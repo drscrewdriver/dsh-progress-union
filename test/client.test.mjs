@@ -429,6 +429,20 @@ test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两
   }
 })
 
+// v0.8.1：路由链编辑器的文案。这批键全部是面板上看得见的字，漏一语就是
+// 渲染时直接露键名（而不是退成中文）。
+test('v0.8.1：链编辑器文案 zh/en 成对', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const keys = ['setOpsChain', 'setOpsChainHint', 'setOpsChainPrimary', 'setOpsChainProvider', 'setOpsChainProviderManual', 'setOpsChainModel', 'setOpsChainModelManual', 'setOpsChainAdd', 'setOpsChainClear', 'setOpsChainMax', 'setOpsChainEffective', 'setOpsChainUnlisted', 'setOpsChainEmpty', 'setOpsChainUp', 'setOpsChainDown', 'setOpsChainRemove']
+  for (const k of keys) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+  // 带占位符的键两边都得含 N，否则 replace('N', …) 会静默不填数
+  assert.match(src, /setOpsChainMax: '\u94fe\u6700\u957f N \u884c/, 'zh 链长上限文案要带 N 占位')
+  assert.match(src, /setOpsChainMax: 'Chain capped at N rows/, 'en 链长上限文案要带 N 占位')
+})
+
 test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与

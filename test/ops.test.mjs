@@ -30,8 +30,12 @@ function llmMock(reply, calls) {
   }
 }
 
-async function booted({ config = {}, reply = '{}', calls = [], providers = undefined } = {}) {
-  const llm = { ...llmMock(reply, calls), ...(providers ? { listProviders: async () => providers } : {}) }
+async function booted({ config = {}, reply = '{}', calls = [], providers = undefined, models = undefined } = {}) {
+  const llm = {
+    ...llmMock(reply, calls),
+    ...(providers ? { listProviders: async () => providers } : {}),
+    ...(models ? { listModels: typeof models === 'function' ? models : async () => models } : {}),
+  }
   const harness = createHarness({
     config: {
       assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0 },
@@ -200,6 +204,76 @@ test('providers：候选只来自配置白名单，不再枚举宿主 listProvid
 
   const wrong = await callRoute(harness, `${OPS}/providers`, { method: 'POST', url: `${OPS}/providers`, headers: {} })
   assert.equal(wrong.status, 405)
+})
+
+test('catalog：链编辑器数据源 = 宿主 provider 目录 + 逐家模型清单 + 已存链原串', async () => {
+  let listed = 0
+  const harness = await booted({
+    providers: [{ id: 'local-35', name: 'local-35' }, { id: 'deepseek-own', name: 'DeepSeek' }],
+    models: async (provider) => {
+      listed += 1
+      return provider === 'local-35'
+        ? [{ id: 'Qwen3.6-35B-A3B', name: 'Qwen 3.6 35B' }, { id: 'Qwen3.8-27B' }]
+        : [{ id: 'deepseek-flash', name: 'Flash' }]
+    },
+    config: { ops: { enabled: true, routeProvider: 'local-35', routeModel: 'Qwen3.6-35B-A3B', preferLocal: true, fallbacks: [{ provider: 'deepseek-own', model: 'deepseek-flash' }, { provider: '', model: 'ghost' }] } },
+  })
+  const get = async () => (await callRoute(harness, `${OPS}/catalog`, { method: 'GET', url: `${OPS}/catalog`, headers: {} })).json()
+  const json = await get()
+  assert.equal(json.ok, true)
+  assert.equal(json.enabled, true)
+  assert.equal(json.maxChain, 6, '链长上限要随目录给出，客户端才能拿宿主口径截断')
+  assert.deepEqual(json.providers.map((p) => p.id), ['local-35', 'deepseek-own'])
+  assert.deepEqual(json.providers[0].models.map((m) => m.id), ['Qwen3.6-35B-A3B', 'Qwen3.8-27B'])
+  assert.equal(json.providers[0].models[0].label, 'Qwen 3.6 35B', '无 name 时回退到 id，有 name 用 name')
+  assert.equal(json.providers[0].modelsAvailable, true)
+  // 回显的是已存配置原串，不是链构建结果：半成品行也要看得见、能修好
+  assert.equal(json.chain.fallbacks.length, 2)
+  assert.deepEqual(json.chain.fallbacks[1], { provider: '', model: 'ghost' })
+  assert.deepEqual(json.routes.map((r) => `${r.provider}/${r.model}`), ['local-35/Qwen3.6-35B-A3B', 'deepseek-own/deepseek-flash'], '生效链那侧仍剔除缺 provider 的行')
+  assert.deepEqual(json.host, { provider: 'local', model: 'qwen' }, '宿主当前选择只作展示，不进候选')
+
+  await get()
+  assert.equal(listed, 2, '两家 provider 各查一次，第二次开卡命中 TTL 缓存不重打宿主')
+  const wrong = await callRoute(harness, `${OPS}/catalog`, { method: 'POST', url: `${OPS}/catalog`, headers: {} })
+  assert.equal(wrong.status, 405)
+})
+
+test('catalog：宿主不供模型清单或查询报错时回空表并标 modelsAvailable=false', async () => {
+  const bare = await booted({ providers: [{ id: 'local-35', name: 'local-35' }] })
+  const j1 = (await callRoute(bare, `${OPS}/catalog`, { method: 'GET', url: `${OPS}/catalog`, headers: {} })).json()
+  assert.equal(j1.providers.length, 1, 'provider 目录照常给')
+  assert.equal(j1.providers[0].modelsAvailable, false, '没 listModels 就得告知客户端降级手输')
+  assert.deepEqual(j1.providers[0].models, [])
+
+  let calls = 0
+  const boom = await booted({
+    providers: [{ id: 'x', name: 'x' }],
+    models: async () => { calls += 1; throw new Error('adapter-down') },
+  })
+  const getBoom = async () => (await callRoute(boom, `${OPS}/catalog`, { method: 'GET', url: `${OPS}/catalog`, headers: {} })).json()
+  const j2 = await getBoom()
+  assert.equal(j2.providers[0].modelsAvailable, false)
+  assert.equal(j2.providers[0].models.length, 0)
+  await getBoom()
+  assert.equal(calls, 2, '失败不进缓存：下次开卡重试，不把一次报错长挂一分钟')
+
+  const none = await booted({ config: { ops: { enabled: true, routeProvider: '', routeModel: '' } } })
+  const j3 = (await callRoute(none, `${OPS}/catalog`, { method: 'GET', url: `${OPS}/catalog`, headers: {} })).json()
+  assert.deepEqual(j3.providers, [], '宿主没给 llm 目录面时回空集，客户端全行手输')
+  assert.deepEqual(j3.routes, [])
+})
+
+test('catalog：ops.enabled=false 时目录与已存链照常回（关闭态也要能编链）', async () => {
+  const harness = await booted({
+    providers: [{ id: 'local', name: 'local' }],
+    models: async () => [{ id: 'qwen', name: 'qwen' }],
+    config: { ops: { enabled: false, routeProvider: 'local', routeModel: 'qwen', preferLocal: true, fallbacks: [] } },
+  })
+  const json = (await callRoute(harness, `${OPS}/catalog`, { method: 'GET', url: `${OPS}/catalog`, headers: {} })).json()
+  assert.equal(json.enabled, false, '开关态单独告知，不影响目录')
+  assert.equal(json.providers.length, 1)
+  assert.equal(json.chain.routeProvider, 'local', '关闭态下已存链仍可回显可编辑')
 })
 
 test('ops.enabled=false：providers 报 disabled 且不枚举宿主、refine/mutate/ask 一律 403，validate 照常可用', async () => {

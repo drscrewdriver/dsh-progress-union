@@ -150,12 +150,38 @@ test('设置卡：每条写路径必须是 Config 里的 volatile 叶子', () =>
   const paths = new Set()
   for (const m of src.matchAll(/(?:switchInput|segmentInput)\('(\w+)',\s*\w+,\s*'(\w+)'/g)) paths.add(`${m[1]}.${m[2]}`)
   for (const m of src.matchAll(/(?:numberInput|textInput|secretInput)\('(\w+)',\s*'(\w+)'/g)) paths.add(`${m[1]}.${m[2]}`)
+  // v0.8.1：路由链编辑器直接拼 mutate 的 path 字面量，这类写点以前扫不到——
+  // 不补上就等于开了个绕过本闸的后门（新写点必须同样落在 volatile 叶子上）。
+  for (const m of src.matchAll(/path:\s*\['(\w+)',\s*'(\w+)'\]/g)) paths.add(`${m[1]}.${m[2]}`)
   for (const m of src.matchAll(/void commit\('(\w+)'/g)) paths.add(m[1])
-  assert.ok(paths.size >= 24, `扫到的写路径只有 ${paths.size} 条，正则可能失效`)
+  assert.ok(paths.size >= 27, `扫到的写路径只有 ${paths.size} 条，正则可能失效`)
   for (const p of [...paths].sort()) {
     assert.ok(p in leaves, `设置卡要写 ${p}，但 Config 里没这个键`)
     assert.equal(leaves[p], true, `设置卡要写 ${p}，但它不是 volatile 叶子 → 宿主 settings/rejected`)
   }
+})
+
+/**
+ * v0.8.1：降级链从「只能手写 yml」改成面板可编。本闸钉住四件事：
+ * fallbacks 必须是 volatile 叶子（否则编辑器拨了不落盘）；整链一次提交
+ * 三个键；不得再开整组铺回的分支；目录拉不到时要能降级手输。
+ */
+test('v0.8.1：路由链编辑器的写面与降级形态', () => {
+  const leaves = volatileLeaves(Config)
+  assert.equal(leaves['ops.fallbacks'], true, 'ops.fallbacks 必须是 volatile 叶子，否则面板编不了链')
+  assert.equal(leaves['ops'], undefined, 'ops 节本身不得被标 volatile（嵌套 volatile 宿主直接拒）')
+
+  const src = fs.readFileSync(fileURLToPath(new URL('../client.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
+  for (const key of ['routeProvider', 'routeModel', 'fallbacks']) {
+    assert.ok(src.includes(`path: ['ops', '${key}']`), `整链提交必须含 ${key} 这一键，不留半截状态`)
+  }
+  assert.ok(!/void commit\('ops'/.test(src), '嵌套组不得整组铺回（0.7.5 实测会被 settings/rejected 拒）')
+  assert.match(src, /fetch\(`\$\{API\}\/ops\/catalog`/, '编辑器必须从宿主目录拉 provider/模型')
+  assert.match(src, /bucket\.modelsAvailable === true/, '该家不供模型清单时要降级为手输，不能给一个填不了的空下拉')
+  assert.match(src, /rows\.length >= maxChain/, '添加按钮到链长上限要禁用')
+  assert.match(src, /const move = \(index, delta\) =>/, '行序必须能在面板调（降级链语义就是顺序）')
+  assert.match(src, /chainRowsOf\(props\.ops\)/, '行初值必须从已存配置回显，不能从空表开始')
+  assert.ok(!src.includes('setOpsFallbackNote'), '「fallbacks 只能改 yml」的旧说法必须从文案里消失')
 })
 
 /**

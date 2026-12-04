@@ -104,11 +104,14 @@ export const Config = z.object({
     // 本地优先：只把按名字判定的本地候选排到链首，不参与裁决、不删条目。
     preferLocal: z.boolean().default(true).volatile(),
     // 有序降级链（每条各享全额 timeoutMs；与主路由同 provider+model 的条目剔除）。
-    // 数组不进设置表单（宿主表单不渲染数组），真值走 cordis.patch.yml。
+    // v0.8.1：改叶级 volatile，让设置面的路由链编辑器能直接增删排序并即时落盘。
+    // 宿主成文规则（vendor/schemastery/src/index.ts:481-496）：数组可以作为 volatile
+    // 值（递归冻结的纯数据快照），前提是它在固定对象路径上且外面没有包着别的
+    // volatile——本键位于 ops.fallbacks，ops 节本身未标 volatile，因此合法。
     fallbacks: z.array(z.object({
       provider: z.string().default(''),
       model: z.string().default(''),
-    })).default([]),
+    })).default([]).volatile(),
   }).default({}),
 })
 
@@ -675,6 +678,9 @@ const OPS_MAX_ITEMS = 60
 const OPS_MAX_TITLE = 180
 const OPS_MAX_CHANGES = 8
 const OPS_MAX_ATTEMPTS = 3
+// v0.8.1：设置面路由链编辑器的链长上限（含主路由那一行）。客户端截断、
+// 服务端只读回显，不拿它拒写（配置手写超上限时降级链照旧逐条试）。
+const OPS_MAX_CHAIN = 6
 const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate'])
 const OPS_CHANGE_KINDS = new Set(['add', 'edit', 'remove'])
 // edit 至少要动这一个字段，否则这条改动落下去什么都没变（模型爱犯的空转）。
@@ -3497,6 +3503,93 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
+  // v0.8.1：设置面路由链编辑器的数据源。与 opsProviders() 分工不同——那个回的是
+  // 「链上真值」（裁决与面板候选用），这个回的是「可选目录」（宿主全量注册渠道 +
+  // 逐 provider 模型清单）。模型清单走 llm.listModels(provider)（prime-memory 同径：
+  // 内置适配器读本地快照不触网，但仍加限时兜底）；宿主无该方法、报错或超时即回
+  // 空表，客户端据此把该行降级为手输模型 id（不能只给下拉，否则第三方适配器
+  // 不供列表时整个编辑器就填不了）。
+  const CATALOG_TTL_MS = 60000
+  const CATALOG_QUERY_MS = 4000
+  const catalogCache = new Map() // providerId -> { at, models, available }
+
+  async function catalogModels(providerId) {
+    const hit = catalogCache.get(providerId)
+    if (hit && Date.now() - hit.at < CATALOG_TTL_MS) return hit
+    if (!llm || typeof llm.listModels !== 'function') return { at: 0, models: [], available: false }
+    let timer = null
+    try {
+      const listed = await Promise.race([
+        Promise.resolve(llm.listModels(providerId)),
+        new Promise((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('model-list-timeout')), CATALOG_QUERY_MS)
+        }),
+      ])
+      const models = (Array.isArray(listed) ? listed : []).slice(0, 64)
+        .map((m) => ({
+          id: text(String(m && m.id ? m.id : ''), 160),
+          label: text(String((m && (m.name || m.id)) || ''), 160),
+        }))
+        .filter((m) => m.id !== '')
+      const entry = { at: Date.now(), models, available: true }
+      catalogCache.set(providerId, entry)
+      return entry
+    } catch (_error) {
+      // 失败不进缓存：下次开卡重试，不把一次超时长挂一分钟
+      catalogCache.delete(providerId)
+      return { at: 0, models: [], available: false }
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  async function catalogProviders() {
+    if (!llm || typeof llm.listProviders !== 'function') return []
+    try {
+      // 宿主侧 listProviders() 是同步的（prime-memory 不 await），但单测桩与某些
+      // 第三方适配器可能回 Promise——两态都吃，不然这里静默退成空目录。
+      const listed = await Promise.resolve(llm.listProviders())
+      return (Array.isArray(listed) ? listed : []).slice(0, 64)
+        .map((p) => ({
+          id: text(String(p && p.id ? p.id : ''), 160),
+          label: text(String((p && (p.name || p.id)) || ''), 160),
+        }))
+        .filter((p) => p.id !== '')
+    } catch (_error) {
+      return []
+    }
+  }
+
+  async function opsCatalog() {
+    const a0 = liveAssistant()
+    const providers = await catalogProviders()
+    const listed = await Promise.all(providers.map(async (p) => {
+      const entry = await catalogModels(p.id)
+      return { id: p.id, label: p.label || p.id, models: entry.models, modelsAvailable: entry.available }
+    }))
+    // 回显已存配置原串（不是 buildOpsChain 之后的链）：编辑器要能看见并修好那些
+    // 被链构建剔除的半成品行，否则用户只会看到「写了但行里没多一条」。
+    const saved = (Array.isArray(cfg.ops.fallbacks) ? cfg.ops.fallbacks : []).map((e) => ({
+      provider: text(String(e && e.provider ? e.provider : ''), 160),
+      model: text(String(e && e.model ? e.model : ''), 160),
+    }))
+    return {
+      ok: true,
+      enabled: cfg.ops.enabled === true,
+      maxChain: OPS_MAX_CHAIN,
+      providers: listed,
+      chain: {
+        routeProvider: text(String(cfg.ops.routeProvider || ''), 160),
+        routeModel: text(String(cfg.ops.routeModel || ''), 160),
+        fallbacks: saved,
+        preferLocal: cfg.ops.preferLocal !== false,
+      },
+      // 生效链（带 local 标注）：只读预览行拿它说话，与动板时的裁决同一口径。
+      routes: opsChainOf(),
+      host: { provider: text(String(a0.provider || ''), 160), model: text(String(a0.model || ''), 160) },
+    }
+  }
+
   // 选定这次动作用哪条路由（v0.8.0）：面板给了 provider/model 就必须命中链上条目
   // （链外一律 403）；没给就取链首。恒走宿主 registered —— ops 不再沿用 assistant
   // 的 mode，也不再用 direct 端点：白名单里的 provider 必须是宿主已注册渠道。
@@ -3628,7 +3721,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
 
     const choice = opsRouteChoice(body)
     if (choice.error === 'unconfigured') {
-      forbidden('ops 未钉定模型路由：请在「设置 → 进度板 → LLM 操作与队列提醒」填主路由的 provider/model，或在 cordis.patch.yml 配 ops.routeProvider / ops.routeModel 与 ops.fallbacks')
+      forbidden('ops 未钉定模型路由：请在「设置 → 进度板 → LLM 操作与队列提醒」的模型路由链里添加主路由与回退行（或在 cordis.patch.yml 配 ops.routeProvider / ops.routeModel 与 ops.fallbacks）')
     }
     if (choice.error === 'off-chain') {
       forbidden(`所选模型不在 ops 允许范围内：${String(body && body.provider ? body.provider : '')}/${String(body && body.model ? body.model : '')}（链上只有 ${choice.chain.map((r) => `${r.provider}/${r.model}`).join('、')}）`)
@@ -5400,6 +5493,25 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             sendJson(res, 200, await opsProviders())
           } catch (error) {
             sendJson(res, 200, { ok: false, providers: [], default: { provider: '', model: '' }, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_BASE}/ops/catalog`,
+        handler: async (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          try {
+            sendJson(res, 200, await opsCatalog())
+          } catch (error) {
+            // 目录读失败不能把设置卡抛成白屏：回空目录 + error，客户端退化为手输。
+            sendJson(res, 200, { ok: false, providers: [], maxChain: OPS_MAX_CHAIN, chain: { routeProvider: '', routeModel: '', fallbacks: [], preferLocal: true }, routes: [], error: error instanceof Error ? error.message : String(error) })
           }
         },
       }),
