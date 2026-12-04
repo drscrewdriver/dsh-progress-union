@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.8.1"; /* ladder:ver */
+  var STAR_VERSION = "0.8.2"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -2682,7 +2682,9 @@ window.__ModuleLoader__.load({
         return () => {
           alive = false
         }
-      }, [tick])
+        // storedSig 也必须进依赖：真机实测只挂 tick 时，重取与写盘并发，拿回的是写前
+        // 快照，「实际链」预览会停在旧路由（快照追平后没人再取一次）。
+      }, [tick, storedSig])
 
       const apply = (next) => {
         setDraft(next)
@@ -2691,6 +2693,16 @@ window.__ModuleLoader__.load({
       }
       const patchRow = (index, key, value) => {
         apply(rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)))
+      }
+      // 手输框必须带 onChange：React 对「有 value 没 onChange」的字段当只读处理，
+      // 下一次重渲染就把用户刚打的字抹回空串（真机 0.8.1 实测：blur 后读回 value=''、
+      // 链也没动）。所以打字只走本地草稿，blur 才提交整链。
+      const editRow = (index, key, value) => {
+        setDraft(rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)))
+      }
+      const commitRows = () => {
+        setTick((v) => v + 1)
+        props.onSubmit(rows)
       }
       const move = (index, delta) => {
         const to = index + delta
@@ -2741,7 +2753,12 @@ window.__ModuleLoader__.load({
                 value: row.provider,
                 disabled,
                 placeholder: t('setOpsChainProviderManual'),
-                onBlur: (e) => patchRow(index, 'provider', e.target.value.trim()),
+                onChange: (e) => editRow(index, 'provider', e.target.value),
+                onBlur: (e) => {
+                  const v = e.target.value.trim()
+                  if (v === row.provider) return
+                  commitRows()
+                },
               }),
           manualModel
             ? h('input', {
@@ -2750,7 +2767,12 @@ window.__ModuleLoader__.load({
                 value: row.model,
                 disabled: disabled || !row.provider,
                 placeholder: t('setOpsChainModelManual'),
-                onBlur: (e) => patchRow(index, 'model', e.target.value.trim()),
+                onChange: (e) => editRow(index, 'model', e.target.value),
+                onBlur: (e) => {
+                  const v = e.target.value.trim()
+                  if (v === row.model) return
+                  commitRows()
+                },
               })
             : h(
                 'select',

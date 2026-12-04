@@ -178,6 +178,13 @@ test('v0.8.1：路由链编辑器的写面与降级形态', () => {
   assert.ok(!/void commit\('ops'/.test(src), '嵌套组不得整组铺回（0.7.5 实测会被 settings/rejected 拒）')
   assert.match(src, /fetch\(`\$\{API\}\/ops\/catalog`/, '编辑器必须从宿主目录拉 provider/模型')
   assert.match(src, /bucket\.modelsAvailable === true/, '该家不供模型清单时要降级为手输，不能给一个填不了的空下拉')
+  // 真机 0.8.1 实测：手输框只挂 onBlur 不挂 onChange 时，React 把字段当只读，
+  // 下一次重渲染就把刚打的字抹回空串（blur 后读回 value=''、链也不动）。
+  const manualHandlers = src.match(/placeholder: t\('setOpsChain(?:Provider|Model)Manual'\),\s*\n\s*onChange:/g) || []
+  assert.equal(manualHandlers.length, 2, '两个手输框都必须带 onChange（打字走本地草稿，blur 才提交）')
+  assert.match(src, /const editRow = \(index, key, value\) => \{\s*setDraft\(/, '打字只写本地草稿，不能逐字符落盘')
+  // 预览行必须跟快照重取：只挂 tick 时重取与写盘并发，拿到的是写前快照
+  assert.match(src, /\}, \[tick, storedSig\]\)/, '目录重取要同时跟 tick 与快照签名')
   assert.match(src, /rows\.length >= maxChain/, '添加按钮到链长上限要禁用')
   assert.match(src, /const move = \(index, delta\) =>/, '行序必须能在面板调（降级链语义就是顺序）')
   assert.match(src, /chainRowsOf\(props\.ops\)/, '行初值必须从已存配置回显，不能从空表开始')
