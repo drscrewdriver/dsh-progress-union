@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.8.3"; /* ladder:ver */
+  var STAR_VERSION = "0.8.4"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -456,6 +456,7 @@ window.__ModuleLoader__.load({
       setModeDirect: '直连端点',
       setProvider: '提供方',
       setProviderHint: 'Settings→模型 里的 provider 名（registered 必填）',
+      setAssistantIncomplete: '提供方或模型还没填：观察者与审查都不会调用模型 —— 界面看着像已配好，实际没有生效。',
       setModel: '模型',
       setBaseUrl: '端点地址',
       setApiKey: 'API 密钥',
@@ -696,6 +697,7 @@ window.__ModuleLoader__.load({
       setModeDirect: 'Direct endpoint',
       setProvider: 'Provider',
       setProviderHint: 'Provider name under Settings → Models (required for registered)',
+      setAssistantIncomplete: 'Provider or model is still empty: neither the observer nor the audit will call a model. The form looks configured but nothing runs.',
       setModel: 'Model',
       setBaseUrl: 'Endpoint URL',
       setApiKey: 'API key',
@@ -2473,6 +2475,7 @@ window.__ModuleLoader__.load({
       .dsu-topline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
       .dsu-chip { font-size: 11px; line-height: 1.6; padding: 1px 9px; border-radius: 999px; background: rgba(47,111,237,.12); color: #2f6fed; white-space: nowrap; }
       .dsu-chip-warn { background: rgba(217,119,6,.14); color: #b45309; }
+.dsu-warn-line { font-size: 12px; line-height: 1.6; padding: 6px 8px; border-radius: 8px; background: rgba(217,119,6,.10); color: #b45309; }
       .dsu-card { border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.22)); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.04)); overflow: hidden; }
       .dsu-card-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; user-select: none; }
       .dsu-card-head:hover { background: rgba(128,128,128,.06); }
@@ -3040,11 +3043,34 @@ window.__ModuleLoader__.load({
         ),
         h(
           SettingsCard,
+          { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint') },
+          h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
+          h(SettingsRow, { label: t('setOpsChain'), hint: t('setOpsChainHint') },
+            h(SettingsChainEditor, {
+              t,
+              ops,
+              writable,
+              busy,
+              onSubmit: commitChain,
+            })),
+          h(SettingsRow, { label: t('setOpsPreferLocal'), hint: t('setOpsPreferLocalHint') }, switchInput('ops', ops, 'preferLocal', true)),
+          h(SettingsRow, { label: t('setNotifyMajor'), hint: t('setNotifyMajorHint') },
+            h(SettingsSwitch, {
+              checked: Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges') ? draft.notifyMajorChanges : value.notifyMajorChanges !== false,
+              disabled: !writable || busy,
+              onChange: (v) => { setDraft((prev) => ({ ...prev, notifyMajorChanges: v })); void commit('notifyMajorChanges', v) },
+            })),
+        ),
+        h(
+          SettingsCard,
           { title: t('setLlmGroup'), badge: t('setLlmBadge'), hint: t('setLlmHint') },
           h(SettingsRow, { label: t('setMode') },
             segmentInput('assistant', assistant, 'mode', '', [['', t('setModeOff')], ['registered', t('setModeRegistered')], ['direct', t('setModeDirect')]])),
           mode === 'registered'
-            ? h(SettingsRow, { label: t('setProvider'), hint: t('setProviderHint') }, textInput('assistant', 'provider', '', 'local-35b'))
+            ? h(SettingsRow, { label: t('setProvider'), hint: t('setProviderHint') }, textInput('assistant', 'provider', '', 'local-35'))
+            : null,
+          mode === 'registered' && (!String(readField('assistant', 'provider', '')).trim() || !String(readField('assistant', 'model', '')).trim())
+            ? h('div', { className: 'dsu-warn-line' }, t('setAssistantIncomplete'))
             : null,
           h(SettingsRow, { label: t('setModel') }, textInput('assistant', 'model', '', mode === 'direct' ? 'qwen2.5-3b' : 'Qwen3.6-35B-A3B')),
           mode === 'direct' ? h(SettingsRow, { label: t('setBaseUrl') }, textInput('assistant', 'baseUrl', '', 'http://127.0.0.1:8000/v1')) : null,
@@ -3076,26 +3102,6 @@ window.__ModuleLoader__.load({
           h(SettingsRow, { label: t('setGlossEnabled') }, switchInput('toolGloss', toolGloss, 'enabled', true)),
           h(SettingsRow, { label: t('setGlossNarrate') }, switchInput('toolGloss', toolGloss, 'softNarrate', true)),
           h(SettingsRow, { label: t('setGlossMaxLen') }, numberInput('toolGloss', 'maxLen', 46, 1, '')),
-        ),
-        h(
-          SettingsCard,
-          { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint') },
-          h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
-          h(SettingsRow, { label: t('setOpsChain'), hint: t('setOpsChainHint') },
-            h(SettingsChainEditor, {
-              t,
-              ops,
-              writable,
-              busy,
-              onSubmit: commitChain,
-            })),
-          h(SettingsRow, { label: t('setOpsPreferLocal'), hint: t('setOpsPreferLocalHint') }, switchInput('ops', ops, 'preferLocal', true)),
-          h(SettingsRow, { label: t('setNotifyMajor'), hint: t('setNotifyMajorHint') },
-            h(SettingsSwitch, {
-              checked: Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges') ? draft.notifyMajorChanges : value.notifyMajorChanges !== false,
-              disabled: !writable || busy,
-              onChange: (v) => { setDraft((prev) => ({ ...prev, notifyMajorChanges: v })); void commit('notifyMajorChanges', v) },
-            })),
         ),
         h(
           SettingsCard,

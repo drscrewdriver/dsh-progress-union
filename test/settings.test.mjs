@@ -196,6 +196,25 @@ test('v0.8.1：路由链编辑器的写面与降级形态', () => {
 })
 
 /**
+ * v0.8.4 真机回灌：取消折叠只是第一步——卡仍在第 4 张，不滚就看不到；
+ * 而 provider 输入框的占位符写的是宿主并不存在的 `local-35b`，用户会把
+ * 灰色占位当已存值（本轮我就误判过一次），而 registered + 空 provider
+ * 会让 assistantReady() 直接返回 false，观察者静默不跑。
+ */
+test('设置页：路由链卡排第一，且占位符不误导、未填全要给警示', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const iOps = src.indexOf("title: t('setOpsGroup')")
+  const iLlm = src.indexOf("title: t('setLlmGroup')")
+  const iObs = src.indexOf("title: t('setObserverGroup')")
+  assert.ok(iOps > 0 && iOps < iLlm && iLlm < iObs, `渲染顺序必须是 ops→LLM→观察者（实得 ops=${iOps} llm=${iLlm} obs=${iObs}）`)
+  assert.ok(!src.includes("'local-35b'"), 'provider 占位符不得写宿主不存在的 local-35b')
+  assert.match(src, /textInput\('assistant', 'provider', '', 'local-35'\)/, '占位符要用宿主真实注册键 local-35')
+  assert.match(src, /mode === 'registered' && \(!String\(readField\('assistant', 'provider', ''\)\)\.trim\(\)/, 'registered 但 provider/model 未填全时必须给警示行')
+  assert.match(src, /className: 'dsu-warn-line'/, '警示行要有独立样式（沿用既有琥珀档位，不发明令牌）')
+})
+
+/**
  * v0.7.7 真机回灌：0.7.6 修好写面后，页脚出现「已保存」与「有未保存的改动」并存
  * —— 开关拨完即落盘，但乐观草稿仍按「键存在」计脏。脏位必须按值比对。
  */

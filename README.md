@@ -202,13 +202,13 @@ observer:
 
 观察者默认是**规则版（零 LLM 费用）**。可选的辅助模型会把"清单 + 最近输出 + 最近动作 + 最近改动"交给一个小模型做审查：
 
-**配置位置：设置 → 进度板**（或插件详情页的同名卡片）。卡内三组可折叠：辅助 LLM / 观察者 / 只读 API；观察者的滞后阈值也在这张卡里。
+**配置位置：设置 → 进度板**（或插件详情页的同名卡片）。卡片从上到下依次是：**LLM 操作与队列提醒**（默认展开，模型路由链就在第一张卡里）、辅助 LLM（监控/审查）、观察者（监控）—— 这三张默认展开；下载感知与工序、官方 todo 同步、只读 API 默认折叠，点头部展开即可。观察者的滞后阈值在「观察者」卡里。
 
 ```yaml
 assistant:
   mode: ''                # '' 关（默认）| 'registered' | 'direct'
-  provider: local-35b     # registered：Settings→模型 里的 provider 名（走宿主 llm.stream，免密钥）
-  model: qwen2.5-3b       # registered/direct 共用的模型 id
+  provider: deepseek-account   # registered：Settings→模型 里的 provider 名（走宿主 llm.stream，免密钥）
+  model: deepseek-v4-pro       # registered/direct 共用的模型 id
   baseUrl: http://127.0.0.1:8000/v1   # direct 专用
   apiKey: ''              # direct 专用；快照只回布尔 hasApiKey
   authority: both         # slots | rounds | both

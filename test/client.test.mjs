@@ -443,6 +443,14 @@ test('v0.8.1：链编辑器文案 zh/en 成对', () => {
   assert.match(src, /setOpsChainMax: 'Chain capped at N rows/, 'en 链长上限文案要带 N 占位')
 })
 
+// v0.8.4：registered 模式下 provider/model 未填时的警示行文案。
+// 这一行专门用来防「界面看着像配好了、实际 assistantReady() 为 false」的误读。
+test('v0.8.4：辅助 LLM 未填全的警示行文案 zh/en 成对', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const hits = src.match(/\n\s+setAssistantIncomplete: '[^']+',/g) || []
+  assert.equal(hits.length, 2, `setAssistantIncomplete 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+})
+
 test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与
