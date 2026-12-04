@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.7.9"; /* ladder:ver */
+  var STAR_VERSION = "0.8.0"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -427,7 +427,6 @@ window.__ModuleLoader__.load({
       opsHint: '让辅助模型拆分细化、按指令改板或问询；回答分「思考 / 输出」两区，输出不合格会被打回重问。结果直接写回这块板，不会新开标签。',
       opsProvider: '提供方',
       opsModel: '模型',
-      opsProviderNone: '沿用设置页',
       opsQuestion: '指令或问题（可选）',
       opsRefine: '细化拆分',
       opsMutate: '按指令改板',
@@ -440,6 +439,10 @@ window.__ModuleLoader__.load({
       opsValidOk: '校验通过',
       opsValidBad: '校验未通过',
       opsItemsUnit: '项',
+      opsLocalTag: '本地',
+      opsCloudTag: '云端',
+      opsRouteDowngraded: '已降级到链上第 N 条路由',
+      opsUnconfigured: '未钉定模型路由：三个动作都不会调用模型。请在「设置 → 进度板 → LLM 操作」填主路由的 provider/model（降级链 ops.fallbacks 在 cordis.patch.yml 里配）。',
       setTitle: '进度板',
       setLlmGroup: '辅助 LLM（监控/审查）',
       setLlmHint: '选「已注册」复用 Settings→模型 里的 provider/model（走宿主 llm.stream，免密钥）；「直连」打自建 OpenAI 兼容端点。仅在进度板滞后时触发，每回合至多一次。',
@@ -492,8 +495,14 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: '工序句上限（字）',
       setOpsGroup: 'LLM 操作与队列提醒',
       setOpsBadge: '操作',
-      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：提供方不再枚举，细化/改板/问询返回 403。板面体检从 v0.7.9 起不再占按钮：它随每次回答自动跑，输出不合格直接打回重问。',
+      setOpsHint: '关掉即侧边栏「LLM 操作」整块收起：细化/改板/问询返回 403。v0.8.0 起介入范围由白名单决定：只有下面钉定的主路由（加 cordis.patch.yml 里的 ops.fallbacks）能动板；未钉定时三个动作一律 403，不会退回宿主主模型去烧高价 token。板面体检随每次回答自动跑，输出不合格直接打回重问。',
       setOpsEnabled: '开放 LLM 任务操作',
+      setOpsRouteProvider: '主路由 provider',
+      setOpsRouteProviderHint: '宿主已注册渠道名（白名单，不填则 ops 一律 403）',
+      setOpsRouteModel: '主路由 model',
+      setOpsPreferLocal: '本地候选优先',
+      setOpsPreferLocalHint: '只把按名字判定的本地路由排到链首，不参与裁决；关掉则严格按配置顺序。',
+      setOpsFallbackNote: '降级链 ops.fallbacks 是数组，不在本表单编辑：请在 profile 的 cordis.patch.yml 里配 ops.fallbacks: [{provider, model}]。',
       setNotifyMajor: '结构性变更落输入队列（黄档）',
       setNotifyMajorHint: '增删/重排任务时往队列插一条提醒，让模型先对齐板面；纯状态刷新不触发。',
       setSaved: '已保存',
@@ -646,7 +655,6 @@ window.__ModuleLoader__.load({
       opsHint: 'Let the helper model refine, apply an instruction or ask. Each reply shows a thinking area and an output area, and non-conforming output is rejected and asked again. Results write straight back to this board — no new tab.',
       opsProvider: 'Provider',
       opsModel: 'Model',
-      opsProviderNone: 'Use settings',
       opsQuestion: 'Instruction or question (optional)',
       opsRefine: 'Refine',
       opsMutate: 'Apply',
@@ -659,6 +667,10 @@ window.__ModuleLoader__.load({
       opsValidOk: 'Board is valid',
       opsValidBad: 'Board has errors',
       opsItemsUnit: 'items',
+      opsLocalTag: 'local',
+      opsCloudTag: 'cloud',
+      opsRouteDowngraded: 'Fell back to chain route N',
+      opsUnconfigured: 'No model route pinned: none of the three actions will call a model. Set the primary provider/model under Settings → Progress board → LLM actions (the ops.fallbacks chain lives in cordis.patch.yml).',
       setTitle: 'Progress board',
       setLlmGroup: 'Assistant LLM (monitor/audit)',
       setLlmHint: 'Pick "Registered" to reuse a provider/model from Settings → Models (via host llm.stream, no API key), or "Direct" for a self-hosted OpenAI-compatible endpoint. Runs only while the board is overdue, at most once per turn.',
@@ -711,8 +723,14 @@ window.__ModuleLoader__.load({
       setGlossMaxLen: 'Max gloss length (chars)',
       setOpsGroup: 'LLM actions & queue notices',
       setOpsBadge: 'Actions',
-      setOpsHint: 'Off collapses the sidebar “LLM actions” block: providers stop enumerating and refine/mutate/ask return 403. The board check no longer needs a button — since v0.7.9 it runs on every reply, and non-conforming output is rejected and asked again.',
+      setOpsHint: 'Off collapses the sidebar “LLM actions” block: refine/mutate/ask return 403. Since v0.8.0 the scope is an allowlist — only the primary route pinned below (plus ops.fallbacks in cordis.patch.yml) may touch the board; with nothing pinned all three actions return 403 instead of silently using the main model of the host. The board check runs on every reply, and non-conforming output is rejected and asked again.',
       setOpsEnabled: 'Allow LLM board actions',
+      setOpsRouteProvider: 'Primary provider',
+      setOpsRouteProviderHint: 'A host-registered provider name (allowlist; empty means ops returns 403)',
+      setOpsRouteModel: 'Primary model',
+      setOpsPreferLocal: 'Prefer local candidates',
+      setOpsPreferLocalHint: 'Only reorders name-detected local routes to the head of the chain; it never vetoes a route. Off keeps the configured order.',
+      setOpsFallbackNote: 'The ops.fallbacks chain is an array and is not editable in this form: set ops.fallbacks: [{provider, model}] in the profile cordis.patch.yml.',
       setNotifyMajor: 'Route structural changes into the input queue (yellow tier)',
       setNotifyMajorHint: 'Inserts one queue message on add/remove/reorder so the model re-aligns the board; pure status refreshes never trigger it.',
       setSaved: 'Saved',
@@ -1082,6 +1100,7 @@ window.__ModuleLoader__.load({
       .pb-ops-out.bad { border-left-color: var(--dsw-alias-state-error-primary); }
       .pb-ops-out.warn { border-left-color: var(--dsw-alias-state-warn-primary); }
       .pb-ops-think { margin-top: 7px; border-left: 2px solid var(--dsw-alias-border-l2); padding: 2px 0 2px 7px; }
+      .pb-ops-note { margin-top: 2px; border-left: 2px solid var(--dsw-alias-state-warn-primary); padding: 2px 0 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.45; }
       .pb-ops-think-body { color: var(--dsw-alias-label-tertiary); font-size: 10px; white-space: pre-wrap; word-break: break-word; }
       .pb-ops-area-label { display: block; color: var(--dsw-alias-label-tertiary); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
       @media (max-width: 760px) { .pb-ops-hint { display: none; } }
@@ -1646,6 +1665,8 @@ window.__ModuleLoader__.load({
         default: body && body.default ? body.default : null,
         // 宿主侧 ops.enabled=false 时的整块开关信号（旧版回执没这个字段 = 未关）。
         disabled: !!(body && body.disabled === true),
+        // v0.8.0：白名单链为空 = 未钉定。块照常渲染，但按钮禁用 + 给引导文案。
+        unconfigured: !!(body && body.unconfigured === true),
       }
     }
 
@@ -1655,6 +1676,13 @@ window.__ModuleLoader__.load({
 
     function opsLabelOf(m) {
       return String(m && typeof m === 'object' ? (m.label || m.id || '') : (m || ''))
+    }
+
+    /** 候选后面挂「本地 / 云端」标记（服务端名字判定的结果，只作提示不作裁决）。 */
+    function opsModelLabel(t, m) {
+      const base = opsLabelOf(m)
+      if (!m || typeof m !== 'object' || m.local === undefined || !base) return base
+      return `${base} · ${t(m.local ? 'opsLocalTag' : 'opsCloudTag')}`
     }
 
     /**
@@ -1674,8 +1702,12 @@ window.__ModuleLoader__.load({
         ? `${v.ok ? t('opsValidOk') : t('opsValidBad')} · ${Number(v.count) || 0} ${t('opsItemsUnit')}`
         : ''
       const retried = Number(json.attempts) > 1 ? `${t('opsRetried')} ${Number(json.attempts) - 1}` : ''
+      // v0.8.0：降级过才报一行（哪条路由真正服了这次动作），一次过不占输出区。
+      const downgraded = Number(json.routeIndex) > 0
+        ? t('opsRouteDowngraded').replace('N', String(Number(json.routeIndex) + 1))
+        : ''
       const filler = (answer || changed || json.op === 'validate') ? '' : t('opsNoChanges')
-      const text = [filler, answer, verdict, retried, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
+      const text = [filler, answer, verdict, retried, downgraded, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
       const kind = v && v.ok !== true ? 'bad' : (notes.length || lines.length ? 'warn' : 'ok')
       return { think, kind, text }
     }
@@ -1688,6 +1720,8 @@ window.__ModuleLoader__.load({
       const [busy, setBusy] = useState('')
       const [out, setOut] = useState(null)
       const [off, setOff] = useState(false)
+      // 白名单链为空（未钉定路由）：块照常渲染，但三个动作一律禁用 + 给引导文案。
+      const [unconf, setUnconf] = useState(false)
       const primed = useRef(false)
 
       // 开关位不能只信首帧：ops.enabled 是 volatile，设置页改完服务端立刻 403/放行，
@@ -1706,6 +1740,7 @@ window.__ModuleLoader__.load({
               // 改回开：块得自己回来，不能等重挂载。
               setOff(false)
               setProviders(data.providers)
+              setUnconf(data.unconfigured)
               if (primed.current) return
               primed.current = true
               const d = data.default || {}
@@ -1722,9 +1757,12 @@ window.__ModuleLoader__.load({
         }
       }, [sessionId])
 
+      // 未钉定时连输入一起锁住：避免用户写完一句指令才撞 403。
+      const locked = Boolean(disabled) || unconf
+
       const active = providers.find((p) => p && p.id === provider) || null
       const rawModels = active && Array.isArray(active.models) ? active.models : []
-      const labelById = new Map(rawModels.map((m) => [opsIdOf(m), opsLabelOf(m)]))
+      const labelById = new Map(rawModels.map((m) => [opsIdOf(m), opsModelLabel(t, m)]))
       const modelIds = Array.from(new Set(rawModels.map(opsIdOf).filter(Boolean)))
       if (model && !labelById.has(model)) {
         modelIds.unshift(model)
@@ -1739,7 +1777,7 @@ window.__ModuleLoader__.load({
       }
 
       const run = async (op) => {
-        if (busy || !sessionId) return
+        if (busy || !sessionId || unconf) return
         setBusy(op)
         setOut(null)
         try {
@@ -1775,51 +1813,52 @@ window.__ModuleLoader__.load({
           h('span', { className: 'pb-ops-title' }, t('opsTitle')),
           h('span', { className: 'pb-ops-hint' }, t('opsHint')),
         ),
-        h(
-          'div',
-          { className: 'pb-ops-row' },
-          h(
-            'label',
-            { className: 'pb-ops-field' },
-            h('span', null, t('opsProvider')),
+        unconf
+          // 未钉定：不给「沿用设置页」这种误导选项，直接说清该去哪配。
+          ? h('div', { className: 'pb-ops-note' }, t('opsUnconfigured'))
+          : h(
+            'div',
+            { className: 'pb-ops-row' },
             h(
-              'select',
-              {
-                className: 'pb-ops-select',
-                value: provider,
-                disabled: Boolean(busy) || Boolean(disabled) || providers.length === 0,
-                'aria-label': t('opsProvider'),
-                onChange: (event) => pickProvider(event.target.value),
-              },
-              h('option', { value: '' }, t('opsProviderNone')),
-              providers.map((p) => h('option', { key: p.id, value: p.id }, p.label || p.id)),
+              'label',
+              { className: 'pb-ops-field' },
+              h('span', null, t('opsProvider')),
+              h(
+                'select',
+                {
+                  className: 'pb-ops-select',
+                  value: provider,
+                  disabled: Boolean(busy) || locked || providers.length === 0,
+                  'aria-label': t('opsProvider'),
+                  onChange: (event) => pickProvider(event.target.value),
+                },
+                providers.map((p) => h('option', { key: p.id, value: p.id }, opsModelLabel(t, p) || p.id)),
+              ),
+            ),
+            h(
+              'label',
+              { className: 'pb-ops-field' },
+              h('span', null, t('opsModel')),
+              h(
+                'select',
+                {
+                  className: 'pb-ops-select',
+                  value: model,
+                  disabled: Boolean(busy) || locked || modelIds.length === 0,
+                  'aria-label': t('opsModel'),
+                  onChange: (event) => setModel(event.target.value),
+                },
+                modelIds.map((id) => h('option', { key: id, value: id }, labelById.get(id) || id)),
+              ),
             ),
           ),
-          h(
-            'label',
-            { className: 'pb-ops-field' },
-            h('span', null, t('opsModel')),
-            h(
-              'select',
-              {
-                className: 'pb-ops-select',
-                value: model,
-                disabled: Boolean(busy) || Boolean(disabled) || modelIds.length === 0,
-                'aria-label': t('opsModel'),
-                onChange: (event) => setModel(event.target.value),
-              },
-              h('option', { value: '' }, t('opsProviderNone')),
-              modelIds.map((id) => h('option', { key: id, value: id }, labelById.get(id) || id)),
-            ),
-          ),
-        ),
         h('input', {
           className: 'pb-ops-input',
           type: 'text',
           value: question,
           placeholder: t('opsQuestion'),
           'aria-label': t('opsQuestion'),
-          disabled: Boolean(busy) || Boolean(disabled),
+          disabled: Boolean(busy) || locked,
           onChange: (event) => setQuestion(event.target.value),
           onKeyDown: (event) => {
             if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) run('mutate')
@@ -1834,7 +1873,7 @@ window.__ModuleLoader__.load({
               key: pair[0],
               type: 'button',
               className: pair[0] === 'refine' ? 'pb-btn pb-btn-primary' : 'pb-btn',
-              disabled: Boolean(busy) || Boolean(disabled),
+              disabled: Boolean(busy) || locked,
               onClick: () => run(pair[0]),
             },
             busy === pair[0] ? t('opsBusy') : t(pair[1]),
@@ -2801,6 +2840,12 @@ window.__ModuleLoader__.load({
           SettingsCard,
           { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint'), defaultOpen: false },
           h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
+          h(SettingsRow, { label: t('setOpsRouteProvider'), hint: t('setOpsRouteProviderHint') },
+            textInput('ops', 'routeProvider', '', 'local-35')),
+          h(SettingsRow, { label: t('setOpsRouteModel') },
+            textInput('ops', 'routeModel', '', 'Qwen3.6-35B-A3B')),
+          h(SettingsRow, { label: t('setOpsPreferLocal'), hint: t('setOpsPreferLocalHint') }, switchInput('ops', ops, 'preferLocal', true)),
+          h('div', { className: 'dsu-hint' }, t('setOpsFallbackNote')),
           h(SettingsRow, { label: t('setNotifyMajor'), hint: t('setNotifyMajorHint') },
             h(SettingsSwitch, {
               checked: Object.prototype.hasOwnProperty.call(draft, 'notifyMajorChanges') ? draft.notifyMajorChanges : value.notifyMajorChanges !== false,

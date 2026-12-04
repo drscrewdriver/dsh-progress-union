@@ -1,8 +1,10 @@
 /**
  * 0.7.0 rc.3 验收：R3 侧边栏 LLM 任务操作。
- * validateBoard / validateProposal 纯函数 + /ops/providers + /ops 三操作
- * （refine/mutate/ask；validate 只留路由，面板不再放按钮）。
- * 0.7.9 硬约束：模型输出不符格式一律打回重问（最多三轮），绝不半应用；
+ * validateBoard / validateProposal / buildOpsChain 纯函数 + /ops/providers
+ * + /ops 三操作（refine/mutate/ask；validate 只留路由，面板不再放按钮）。
+ * 0.7.9 硬约束：模型输出不符格式一律打回重问（最多三轮），绕开半应用；
+ * 0.8.0 硬约束：介入范围 = 配置白名单（主路由 + ops.fallbacks），链外一律 403，
+ * 未钉定也一律 403，绝不退回宿主主模型；传输失败按链降级。
  * 不新开顶级标签、零新增依赖；
  * origin='ops' 不得让主模型看起来「同步过板」（stepsSinceModel 不归零）。
  */
@@ -14,7 +16,7 @@ import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
-const { validateBoard, validateProposal } = await import('../index.js')
+const { validateBoard, validateProposal, isLocalRouteName, buildOpsChain, withOpsFeedback } = await import('../index.js')
 
 const OPS = '/progress-union/ops'
 
@@ -31,7 +33,13 @@ function llmMock(reply, calls) {
 async function booted({ config = {}, reply = '{}', calls = [], providers = undefined } = {}) {
   const llm = { ...llmMock(reply, calls), ...(providers ? { listProviders: async () => providers } : {}) }
   const harness = createHarness({
-    config: { assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0 }, ...config },
+    config: {
+      assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0 },
+      // v0.8.0：ops 的介入范围 = 白名单。默认钉一条 local/qwen（与 llmMock 对得上），
+      // 需要测「未钉定」的用例自己把 routeProvider/routeModel 清空。
+      ops: { enabled: true, routeProvider: 'local', routeModel: 'qwen', preferLocal: true, fallbacks: [] },
+      ...config,
+    },
     llm,
   })
   await harness.run()
@@ -123,22 +131,72 @@ test('validateProposal：条数超上限只截断不打回；ask 只硬要求 an
   assert.equal(validateProposal(state, { changes: [{ kind: 'add', title: '丙' }], answer: '好' }, 'ask').ok, true, 'ask 硬塞 changes 由路由丢弃，不算格式错')
 })
 
+// ── 路由链纯函数（v0.8.0 白名单）───────────────────────────────
+
+test('buildOpsChain：主路由在前、条目按序在后，缺 provider/model 剔除、同串去重', () => {
+  const chain = buildOpsChain(
+    { provider: 'local-35', model: 'Qwen3.6-35B-A3B' },
+    [{ provider: 'local-35', model: 'Qwen3.6-35B-A3B' }, { provider: '', model: 'x' }, { provider: 'strata', model: 'qwen3.8-flash-iq2_xs' }],
+    false,
+  )
+  assert.deepEqual(chain.map((r) => `${r.provider}/${r.model}`), ['local-35/Qwen3.6-35B-A3B', 'strata/qwen3.8-flash-iq2_xs'], '重复与缺 provider 的条目不占位')
+  assert.deepEqual(buildOpsChain({ provider: '', model: '' }, [], true), [], '主路由缺失 = 空链（未钉定）')
+  assert.deepEqual(buildOpsChain(null, undefined, true), [], '配置形状不对也不抛错')
+})
+
+test('buildOpsChain：preferLocal 只重排不删；关掉则严格按配置顺序', () => {
+  const primary = { provider: 'deepseek-account', model: 'deepseek-v4-pro' }
+  const fallbacks = [{ provider: 'local-35', model: 'Qwen3.6-35B-A3B' }]
+  const on = buildOpsChain(primary, fallbacks, true)
+  assert.deepEqual(on.map((r) => r.provider), ['local-35', 'deepseek-account'], '本地候选排到链首')
+  assert.equal(on.length, 2, '重排不得丢条目')
+  assert.deepEqual(buildOpsChain(primary, fallbacks, false).map((r) => r.provider), ['deepseek-account', 'local-35'], '关掉后按配置顺序')
+})
+
+test('isLocalRouteName：provider 命名与量化后缀都能命中，云端旗舰不算本地', () => {
+  assert.equal(isLocalRouteName('local-35', 'Qwen3.6-35B-A3B'), true, 'provider 名命中')
+  assert.equal(isLocalRouteName('strata', 'qwen3.8-flash-iq2_xs'), true, '量化后缀命中')
+  assert.equal(isLocalRouteName('ollama', 'llama3.1:8b'), true)
+  assert.equal(isLocalRouteName('deepseek-account', 'deepseek-v4-pro'), false, '付费旗舰不得误标为本地')
+})
+
+test('withOpsFeedback：无错误时原提示逐字不动，有错误时把原因清单贴回后面', () => {
+  assert.equal(withOpsFeedback('BASE', null), 'BASE', '首轮不许改写提示')
+  assert.equal(withOpsFeedback('BASE', []), 'BASE')
+  const fed = withOpsFeedback('BASE', ['第 1 条 不是对象', '第 2 条 kind 非法'])
+  assert.match(fed, /^BASE/, '原提示必须逐字保留在前')
+  assert.match(fed, /- 第 1 条 不是对象/)
+  assert.match(fed, /- 第 2 条 kind 非法/)
+})
+
 // ── /ops/providers ──────────────────────────────────────────────────────
 
-test('providers：llm.listProviders 有值就列出来；服务缺失退回空数组不报错', async () => {
-  const harness = await booted({ providers: [{ id: 'local', models: [{ id: 'qwen', label: 'Qwen 3' }, 'deepseek'] }, { name: 'other' }] })
+test('providers：候选只来自配置白名单，不再枚举宿主 listProviders', async () => {
+  let listed = 0
+  const harness = await booted({
+    providers: [{ id: 'deepseek-official', models: ['deepseek-v4-pro'] }],
+    config: { ops: { enabled: true, routeProvider: 'local-35', routeModel: 'Qwen3.6-35B-A3B', preferLocal: true, fallbacks: [{ provider: 'deepseek-account', model: 'deepseek-v4-pro' }] } },
+  })
+  const src = harness.ctx.get('llm')
+  const origin = src.listProviders
+  src.listProviders = async () => { listed += 1; return origin() }
   const res = await callRoute(harness, `${OPS}/providers`, { method: 'GET', url: `${OPS}/providers`, headers: {} })
   const json = res.json()
   assert.equal(json.ok, true)
-  assert.equal(json.disabled, false, '默认开关下 providers 必须报 disabled=false')
-  assert.deepEqual(json.providers.map((p) => p.id), ['local', 'other'])
-  assert.deepEqual(json.providers[0].models.map((m) => m.id), ['qwen', 'deepseek'])
-  assert.equal(json.default.provider, 'local', '无宿主默认选择时退回设置页')
+  assert.equal(json.disabled, false)
+  assert.equal(json.unconfigured, false, '钉了主路由就不是未钉定')
+  assert.equal(listed, 0, '白名单为准：一个宿主 provider 都不去枚举')
+  assert.deepEqual(json.routes.map((r) => `${r.provider}/${r.model}`), ['local-35/Qwen3.6-35B-A3B', 'deepseek-account/deepseek-v4-pro'])
+  assert.deepEqual(json.routes.map((r) => r.local), [true, false], '本地/云端标记要随链给出')
+  assert.deepEqual(json.providers.map((p) => p.id), ['local-35', 'deepseek-account'], 'providers 仍按 provider 聚合（旧客户端兼容）')
+  assert.deepEqual(json.providers[0].models.map((m) => m.id), ['Qwen3.6-35B-A3B'])
+  assert.deepEqual(json.default, { provider: 'local-35', model: 'Qwen3.6-35B-A3B' }, '默认就是链首')
+  assert.deepEqual(json.host, { provider: 'local', model: 'qwen' }, '宿主当前选择只作展示')
 
-  const bare = await booted({ reply: '{}' })
+  const bare = await booted({ config: { ops: { enabled: true, routeProvider: '', routeModel: '' } } })
   const j2 = (await callRoute(bare, `${OPS}/providers`, { method: 'GET', url: `${OPS}/providers`, headers: {} })).json()
-  assert.deepEqual(j2.providers, [], 'listProviders 不存在必须给空数组')
-  assert.equal(j2.configured.mode, 'registered')
+  assert.equal(j2.unconfigured, true, '链空必须报 unconfigured，而不是只给空数组')
+  assert.deepEqual(j2.providers, [])
 
   const wrong = await callRoute(harness, `${OPS}/providers`, { method: 'POST', url: `${OPS}/providers`, headers: {} })
   assert.equal(wrong.status, 405)
@@ -242,7 +300,7 @@ test('三轮都不合规 → 502，一次板都未动', async () => {
   const before = await snapshot(harness)
   const r = await ops(harness, { sessionId: SESSION, op: 'refine' })
   assert.equal(r.status, 502)
-  assert.match(r.json.error, /没有返回符合校验格式的输出/)
+  assert.match(r.json.error, /路由链上没有一条给出可用输出/)
   assert.match(r.json.error, /kind 非法/)
   assert.equal(calls.length, 3, '一次原始 + 两次打回')
   assert.equal((await snapshot(harness)).revision, before.revision, '打回失败不许留痕')
@@ -298,14 +356,65 @@ test('op=mutate/ask 缺 question、未知 op、缺 sessionId 一律 400', async 
   assert.equal((await ops(harness, { sessionId: '', op: 'validate' })).status, 400)
 })
 
-test('未配置辅助模型 → 400，且不落任何改动', async () => {
-  const harness = await booted({ config: { assistant: { mode: '' } }, reply: '{"changes":[{"kind":"add","title":"x"}]}' })
+test('未钉定模型路由 → 403，一帧 token 都不发', async () => {
+  const calls = []
+  const harness = await booted({ calls, config: { ops: { enabled: true, routeProvider: '', routeModel: '' } }, reply: '{"changes":[{"kind":"add","title":"x"}]}' })
+  const before = await snapshot(harness)
+  for (const op of ['refine', 'mutate', 'ask']) {
+    const r = await ops(harness, { sessionId: SESSION, op, question: '拆一下' })
+    assert.equal(r.status, 403, `${op} 在未钉定路由时必须 403`)
+    assert.match(r.json.error, /未钉定模型路由|ops\.fallbacks/)
+  }
+  assert.equal(calls.length, 0, '未钉定不得发出任何一次模型调用')
+  assert.equal((await snapshot(harness)).revision, before.revision, '没钉路由就不许动板')
+  // 体检不花 token，与路由无关，仍照常可用
+  const v = await ops(harness, { sessionId: SESSION, op: 'validate' })
+  assert.equal(v.status, 200)
+})
+
+test('选了链外的 provider/model → 403，并把链上候选告知回去', async () => {
+  const calls = []
+  const harness = await booted({ calls, reply: '{"changes":[]}' })
+  const r = await ops(harness, { sessionId: SESSION, op: 'refine', provider: 'deepseek-account', model: 'deepseek-v4-pro' })
+  assert.equal(r.status, 403)
+  assert.match(r.json.error, /不在 ops 允许范围内/)
+  assert.match(r.json.error, /local\/qwen/, '必须把链上真值告知回去，否则用户无从改配置')
+  assert.equal(calls.length, 0)
+})
+
+test('主路由传输失败 → 沿链降级到下一条，routeIndex 告知降级位次', async () => {
+  const calls = []
+  const harness = await booted({
+    calls,
+    config: { ops: { enabled: true, routeProvider: 'local', routeModel: 'qwen', preferLocal: false, fallbacks: [{ provider: 'backup', model: 'small' }] } },
+    reply: () => (calls.length === 1 ? (() => { throw new Error('assistant-empty') })() : JSON.stringify({ thinking: '主路由挂了，这条顶上', changes: [{ kind: 'add', title: '拆项' }], answer: '已落盘' })),
+  })
   const before = await snapshot(harness)
   const r = await ops(harness, { sessionId: SESSION, op: 'refine' })
-  assert.equal(r.status, 400)
-  assert.match(r.json.error, /辅助模型未配置/)
-  const after = await snapshot(harness)
-  assert.equal(after.revision, before.revision, '拿不到模型就不许动板')
+  assert.equal(r.json.applied, true, '主路由传输失败不得直接放弃，要沿链降级')
+  assert.equal(r.json.routeIndex, 1, '服务的是链上第二条')
+  assert.deepEqual(r.json.route, { provider: 'backup', model: 'small', local: false })
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].provider, 'backup')
+  assert.equal(calls[1].model, 'small')
+  assert.equal((await snapshot(harness)).revision, before.revision + 1)
+})
+
+test('全链都拉不出可用输出 → 502，逐条路由的失败原因都告知', async () => {
+  const calls = []
+  const harness = await booted({
+    calls,
+    config: { ops: { enabled: true, routeProvider: 'local', routeModel: 'qwen', preferLocal: false, fallbacks: [{ provider: 'backup', model: 'small' }] } },
+    reply: '纯文本，不是 JSON',
+  })
+  const before = await snapshot(harness)
+  const r = await ops(harness, { sessionId: SESSION, op: 'refine' })
+  assert.equal(r.status, 502)
+  assert.match(r.json.error, /路由链上没有一条给出可用输出/)
+  assert.match(r.json.error, /local\/qwen：/)
+  assert.match(r.json.error, /backup\/small：/)
+  assert.equal(calls.length, 6, '两条路由各走满三轮格式打回')
+  assert.equal((await snapshot(harness)).revision, before.revision)
 })
 
 test('模型乱答（无 JSON）→ 三轮都拉不回来，502 且板不变', async () => {

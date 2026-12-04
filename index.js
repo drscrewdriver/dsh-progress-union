@@ -93,9 +93,22 @@ export const Config = z.object({
   }).default({}),
   // v0.7.0 R4：任务板重大（结构性）变更提醒落输入队列。
   notifyMajorChanges: z.boolean().default(true).volatile(),
-  // v0.7.0 R3：侧边栏 LLM 任务操作面（整块开关；默认模型仍走 assistant.* 与宿主默认）。
+  // v0.7.0 R3：侧边栏 LLM 任务操作面（整块开关）。
+  // v0.8.0：介入范围限定——只有链上（主路由 + ops.fallbacks）显式写出的
+  // provider/model 才能动板。链为空即 403，不再悄悄沿用宿主主模型烧高价 token。
   ops: z.object({
     enabled: z.boolean().default(true).volatile(),
+    // 主路由（钉定才准介入）：两者都必填才算配好；走宿主已注册渠道（registered）。
+    routeProvider: z.string().default('').volatile(),
+    routeModel: z.string().default('').volatile(),
+    // 本地优先：只把按名字判定的本地候选排到链首，不参与裁决、不删条目。
+    preferLocal: z.boolean().default(true).volatile(),
+    // 有序降级链（每条各享全额 timeoutMs；与主路由同 provider+model 的条目剔除）。
+    // 数组不进设置表单（宿主表单不渲染数组），真值走 cordis.patch.yml。
+    fallbacks: z.array(z.object({
+      provider: z.string().default(''),
+      model: z.string().default(''),
+    })).default([]),
   }).default({}),
 })
 
@@ -803,6 +816,47 @@ function withOpsFeedback(prompt, errors) {
   return `${prompt}\n\n上一次输出不符合校验格式，逐条问题：\n${errors.map((line) => `- ${line}`).join('\n')}\n请重新只输出一个 JSON 对象（字段与格式同上），不要解释、不要代码围栏。`
 }
 
+// v0.8.0 介入范围限定：本地命名识别只用于排序与提示，**不参与裁决**。
+// 裁决口径是白名单（ops.routeProvider/Model + ops.fallbacks），链外一律 403。
+// 两条实际在用的本地路由都能命中：provider=local-35（LOCAL_NAME_RE）、
+// model=qwen3.8-flash-iq2_xs（QUANT_RE）。
+const LOCAL_NAME_RE = /(local|ollama|lm-?studio|llama\.cpp|vllm|gguf|npu|self[-_]?host|desktop)/i
+const QUANT_RE = /(?:[:_-]|^)(?:iq[0-9][a-z0-9_]*|q[0-9](?:_[0-9])?(?:_[a-z0-9]+)?|awq|bnb|[48]bit)(?:[:_-]|$)/i
+
+/** 该 provider/model 看上去是不是本地档（名字判定，不作裁决）。 */
+function isLocalRouteName(provider, model) {
+  return LOCAL_NAME_RE.test(String(provider || '')) || QUANT_RE.test(String(model || ''))
+}
+
+/**
+ * 组装 ops 允许介入的路由链（纯决策，照 prime-memory buildRouteChain 的防御姿态）：
+ * 主路由在前、回退条目按配置顺序在后；provider/model 任一缺失的条目剔除；
+ * 完全相同的 provider::model 只留第一条（注定失败的重复尝试不值得占位）。
+ * preferLocal=true 且链上同时有本地与云端候选时，把本地排到前面（只重排、不删）。
+ * 返回空链 = 未钉定，调用侧一律 403。
+ */
+function buildOpsChain(primary, fallbacks, preferLocal) {
+  const routes = []
+  const seen = new Set()
+  const push = (rawProvider, rawModel) => {
+    const provider = String(rawProvider || '').trim()
+    const model = String(rawModel || '').trim()
+    if (!provider || !model) return
+    const key = `${provider}::${model}`
+    if (seen.has(key)) return
+    seen.add(key)
+    routes.push({ provider, model, local: isLocalRouteName(provider, model) })
+  }
+  push(primary && primary.provider, primary && primary.model)
+  for (const entry of Array.isArray(fallbacks) ? fallbacks : []) {
+    push(entry && entry.provider, entry && entry.model)
+  }
+  if (preferLocal === true && routes.some((r) => r.local) && routes.some((r) => !r.local)) {
+    return routes.filter((r) => r.local).concat(routes.filter((r) => !r.local))
+  }
+  return routes
+}
+
 // ops 三路 system：严格 JSON、统一形状 `{thinking,changes,answer}`、最多 8 条改动。
 // 只有 refine/mutate 会动板；ask 只回文本，模型若硬塞 changes 也会被路由丢掉。
 // thinking 是给面板「思考区」看的一句话理由，不参与格式判定（缺了不打回）。
@@ -838,7 +892,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1617,7 +1671,7 @@ const DEFAULT_CONFIG = {
   notifyMajorChanges: true,
   // v0.7.0 R3：侧边栏 LLM 任务操作块。enabled=false 时 providers 面报 disabled、
   //   POST /ops 直接 403，客户端整块收起（不依赖 assistant 是否已配）。
-  ops: { enabled: true },
+  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [] },
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -3385,71 +3439,88 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   //      只复用既有辅助通道 callAssistant；不新开顶级标签、零新增依赖。
   // ==========================================================================
 
-  // provider/model 候选：照 prime-memory 口径——先问 llm.listProviders()，
-  // 再读 agentDefaultModel.currentSelection() 拿宿主当前选择。服务缺失就空数组，
-  // 面板据此隐藏下拉（而不是报错）。
+  // 介入范围（v0.8.0）：候选**只来自配置白名单** —— ops.routeProvider/routeModel 为
+  // 主路由，ops.fallbacks 为有序降级链。不再打宿主 llm.listProviders() 全量枚举：
+  // 「任何注册模型都能动板」既烧钱又不可审计（prime-memory 同口径：部署上限与
+  // 运行时选择分开，这里上限就是白名单本身）。providers 字段按 provider 聚合链上
+  // 条目，形状与旧客户端兼容；链为空即 unconfigured。
+  function opsChainOf() {
+    return buildOpsChain(
+      { provider: cfg.ops.routeProvider, model: cfg.ops.routeModel },
+      cfg.ops.fallbacks,
+      cfg.ops.preferLocal,
+    )
+  }
+
   async function opsProviders() {
     const a0 = liveAssistant()
-    // ops.enabled=false：整块开关关掉。不再去枚举宿主 provider（省一次宿主调用），
-    // 直接报 disabled，客户端据此把操作块整体收起（而不是报错）。
+    // ops.enabled=false：整块开关关掉，直接报 disabled，客户端据此把操作块整体收起。
     if (cfg.ops.enabled !== true) {
       return {
         ok: true,
         disabled: true,
+        unconfigured: false,
+        routes: [],
         providers: [],
         default: { provider: '', model: '' },
+        host: { provider: String(a0.provider || ''), model: String(a0.model || '') },
         configured: { mode: String(a0.mode || ''), provider: String(a0.provider || ''), model: String(a0.model || '') },
       }
     }
-    const providers = []
-    const src = ctx.llm && typeof ctx.llm.listProviders === 'function' ? ctx.llm : llm
-    try {
-      const list = src && typeof src.listProviders === 'function' ? await src.listProviders() : []
-      for (const p of list || []) {
-        if (!p || typeof p !== 'object') continue
-        const id = String(p.id ?? p.name ?? '').trim()
-        if (!id) continue
-        const models = (Array.isArray(p.models) ? p.models : [])
-          .map((m) => (typeof m === 'string' ? { id: m, label: m }
-            : (m && m.id ? { id: String(m.id), label: String(m.label ?? m.name ?? m.id) } : null)))
-          .filter(Boolean)
-        providers.push({ id, label: String(p.label ?? p.displayName ?? id), models })
+    const chain = opsChainOf()
+    const byProvider = new Map()
+    for (const route of chain) {
+      if (!byProvider.has(route.provider)) {
+        byProvider.set(route.provider, { id: route.provider, label: route.provider, models: [], local: true })
       }
-    } catch (_err) {}
-    let selection = null
-    try {
-      selection = ctx.get('agentDefaultModel')?.currentSelection?.() ?? null
-    } catch (_err) {}
-    const a = liveAssistant()
-    const sel = isObject(selection) ? { provider: String(selection.provider ?? ''), model: String(selection.model ?? '') } : { provider: '', model: '' }
+      const bucket = byProvider.get(route.provider)
+      bucket.models.push({ id: route.model, label: route.model, local: route.local })
+      // 同一 provider 下混了云端条目时不能整家标本地（命名只到 provider 粒度不够准）。
+      if (route.local !== true) bucket.local = false
+    }
+    const head = chain.length > 0 ? chain[0] : null
     return {
       ok: true,
       disabled: false,
-      providers,
-      default: sel.provider && sel.model ? sel : { provider: String(a.provider || ''), model: String(a.model || '') },
-      configured: { mode: String(a.mode || ''), provider: String(a.provider || ''), model: String(a.model || '') },
+      // 链空 = 未钉定：客户端据此禁用按钮并给引导文案，而不是给一堆禁用下拉。
+      unconfigured: chain.length === 0,
+      routes: chain,
+      providers: Array.from(byProvider.values()),
+      default: head ? { provider: head.provider, model: head.model } : { provider: '', model: '' },
+      // host 只作展示：面板要能说清「宿主主模型是 X，但 ops 不拿它动板」。
+      host: { provider: String(a0.provider || ''), model: String(a0.model || '') },
+      configured: {
+        mode: chain.length > 0 ? 'registered' : String(a0.mode || ''),
+        provider: head ? head.provider : '',
+        model: head ? head.model : '',
+      },
     }
   }
 
-  // 面板显式给了 provider/model → 走宿主 registered（下拉选的就是宿主已注册渠道）；
-  // 没选就回退设置页的 mode。两边都凑不齐可用组合则返回 null（路由当 400，不进 LLM）。
-  function opsAssistantArgs(body) {
-    const base = liveAssistant()
+  // 选定这次动作用哪条路由（v0.8.0）：面板给了 provider/model 就必须命中链上条目
+  // （链外一律 403）；没给就取链首。恒走宿主 registered —— ops 不再沿用 assistant
+  // 的 mode，也不再用 direct 端点：白名单里的 provider 必须是宿主已注册渠道。
+  function opsRouteChoice(body) {
+    const chain = opsChainOf()
+    if (chain.length === 0) return { chain, index: -1, route: null, args: null, error: 'unconfigured' }
     const reqProvider = String(body && body.provider ? body.provider : '').trim()
     const reqModel = String(body && body.model ? body.model : '').trim()
-    const provider = reqProvider || String(base.provider || '').trim()
-    const model = reqModel || String(base.model || '').trim()
-    const explicit = reqProvider !== '' || reqModel !== ''
-    const mode = explicit && provider && model ? 'registered' : String(base.mode || '')
-    if (mode === 'registered') {
-      if (!llm || typeof llm.stream !== 'function' || !provider || !model) return null
-      return { ...base, mode: 'registered', provider, model, maxSlotChanges: OPS_MAX_CHANGES }
+    let index = 0
+    if (reqProvider !== '' || reqModel !== '') {
+      index = chain.findIndex((route) => (reqProvider === '' || route.provider === reqProvider)
+        && (reqModel === '' || route.model === reqModel))
+      if (index < 0) return { chain, index: -1, route: null, args: null, error: 'off-chain' }
     }
-    if (mode === 'direct') {
-      if (!String(base.baseUrl || '').trim() || !model) return null
-      return { ...base, mode: 'direct', model }
+    if (!llm || typeof llm.stream !== 'function') {
+      return { chain, index, route: chain[index], args: null, error: 'no-llm' }
     }
-    return null
+    const route = chain[index]
+    return {
+      chain,
+      index,
+      route,
+      args: { ...liveAssistant(), mode: 'registered', provider: route.provider, model: route.model, maxSlotChanges: OPS_MAX_CHANGES },
+    }
   }
 
   // 喂给模型的板必须带 id，否则它无法指认“edit/remove 哪一项”。
@@ -3555,8 +3626,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (op === 'mutate' && !question) badRequest('增删改操作需要一句指令')
     if (op === 'ask' && !question) badRequest('问询需要一个问题')
 
-    const a = opsAssistantArgs(body)
-    if (!a) badRequest('辅助模型未配置：请在设置页选 provider/model，或在面板下拉里直接指定')
+    const choice = opsRouteChoice(body)
+    if (choice.error === 'unconfigured') {
+      forbidden('ops 未钉定模型路由：请在「设置 → 进度板 → LLM 操作与队列提醒」填主路由的 provider/model，或在 cordis.patch.yml 配 ops.routeProvider / ops.routeModel 与 ops.fallbacks')
+    }
+    if (choice.error === 'off-chain') {
+      forbidden(`所选模型不在 ops 允许范围内：${String(body && body.provider ? body.provider : '')}/${String(body && body.model ? body.model : '')}（链上只有 ${choice.chain.map((r) => `${r.provider}/${r.model}`).join('、')}）`)
+    }
+    if (choice.error === 'no-llm') badRequest('宿主未暴露 llm.stream，ops 无法调用模型')
 
     const cap = Math.max(Number(cfg.observer.maxItems) || 12, 24)
     const lines = [
@@ -3578,35 +3655,45 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       lines.push(`指令：${question}`)
     }
     const system = op === 'refine' ? OPS_REFINE_SYSTEM : (op === 'mutate' ? OPS_MUTATE_SYSTEM : OPS_ASK_SYSTEM)
-    // 打回重试（v0.7.9）：模型这一次的输出必须先过 validateProposal，不过就把
-    // 逐条原因喂回去重新要一次，最多 OPS_MAX_ATTEMPTS 次。不再「丢弃非法条目、
-    // 落盘其余」——那样板会半改，模型也永远收不到「你刚才哪条不合规」的反馈。
-    // 传输失败（宿主报错/超时）不重跑：那不是格式问题，重试只会多花一份 token。
+    // 两层重试（v0.8.0）：内层是 0.7.9 的格式打回（同一条路由最多 OPS_MAX_ATTEMPTS 次，
+    // 不合规就把逐条原因喂回去重新要）；外层是路由降级 —— 一条路由传输失败即判死，
+    // 切链上下一条（每条各享全额 timeoutMs，prime-memory ADR-0004 同语义）；格式打回
+    // 耗尽也切下一条。全链失败才 502，并把每条路由的失败原因汇总回去——
+    // 「哪条路由为什么不行」是用户唯一能据此改配置的信号。
     const basePrompt = lines.join('\n')
     let proposal = null
-    let reject = null
-    let attempts = 0
-    while (attempts < OPS_MAX_ATTEMPTS) {
-      attempts += 1
-      let raw
-      try {
-        raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a })
-      } catch (err) {
-        const error = new Error(`辅助模型调用失败：${err instanceof Error ? err.message : String(err)}`)
-        error.statusCode = 502
-        throw error
+    let served = null
+    const failures = []
+    for (let i = choice.index; i < choice.chain.length; i += 1) {
+      const route = choice.chain[i]
+      const a = { ...choice.args, provider: route.provider, model: route.model }
+      let reject = null
+      let attempts = 0
+      let transport = ''
+      while (attempts < OPS_MAX_ATTEMPTS) {
+        attempts += 1
+        let raw
+        try {
+          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a })
+        } catch (err) {
+          transport = err instanceof Error ? err.message : String(err)
+          break
+        }
+        const parsed = parseProposal(raw)
+        const check = validateProposal(state, parsed, op)
+        if (check.ok) {
+          proposal = parsed
+          reject = null
+          served = { route, index: i, attempts }
+          break
+        }
+        reject = check.errors
       }
-      const parsed = parseProposal(raw)
-      const check = validateProposal(state, parsed, op)
-      if (check.ok) {
-        proposal = parsed
-        reject = null
-        break
-      }
-      reject = check.errors
+      if (proposal) break
+      failures.push(`${route.provider}/${route.model}：${transport ? `调用失败（${transport}）` : (reject || []).join('；')}`)
     }
     if (!proposal) {
-      const error = new Error(`辅助模型没有返回符合校验格式的输出（已打回 ${OPS_MAX_ATTEMPTS - 1} 次）：${(reject || []).join('；')}`)
+      const error = new Error(`ops 路由链上没有一条给出可用输出：${failures.join(' ｜ ')}`)
       error.statusCode = 502
       throw error
     }
@@ -3614,11 +3701,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const answer = text(String(proposal.answer || proposal.note || ''), 1200)
     if (op === 'ask') {
       // 问询只回文本：即使模型硬塞了 changes 也不落盘。
-      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts, answer: answer || '（模型未给出回答）' }
+      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, answer: answer || '（模型未给出回答）' }
     }
     const mapped = opsChanges(state, proposal)
     if (mapped.length === 0) {
-      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts, answer: answer || '无需改动' }
+      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, answer: answer || '无需改动' }
     }
     const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
     const post = validateBoard(result.snapshot.items)
@@ -3629,7 +3716,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       changes: result.changed,
       warnings: result.warnings || [],
       thinking,
-      attempts,
+      attempts: served.attempts,
+      route: served.route,
+      routeIndex: served.index,
       // 落盘后的板面体检结论：不再占一个按钮，随每次回答自动跑。
       // 客户端只在「不 ok 或有提醒」时才把它显示出来，顺利通过时不占输出区。
       validation: { ok: post.ok, count: post.count, errors: post.errors, warnings: post.warnings },

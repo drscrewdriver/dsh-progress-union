@@ -2,6 +2,23 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.8.0 (2026-12-04)
+
+**feat(ops)：介入范围改为配置白名单（主路由 + 有序降级链）；未钉定一律 403，不再静默沿用宿主主模型烧高价 token。**
+
+0.7.x 的 ops 把宿主 `llm.listProviders()` 全量枚举给面板，链空时直接退回 `assistant.*` 与宿主当前选择。真机读到的结果是：`providers` 两个条目且 `models` 都是空数组，`default` 就是 `deepseek-account/deepseek-v4-pro` —— 所谓「可选范围」事实上等于「宿主主模型」，下拉连候选都填不满，而任何注册模型都能被拉来改用户的任务板。本次把范围收紧成白名单，机制照 dsh-prime-memory 的路由链（`buildRouteChain` + ADR-0004 降级语义 + 「部署上限 AND 运行时选择」分层）：
+
+- **新配置面**：`ops.routeProvider` / `ops.routeModel`（主路由，volatile，两者都填才算钉定）、`ops.fallbacks[]`（有序降级链，元素 `{provider, model}`，数组不进表单、只走 `cordis.patch.yml`）、`ops.preferLocal`（volatile，默认开）。
+- **`buildOpsChain(primary, fallbacks, preferLocal)`（纯函数，新增）**：主路由在前、条目按配置顺序在后；provider/model 任一缺失的剔除；同 `provider::model` 去重（注定失败的重复尝试不占位）；`preferLocal` 只在链上同时有本地与云端候选时把本地排到链首（**只重排、不删、不裁决**）。`isLocalRouteName` 靠 `LOCAL_NAME_RE`（local/ollama/lmstudio/vllm/gguf/npu/self-host…）与 `QUANT_RE`（`iq2_xs`/`q4_0`/`:8b`/awq/bnb/4bit）识别，实测 `local-35` 与 `qwen3.8-flash-iq2_xs` 都命中、`deepseek-v4-pro` 不命中；判定结果只用于排序与候选后面的「本地 / 云端」标签。
+- **未钉定即 403**：链为空时 refine/mutate/ask 一律 403（旧行为是静默沿用宿主主模型），`GET /ops/providers` 同时报 `unconfigured:true`；面板把三个按钮与输入一起禁用，块内给一行「该去哪配」的引导，而不是给一堆禁用下拉。`op:"validate"` 仍 200（零 token，与路由无关）。
+- **链外一律 403**：候选不再来自宿主枚举（`listProviders()` 一次都不打），下拉只列链上条目，往下的「沿用设置页」空选项取消；选了链外组合时服务端拒收并把链上真值告知回去。
+- **传输失败沿链降级**：一条路由报错/超时/空输出即判死，切下一条（每条各享全额 `timeoutMs`）；单条路由内保留 0.7.9 的三轮格式打回 → 最坏 `链长 × 3` 次调用（默认链一条时就是 3 次，与 0.7.9 同）。回执新增 `route` / `routeIndex`，客户端只在 `routeIndex > 0` 时往输出区补一行「已降级到链上第 N 条路由」；全链失败才 502，并把每条路由的失败原因逐条汇总回去。
+- **设置页**：「LLM 操作与队列提醒」卡新增三行（主路由 provider / 主路由 model / 本地候选优先）与一段 `ops.fallbacks` 的 patch.yml 说明；`setOpsHint` 改写为白名单语义。i18n 新增 `opsLocalTag` / `opsCloudTag` / `opsRouteDowngraded` / `opsUnconfigured` 与 `setOpsRoute*` / `setOpsPreferLocal*` / `setOpsFallbackNote`，去掉已无用的 `opsProviderNone`。
+
+**行为变更（本版唯一破坏面）**：没配 `ops.routeProvider/routeModel` 的现有部署，侧边栏三个动作从「能用宿主模型」变为「403 + 引导文案」；旧提示「本开关不提供 defaultProvider/defaultModel 覆盖，由宿主选择器承担」已被推翻（当时担心第二套模型配置面，真机证明实际后果是默认拉到付费旗舰）。`/ops/providers` 回执只增字段不改既有键名（`providers`/`default`/`configured` 仍在，语义改为链上视图），`ANCHOR_VERSION` 仍为 1，零新增依赖、不新开顶级标签。
+
+门禁：`node --check index.js client.js anchor.js` 绿；`npm test` **261 pass / 0 fail**（较 0.7.9 +8：`buildOpsChain` 两例、`isLocalRouteName` 一例、`withOpsFeedback` 一例、providers 白名单重写一例、未钉定 403 / 链外 403 / 沿链降级 / 全链失败各一例、客户端降级行一例）。
+
 ## 0.7.9 (2026-12-04)
 
 **feat(ops)：校验不再上按钮；LLM 每次回答分「思考 / 输出」两区；输出不符合校验格式一律打回重问（最多三轮）。**

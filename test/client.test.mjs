@@ -345,6 +345,20 @@ test('0.7.9：回执拆「思考 / 输出」两区，体检通过不占输出区
   assert.equal(quiet.think, '', '模型没给 thinking 时思考区整块缺席，不留空框')
 })
 
+test('0.8.0：降级过才在输出区报一行位次，一次过不占行', () => {
+  const outcome = loadOpsOutcome()
+  // 真字典里 opsRouteDowngraded 带占位 N（zh「链上第 N 条路由」/ en「chain route N」），
+  // 客户端用 replace('N', 位次) 填数；这里用同构文案验证填位本身。
+  const t = (key) => (key === 'opsRouteDowngraded' ? 'chain route N' : key)
+  const head = outcome(t, { op: 'refine', answer: '已拆两步', changes: [{ id: 'a' }], warnings: [], attempts: 1, routeIndex: 0 })
+  assert.equal(head.text.includes('chain route'), false, '链首服务不得多一行噪声')
+  const down = outcome(t, { op: 'mutate', answer: '删掉了', changes: [{ id: 'a' }], warnings: [], attempts: 1, routeIndex: 1 })
+  assert.equal(down.text, '删掉了\nchain route 2', '链上第二条→报第 2 条')
+  assert.equal(down.kind, 'ok', '降级本身不是错误')
+  const deep = outcome(t, { op: 'refine', answer: 'x', changes: [{ id: 'a' }], warnings: [], routeIndex: 3 })
+  assert.match(deep.text, /chain route 4/)
+})
+
 test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不动路由面', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   assert.match(src, /fetch\(`\$\{API\}\/ops\/providers`/, 'provider 下拉必须拉宿主面，不在客户端写死')
@@ -376,6 +390,15 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   // 两区渲染：思考区只在模型给了 thinking 时出现，不留空框
   assert.match(block, /out && out\.think \? h\(\s*'div',\s*\{ className: 'pb-ops-think' \}/, '思考区挂在输出区之前')
   assert.match(block, /out && out\.text \? h\(\s*'div',\s*\{ className: out\.kind === 'ok' \? 'pb-ops-out'/, '结论区仍按 ok/warn/bad 三档取色')
+  // v0.8.0：未钉定路由时块照常渲染，但三个动作锁住 + 给引导文案，不发请求
+  assert.match(src, /unconfigured: !!\(body && body\.unconfigured === true\)/, 'providers 回执里的 unconfigured 必须透出来')
+  assert.match(block, /const \[unconf, setUnconf\] = useState\(false\)/, '未钉定位必须存下来')
+  assert.match(block, /const locked = Boolean\(disabled\) \|\| unconf/, '锁定位 = 开关关掉或未钉定')
+  assert.match(block, /if \(busy \|\| !sessionId \|\| unconf\) return/, '未钉定时 run 直接短路，不去撞 403')
+  assert.match(block, /unconf\b[\s\S]{0,160}\? h\('div', \{ className: 'pb-ops-note' \}, t\('opsUnconfigured'\)\)/, '未钉定时给引导行而不是空下拉')
+  assert.equal(block.includes("h('option', { value: '' }, t('opsProviderNone'))"), false, '白名单下不再有「沿用设置页」这个误导选项')
+  assert.match(block, /opsModelLabel\(t, p\)/, 'provider 候选带本地/云端标记')
+  assert.match(block, /opsIdOf\(m\), opsModelLabel\(t, m\)/, 'model 候选带本地/云端标记')
 })
 
 test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
@@ -394,11 +417,12 @@ test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
   assert.match(css, /\.pb-ops-think \{[^}]*var\(--dsw-alias-border-l2\)/, '思考区左边线用次级边框令牌')
   assert.match(css, /\.pb-ops-think-body \{[^}]*var\(--dsw-alias-label-tertiary\)/, '思考区正文用三级文字令牌（比输出区低一档）')
   assert.match(css, /\.pb-ops-area-label \{[^}]*var\(--dsw-alias-label-tertiary\)/, '分区标题用文字令牌')
+  assert.match(css, /\.pb-ops-note \{[^}]*var\(--dsw-alias-state-warn-primary\)/, '未钉定提示行用 warn 令牌，不硬编色')
 })
 
 test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
-  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsProviderNone', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsBusy', 'opsNoChanges', 'opsThink', 'opsOut', 'opsRetried', 'opsValidOk', 'opsValidBad', 'opsItemsUnit']
+  const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsBusy', 'opsNoChanges', 'opsThink', 'opsOut', 'opsRetried', 'opsValidOk', 'opsValidBad', 'opsItemsUnit', 'opsLocalTag', 'opsCloudTag', 'opsRouteDowngraded', 'opsUnconfigured']
   for (const k of keys) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
