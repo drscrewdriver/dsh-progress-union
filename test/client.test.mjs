@@ -451,6 +451,20 @@ test('v0.8.4：辅助 LLM 未填全的警示行文案 zh/en 成对', () => {
   assert.equal(hits.length, 2, `setAssistantIncomplete 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
 })
 
+// v0.9.0：计划原料的 grounding 回报行。这四个键都是输出区直接可见的字，
+// 漏一语就露键名；而 grounding 不回报的话，用户就无法区分「没喂文档」与「喂了答不上」。
+test('v0.9.0：计划 grounding 回报文案 zh/en 成对', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  for (const k of ['opsPlanGrounded', 'opsPlanPending', 'opsPlanTruncated', 'opsPlanMiss']) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+  // grounded 行必须拼进输出区，且两种情态（命中/落空）都要有分支
+  assert.match(src, /const grounded = pl && pl\.ok && pl\.slug/, '命中计划时要拼 grounding 行')
+  assert.match(src, /pl && pl\.ok === false && pl\.asked/, '点名落空/被关时要走 miss 分支')
+  assert.match(src, /retried, downgraded, grounded, notes\.join/, 'grounded 必须进输出区的行列表')
+})
+
 test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
   // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与

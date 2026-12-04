@@ -215,6 +215,21 @@ test('设置页：路由链卡排第一，且占位符不误导、未填全要�
 })
 
 /**
+ * v0.9.0 真机反馈：换 provider 后 model 仍是上一个 provider 的值，配出
+ * provider/model 错配串（调用必失败）。写面闸：provider 的 onChange 不得再走
+ * 单字段 patchRow，必须走会同时处理 model 的 pickProviderRow。
+ */
+test('链编辑器：换 provider 必须同时处理 model（预填或清空，不得留旧值）', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  assert.ok(!/patchRow\(index, 'provider'/.test(src), "provider 切换不得再走单字段 patchRow（会留下上一个 provider 的 model）")
+  assert.match(src, /onChange: \(e\) => pickProviderRow\(index, e\.target\.value\)/, 'provider 下拉必须走 pickProviderRow')
+  assert.match(src, /const pickProviderRow = \(index, value\) => \{[\s\S]{0,400}?model: nextModel/, 'pickProviderRow 必须同时写 model')
+  assert.match(src, /held && list\.some\(\(m\) => m\.id === held\) \? held : \(list\.length \? list\[0\]\.id : ''\)/, '保留条件：新 provider 清单里有则留，否则预填第一个，拿不到清单则清空')
+  assert.match(src, /const models = modelsOf\(row\.provider\)/, '行内模型清单与预填逻辑共用同一个源，不能两套口径')
+})
+
+/**
  * v0.7.7 真机回灌：0.7.6 修好写面后，页脚出现「已保存」与「有未保存的改动」并存
  * —— 开关拨完即落盘，但乐观草稿仍按「键存在」计脏。脏位必须按值比对。
  */

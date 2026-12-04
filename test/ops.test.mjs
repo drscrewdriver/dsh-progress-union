@@ -16,7 +16,7 @@ import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
-const { validateBoard, validateProposal, isLocalRouteName, buildOpsChain, withOpsFeedback } = await import('../index.js')
+const { validateBoard, validateProposal, isLocalRouteName, buildOpsChain, withOpsFeedback, planSlugFromText } = await import('../index.js')
 
 const OPS = '/progress-union/ops'
 
@@ -30,13 +30,14 @@ function llmMock(reply, calls) {
   }
 }
 
-async function booted({ config = {}, reply = '{}', calls = [], providers = undefined, models = undefined } = {}) {
+async function booted({ config = {}, reply = '{}', calls = [], providers = undefined, models = undefined, cwd = '' } = {}) {
   const llm = {
     ...llmMock(reply, calls),
     ...(providers ? { listProviders: async () => providers } : {}),
     ...(models ? { listModels: typeof models === 'function' ? models : async () => models } : {}),
   }
   const harness = createHarness({
+    ...(cwd ? { cwd } : {}),
     config: {
       assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0 },
       // v0.8.0：ops 的介入范围 = 白名单。默认钉一条 local/qwen（与 llmMock 对得上），
@@ -549,4 +550,89 @@ test('ops 落盘不重置 stepsSinceModel：催办仍按原步数报滞后', asy
   const r = await ops(harness, { sessionId: SESSION, op: 'refine' })
   assert.equal(r.json.applied, true)
   assert.match(text(), /synced="4 步前"/, '侧边栏 LLM 操作不算「模型已同步」')
+})
+
+// ── v0.9.0：计划文档进 ops 原料 ────────────────────────────────────
+// 真机反馈：用户写「是否可以对 …\.agents\plans\session-exclusion-gate\tasks.md 任务为纲再细化」，
+// 模型答“这属于咨询、不执行”——它确实只拿到板子清单，没有任何文件面。
+// 本仓早就有 scanPlan/parseChecklistMarkdown 这套原料机器（给观察者用），ops 必须接上。
+
+test('planSlugFromText：只认 .agents/plans/<slug>/ 形态，反斜杠与正斜杠都吃', () => {
+  assert.equal(planSlugFromText('按 E:\\test\\repo\\.agents\\plans\\session-exclusion-gate\\tasks.md 为纲细化'), 'session-exclusion-gate')
+  assert.equal(planSlugFromText('看 /home/me/.agents/plans/demo-plan/checklist.md 的第 3 项'), 'demo-plan')
+  assert.equal(planSlugFromText('把「做点事」拆细一点'), '', '普通英文词不得被当 slug')
+  assert.equal(planSlugFromText('.agents/plans/ab/tasks.md'), 'ab')
+})
+
+function mkOpsPlan() {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'union-ops-plan-'))
+  const dir = path.join(cwd, '.agents', 'plans', 'demo-plan')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'tasks.md'), '## Phase 1: 做点事\n- [x] t01 第一件事\n- [ ] t02 第二件事\n\n## Phase 2: 收尾\n- [ ] t03 第三件事\n', 'utf8')
+  fs.writeFileSync(path.join(dir, 'spec.md'), '# Spec: 演示\n\n## 需求\n- 让 ops 读计划\n', 'utf8')
+  return cwd
+}
+
+test('v0.9.0：ops ask 把点名的计划未完项喂进助手，并在回执报 grounding', async () => {
+  const calls = []
+  const cwd = mkOpsPlan()
+  const harness = await booted({ cwd, calls, reply: '{"thinking":"按纲","changes":[],"answer":"t02 与 t03 还没做"}' })
+  const named = path.join(cwd, '.agents', 'plans', 'demo-plan', 'tasks.md')
+  const { status, json } = await ops(harness, { sessionId: SESSION, op: 'ask', question: `按 ${named} 为纲，还剩哪些没做` })
+  assert.equal(status, 200, JSON.stringify(json))
+  const user = calls[0].messages[0].content[0].text
+  assert.ok(user.includes('<plan slug="demo-plan"'), '助手输入必须带计划段')
+  assert.ok(user.includes('t02 第二件事') && user.includes('t03 第三件事'), '未完项原文与编号必须进原料')
+  assert.ok(!user.includes('t01 第一件事'), '已勾选项不再当未完喂入')
+  assert.ok(user.includes('Phase 1: 做点事'), 'Phase 分组要在')
+  assert.ok(user.includes('spec 大纲'), 'spec 大纲也要在')
+  assert.equal(json.plan.ok, true)
+  assert.equal(json.plan.slug, 'demo-plan')
+  assert.equal(json.plan.asked, 'demo-plan', '点名要如实回报')
+  assert.equal(json.plan.pending, 2)
+  assert.equal(json.plan.listed, 2)
+})
+
+test('v0.9.0：refine 同样拿到计划段，且指令仍在尾部（模型重尾）', async () => {
+  const calls = []
+  const cwd = mkOpsPlan()
+  const harness = await booted({ cwd, calls, reply: '{"changes":[{"kind":"add","title":"Phase 2 · 拆 t03"}],"answer":"ok"}' })
+  const r = await ops(harness, { sessionId: SESSION, op: 'refine', question: `以 ${path.join(cwd, '.agents', 'plans', 'demo-plan', 'tasks.md')} 为纲拆分` })
+  assert.equal(r.json.applied, true)
+  const user = calls[0].messages[0].content[0].text
+  const atPlan = user.indexOf('<plan slug="demo-plan"')
+  const atCmd = user.indexOf('用户补充：')
+  assert.ok(atPlan > 0, '计划段必须在')
+  assert.ok(atCmd > atPlan, `指令要排在计划段之后（plan=${atPlan} cmd=${atCmd}）`)
+  assert.ok(user.indexOf('<progress-board') < atPlan, '计划段在板子清单之后、指令之前')
+})
+
+test('v0.9.0：planSync=off 时不注入计划段，但动作照常并报 reason=disabled', async () => {
+  const calls = []
+  const cwd = mkOpsPlan()
+  const harness = await booted({
+    cwd,
+    calls,
+    config: { planSync: 'off' },
+    reply: '{"thinking":"","changes":[],"answer":"ok"}',
+  })
+  const named = path.join(cwd, '.agents', 'plans', 'demo-plan', 'tasks.md')
+  const r = await ops(harness, { sessionId: SESSION, op: 'ask', question: `${named} 还剩什么` })
+  assert.equal(r.status, 200, '计划面关掉不能连带把 ops 动作打死')
+  assert.ok(!calls[0].messages[0].content[0].text.includes('<plan'), 'off 时不得注入计划段')
+  assert.equal(r.json.plan.ok, false)
+  assert.equal(r.json.plan.reason, 'disabled', '要区分“被关掉”与“点名落空”')
+  assert.equal(r.json.plan.asked, 'demo-plan')
+})
+
+test('v0.9.0：点名不存在的 slug 时回退自动选，不静默抛错', async () => {
+  const calls = []
+  const cwd = mkOpsPlan()
+  const harness = await booted({ cwd, calls, reply: '{"thinking":"","changes":[],"answer":"ok"}' })
+  const r = await ops(harness, { sessionId: SESSION, op: 'ask', question: `按 ${path.join(cwd, '.agents', 'plans', 'no-such-plan', 'tasks.md')} 细化` })
+  assert.equal(r.status, 200)
+  const user = calls[0].messages[0].content[0].text
+  assert.equal(r.json.plan.asked, 'no-such-plan', '点名原值要留着供面板报信')
+  assert.equal(r.json.plan.slug, 'demo-plan', '回退到自动选，不空转')
+  assert.ok(user.includes('<plan slug="demo-plan"'), '回退后的原料照样喂')
 })

@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.8.4"; /* ladder:ver */
+  var STAR_VERSION = "0.9.0"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -442,6 +442,10 @@ window.__ModuleLoader__.load({
       opsLocalTag: '本地',
       opsCloudTag: '云端',
       opsRouteDowngraded: '已降级到链上第 N 条路由',
+      opsPlanGrounded: '已按纲：',
+      opsPlanPending: '已列未完',
+      opsPlanTruncated: '（超限已截断）',
+      opsPlanMiss: '本次没拿到计划原料（点名落空或计划面已关）：',
       opsUnconfigured: '未钉定模型路由：三个动作都不会调用模型。请在「设置 → 进度板 → LLM 操作」的路由链里添加主路由与回退行。',
       setTitle: '进度板',
       setLlmGroup: '辅助 LLM（监控/审查）',
@@ -683,6 +687,10 @@ window.__ModuleLoader__.load({
       opsLocalTag: 'local',
       opsCloudTag: 'cloud',
       opsRouteDowngraded: 'Fell back to chain route N',
+      opsPlanGrounded: 'Grounded on plan:',
+      opsPlanPending: 'pending listed',
+      opsPlanTruncated: '(truncated)',
+      opsPlanMiss: 'No plan material this time (named folder missing or plan sync off):',
       opsUnconfigured: 'No model route pinned: none of the three actions will call a model. Add a primary route and fallback rows under Settings → Progress board → LLM actions.',
       setTitle: 'Progress board',
       setLlmGroup: 'Assistant LLM (monitor/audit)',
@@ -1732,8 +1740,14 @@ window.__ModuleLoader__.load({
       const downgraded = Number(json.routeIndex) > 0
         ? t('opsRouteDowngraded').replace('N', String(Number(json.routeIndex) + 1))
         : ''
+      // v0.9.0：计划原料到底有没有喂进去必须可见 —— 否则用户分不出
+      // 「模型读不到文件」与「模型拿到了但答不上」，也分不清点名落空与命中。
+      const pl = json.plan && typeof json.plan === 'object' ? json.plan : null
+      const grounded = pl && pl.ok && pl.slug
+        ? `${t('opsPlanGrounded')} ${pl.slug}/${pl.file} · ${pl.done}/${pl.total} · ${t('opsPlanPending')} ${Number(pl.listed) || 0}${pl.truncated ? ` ${t('opsPlanTruncated')}` : ''}`
+        : (pl && pl.ok === false && pl.asked ? `${t('opsPlanMiss')} ${pl.asked}` : '')
       const filler = (answer || changed || json.op === 'validate') ? '' : t('opsNoChanges')
-      const text = [filler, answer, verdict, retried, downgraded, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
+      const text = [filler, answer, verdict, retried, downgraded, grounded, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
       const kind = v && v.ok !== true ? 'bad' : (notes.length || lines.length ? 'warn' : 'ok')
       return { think, kind, text }
     }
@@ -2697,6 +2711,20 @@ window.__ModuleLoader__.load({
       const patchRow = (index, key, value) => {
         apply(rows.map((row, i) => (i === index ? { ...row, [key]: value } : row)))
       }
+      // 换 provider 时模型必须跟着走（v0.9.0 真机反馈）：旧写法只 patch provider，
+      // 上一个 provider 的 model 原样留着，配出 provider/model 错配串，调用必失败。
+      // 清单里还有当前值就保留，否则预填该家第一个；拿不到清单则清空，
+      // 逼用户重选而不是留一个错值。
+      const modelsOf = (providerId) => {
+        const bucket = providers.find((p) => p.id === providerId) || null
+        return bucket && bucket.modelsAvailable === true && Array.isArray(bucket.models) ? bucket.models : []
+      }
+      const pickProviderRow = (index, value) => {
+        const list = modelsOf(value)
+        const held = rows[index].model
+        const nextModel = held && list.some((m) => m.id === held) ? held : (list.length ? list[0].id : '')
+        apply(rows.map((row, i) => (i === index ? { ...row, provider: value, model: nextModel } : row)))
+      }
       // 手输框必须带 onChange：React 对「有 value 没 onChange」的字段当只读处理，
       // 下一次重渲染就把用户刚打的字抹回空串（真机 0.8.1 实测：blur 后读回 value=''、
       // 链也没动）。所以打字只走本地草稿，blur 才提交整链。
@@ -2732,8 +2760,7 @@ window.__ModuleLoader__.load({
       }
 
       const rowEls = rows.map((row, index) => {
-        const bucket = providers.find((p) => p.id === row.provider) || null
-        const models = bucket && bucket.modelsAvailable === true && Array.isArray(bucket.models) ? bucket.models : []
+        const models = modelsOf(row.provider)
         const manualModel = !models.length
         return h(
           'div',
@@ -2746,7 +2773,7 @@ window.__ModuleLoader__.load({
                   className: 'dsu-select',
                   value: row.provider,
                   disabled,
-                  onChange: (e) => patchRow(index, 'provider', e.target.value),
+                  onChange: (e) => pickProviderRow(index, e.target.value),
                 },
                 h('option', { key: '__none', value: '' }, t('setOpsChainProvider')), ...optionSet(providers, row.provider, t('setOpsChainUnlisted')),
               )

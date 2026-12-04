@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.9.0 (2026-12-04)
+
+**feat(ops)：计划文档进 ops 原料（以 tasks.md 为纲的细化/问询终于能读到文件）；fix(chain)：换 provider 时模型跟着走。**
+
+用户拿真板子试了两个问题：① 在侧栏写「是否可以对 `E:\…\.agents\plans\session-exclusion-gate\tasks.md` 任务为纲再细化」，模型回“这属于咨询或讨论性质，并非对当前任务板执行具体操作”；② 链编辑器里换了供应商后，模型栏仍是上一个 provider 的模型名。
+
+- **根因（①）不是提示词推诿，是真没喂文件**：本仓早就有 `scanPlan` / `planDirCandidates` / `pickPlanDir` / `parseChecklistMarkdown` / `readCapped` 这一整套原料机器（v0.5.0 起给观察者用），但 ops 三路只把板子清单拼进 prompt。所以本次不另起炉灶，而是把现有机器接过来，并新增 `opsPlanBrief`：它要的是**未完成任务的原文与编号**（`planBrief` 只给 8 行摘要，不够拆），上限 `OPS_PLAN_MAX_LINES=40` / `OPS_PLAN_MAX_CHARS=6000`，已勾选项不再当未完喂入。
+- **点名规则走纯函数** `planSlugFromText`（已导出供单测）：只认 `.agents/plans/<slug>/` 形态，反斜杠与正斜杠都吃，不把普通英文词当 slug。点名落空则回退到板子已绑定/自动选的计划（`scanPlan(sid, override)` 新增第二参），**不静默换成别的计划也不抛错**；`planSync=off` 时不注入并报 `reason:'disabled'`（与 `not-found` 区分）。
+- **grounding 必须可见**：三路回执都带 `plan` 元信息，输出区命中时报「已按纲 `<slug>/<file>` · 勾选 done/total · 已列未完 N」、落空/被关时报「本次没拿到计划原料（点名落空或计划面已关）」。否则用户无法区分「没喂文档」与「喂了但答不上」——这正是本次误判发生的地方。
+- **深度排期落在提示词层**：`OPS_REFINE_SYSTEM` 现在要求“有 `<plan>` 段时以其为记录大纲，从未完项导出拆分、按 Phase 顺序排列（依赖先行）、标题前缀标批次”；`OPS_MUTATE_SYSTEM` 以计划原文与编号为准；`OPS_ASK_SYSTEM` 旧说法“using ONLY the checklist”改为“板子清单 + `<plan>` 段”，并明写“不得声称自己读不了文件”。
+- **根因（②）是写面漏字段**：provider 下拉的 `onChange` 只调 `patchRow(index,'provider',…)`，model 原样留着 → 配出 `local-35/deepseek-v4-pro` 这类错配串，调用必失败。新增 `pickProviderRow`：新 provider 清单里还有当前值就保留，否则预填该家第一个模型，拿不到清单则清空（逼重选、不留错值）；行内模型清单与预填逻辑共用 `modelsOf`，不留两套口径。
+- **文档修正**：README 里手写 yml 示例的条目 id 原本是 `dsh-progress-union`（npm 包名）—— 宿主按插件 id 取配置补丁，这个错例本轮真实坑过一人的钉定（导致侧栏锁输入），现改为 `progress-union` 并加注释说明。
+- **回归闸**：`test/ops.test.mjs` 新增 5 条（slug 识别、ask 喂入未完项与回执、refine 的段落顺序、planSync=off 照常动作且报 disabled、点名落空回退）；`test/settings.test.mjs` 新增「换 provider 必须同时处理 model」；`test/client.test.mjs` 新增 grounding 文案 zh/en 成对。测试 275/275。
+
 ## 0.8.4 (2026-12-04)
 
 **fix(settings)：路由链卡提到设置页第一张；辅助 LLM 的 provider 占位符不再指向不存在的键，未填全时直接告。**

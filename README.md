@@ -342,7 +342,9 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
 `ops.fallbacks` 也标了 `.volatile()`（宿主成文规则：数组可以作为 volatile 值，只要在固定对象路径上且外面没包着别的 volatile；`ops` 节本身未标，所以 `ops.fallbacks` 合法）。写入必须走 `scope.mutate` 的叶路径，嵌套组整组铺回仍会被 `settings/rejected` 拒。手写 yml 这条路照常有效（数组本来就只能这么维护），例：
 
 ```yaml
-- id: dsh-progress-union
+# 条目 id 是宿主注册名（= 本插件的路由基名 progress-union），不是 npm 包名。
+# 写成 dsh-progress-union 会被宿主无视：配置看上去在，实际读不到。
+- id: progress-union
   name: dsh-progress-union
   config:
     ops:
@@ -352,12 +354,20 @@ npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿
         - { provider: strata, model: qwen3.8-flash-iq2_xs }
 ```
 
+**v0.9.0：计划文档进 ops 原料 + 换 provider 时模型跟着走。**
+
+- **以计划为纲的细化/问询现在真能读到文件**。本仓早就有 `scanPlan` / `parseChecklistMarkdown` 这套原料机器（原本只喂观察者），ops 此前没接——所以用户写「以 `….agents\plans\<slug>\tasks.md` 为纲再细化」时，模型只能答“这是咨询、不执行”，因为它确实只拿到板子清单。现在 refine / mutate / ask 三路都会把**未完成任务的原文与编号**（带 Phase 分组 + `spec` 大纲）作为 `<plan>` 段喂进去，上限 40 行 / 6000 字，已勾选项不再作为未完喂入。
+- **指令里点名即生效**：只认 `.agents/plans/<slug>/…` 形态（反斜杠与正斜杠都吃，不把普通英文词当 slug）。点名落空则回退到板子已绑定/自动选的计划，**不静默换成别的计划也不抛错**；`planSync=off` 时不注入且报 `reason:'disabled'`（与 `not-found` 区分）。
+- **grounding 必须可见**：回执带 `plan` 元信息，输出区在喂成功时报「已按纲 `<slug>/<file>` · 勾选 12/30 · 已列未完 40」、落空时报「本次没拿到计划原料（点名落空或计划面已关）」。不这样用户就无法区分「没喂文档」与「喂了但答不上」。
+- **细化提示词同时要求深度排期**：有 `<plan>` 段时以其为记录大纲，从未完项导出拆分、**按 Phase 顺序排列（依赖先行）**、标题前缀标出批次（如 `Phase 2 · …`），并不主动造计划外的工作。
+- **修一个错配串 bug**：链编辑器里换供应商以前只写 provider、model 原样留着（上一个 provider 的模型名），配出必然调用失败。现在：新 provider 清单里还有当前值就保留，否则**预填该家第一个模型**，拿不到清单则清空（逼重选，不留错值）。
+
 ## 设置页开关（v0.7.5 表单入口，v0.7.6 写面修正，v0.7.7 脏位修正）
 
 设置页里的「进度板」分节（宿主把本插件的 composition entry 直接当成一个独立设置节，导航文案 = `setTitle`）现在共 6 组：除原有的辅助 LLM / 观察者 / 官方 todo 同步外，新增两张：
 
 - **下载感知与工序**：`download.enabled`（关掉即观察块不出 `⬇` 行、快照 `download.active` 恒为 false）、`download.showSubBar`（不再下发 download 字段）、`download.markBackground`（后台徽标）、`download.ttlMs`（一次下载算「还在跑」的窗口），以及 `toolGloss.enabled` / `toolGloss.softNarrate` / `toolGloss.maxLen`（关掉后「最近动作」逐字退回 0.6.x 的 `name×count`）。
-- **LLM 操作与队列提醒**：`ops.enabled`（整块开关）、**模型路由链编辑器**（v0.8.1：主路由 + 有序降级链，行级下拉/增删/排序）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
+- **LLM 操作与队列提醒**（v0.8.3 起取消默认折叠、v0.8.4 起排在本节第一张）：`ops.enabled`（整块开关）、**模型路由链编辑器**（v0.8.1：主路由 + 有序降级链，行级下拉/增删/排序；v0.9.0：换 provider 时模型自动预填或清空）与 `notifyMajorChanges`（结构性变更是否落输入队列）。
 
 开关类拨完即落盘，数字类进草稿、点「保存」提交。**v0.7.6 前这里全是坏的**：宿主 `ConfigForm.set(field, value)` 只支持**顶层标量**（它把 path 拼成单段 `[field]`），而 `isVolatilePath` 对 `path:["ops"]` 要的是组对象自己带 volatile——本插件按表单生成规则只在**叶子**上标，所以嵌套组的整对象写回一律 `settings/rejected: Config field "ops" is not volatile`（UI 表现为「保存失败」+「有未保存的改动」）。现在嵌套组走 `scope.mutate([{ op:'set', path:[group, key], value }])` 的**叶路径**（老宿主无 `mutate` 时才退回整组 `set`）；`test/settings.test.mjs` 把「设置卡实写的每条路径 ∈ volatile 叶子」钉成回归闸。**v0.7.7** 再把脏位改成「草稿值 ≠ 存值」——开关拨完即落盘，快照追平后不该再算未保存（否则「已保存」与「有未保存的改动」会并存，「保存」永远可点、还会重写同值）。
 

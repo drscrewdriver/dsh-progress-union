@@ -681,6 +681,16 @@ const OPS_MAX_ATTEMPTS = 3
 // v0.8.1：设置面路由链编辑器的链长上限（含主路由那一行）。客户端截断、
 // 服务端只读回显，不拿它拒写（配置手写超上限时降级链照旧逐条试）。
 const OPS_MAX_CHAIN = 6
+// v0.9.0：ops 的计划原料上限（只读）。planBrief 是给观察者的 8 项摘要，
+// 而「以 tasks.md 为纲再细化」需要未完成任务的原文与编号，所以单给一份宽的。
+const OPS_PLAN_MAX_LINES = 40
+const OPS_PLAN_MAX_CHARS = 6000
+
+// 从指令文本里认计划目录名：只认 `.agents/plans/<slug>/` 形态，不把普通英文词当 slug。
+function planSlugFromText(text) {
+  const m = /\.agents[\\/]+plans[\\/]+([A-Za-z0-9._-]{2,80})(?![A-Za-z0-9._-])/.exec(String(text || ''))
+  return m ? m[1] : ''
+}
 const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate'])
 const OPS_CHANGE_KINDS = new Set(['add', 'edit', 'remove'])
 // edit 至少要动这一个字段，否则这条改动落下去什么都没变（模型爱犯的空转）。
@@ -876,6 +886,9 @@ const OPS_STRICT_NOTE = ' Your output is checked line by line before it touches 
 const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is easier to track. '
   + 'Given the board checklist and an optional focus item, split coarse items into smaller verifiable ones, '
   + 'give each a concrete title and (when known) current/next text. '
+  + 'When a <plan> block is given, it is the outline of record: derive the breakdown from its unfinished tasks, '
+  + 'order the result by phase so dependencies come first, and prefix each title with its phase short name so the batch is visible. '
+  + 'Never claim you cannot read files: the plan text is already in front of you. '
   + 'Rules: at most ' + OPS_MAX_CHANGES + ' changes; only ONE item may be doing; keep existing ids when editing; '
   + 'never invent completed work; never touch items outside the given board. '
   + 'Output strictly ONE JSON object: '
@@ -883,6 +896,7 @@ const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is ea
   + ' Respond with the JSON object only — no prose, no code fences.'
 
 const OPS_MUTATE_SYSTEM = 'You apply one user instruction to a user-facing task board: add, edit, reorder or remove items. '
+  + 'When a <plan> block is given, use its wording and task ids as the source of truth for what you add or edit. '
   + 'Rules: change only what the instruction asks for; at most ' + OPS_MAX_CHANGES + ' changes; use the ids given in the board for edit/remove; '
   + 'use "order" (0-based) to reorder; never invent completed work; if the instruction is not actionable on a task board, '
   + 'return zero changes and say why in the answer. '
@@ -890,15 +904,15 @@ const OPS_MUTATE_SYSTEM = 'You apply one user instruction to a user-facing task 
   + OPS_JSON_SHAPE + '.' + OPS_STRICT_NOTE
   + ' Respond with the JSON object only — no prose, no code fences.'
 
-const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using ONLY the checklist given to you. '
+const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using the board checklist and the <plan> block given to you. '
   + 'You must not change the board: always return an empty changes array. '
-  + 'If the board does not contain the answer, say so plainly instead of guessing. '
+  + 'If neither the board nor the plan block contains the answer, say so plainly instead of guessing; never say you cannot open files. '
   + 'Answer in the same language as the board, in at most 600 characters. '
   + 'Output strictly ONE JSON object: {"thinking":"<你凭什么这么答，≤200 字>","changes":[],"answer":"<text>"}. '
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, planSlugFromText }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -3738,6 +3752,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       '</progress-board>',
       '',
     ]
+    // v0.9.0：把计划文档当原料喂进来。用户说「以 .agents/plans/<slug>/tasks.md 为纲再细化」
+    // 时，旧版只把板子给模型，模型只能答“这是咨询、不执行”——它真的没拿到文件。
+    const plan = opsPlanBrief(sessionId, question)
+    if (plan.block) {
+      lines.push('')
+      lines.push(plan.block)
+      lines.push('')
+    }
     if (op === 'refine') {
       const target = targetId ? state.items.find((item) => item.id === targetId) : null
       lines.push(target
@@ -3794,11 +3816,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const answer = text(String(proposal.answer || proposal.note || ''), 1200)
     if (op === 'ask') {
       // 问询只回文本：即使模型硬塞了 changes 也不落盘。
-      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, answer: answer || '（模型未给出回答）' }
+      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, answer: answer || '（模型未给出回答）' }
     }
     const mapped = opsChanges(state, proposal)
     if (mapped.length === 0) {
-      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, answer: answer || '无需改动' }
+      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, answer: answer || '无需改动' }
     }
     const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
     const post = validateBoard(result.snapshot.items)
@@ -3812,6 +3834,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       attempts: served.attempts,
       route: served.route,
       routeIndex: served.index,
+      plan: plan.meta,
       // 落盘后的板面体检结论：不再占一个按钮，随每次回答自动跑。
       // 客户端只在「不 ok 或有提醒」时才把它显示出来，顺利通过时不占输出区。
       validation: { ok: post.ok, count: post.count, errors: post.errors, warnings: post.warnings },
@@ -3834,7 +3857,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   const cwdBySession = new Map()
 
   /** 扫描并缓存当前会话的 plan 文档。cwd 拿不到时返回 null（不猜 process.cwd()）。 */
-  function scanPlan(sid) {
+  function scanPlan(sid, preferredOverride) {
     if (String(cfg.planSync || 'off') === 'off') return null
     let cwd = cwdBySession.get(sid) || ''
     if (!cwd) {
@@ -3844,7 +3867,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
     if (!cwd) return null
     const state = states.get(sid)
-    const preferred = state ? String(state.planSlug || '') : ''
+    const preferred = String(preferredOverride || '') || (state ? String(state.planSlug || '') : '')
     const hit = pickPlanDir(cwd, preferred)
     if (!hit) {
       planCache.delete(sid)
@@ -3908,6 +3931,60 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const doing = p.phases.find((ph) => ph.tasks.some((t) => !t.checked))
     const phase = doing && doing.title ? `，当前 ${doing.title}` : ''
     return `[plan] ${p.slug}：勾选 ${p.counts.done}/${p.counts.total}${phase}${p.truncated ? '（已截断）' : ''}`
+  }
+
+  /**
+   * ops 专用的计划原料（v0.9.0）。与 planBrief 的差别：这里要的是**未完成任务的
+   * 原文与编号**（细化要拿它当纲），不是八行摘要。三条约束：
+   * ① 指令点名 `.agents/plans/<slug>/` 时优先用它；点名落空则回退到绑定/自动选，
+   *    并在 meta 里如实报告 asked —— 不静默换成别的计划；
+   * ② 只读，上限 OPS_PLAN_MAX_LINES 行 / OPS_PLAN_MAX_CHARS 字，截断情况写进 meta；
+   * ③ 拿不到就回空 block，动作照常跑（计划面是加强，不是前置条件）。
+   */
+  function opsPlanBrief(sid, instruction) {
+    const asked = planSlugFromText(instruction)
+    let data = asked ? scanPlan(sid, asked) : scanPlan(sid)
+    if (!data && asked) data = scanPlan(sid)
+    if (!data || !data.counts || data.counts.total === 0) {
+      // 原因分开报：计划面被关掉与点名落空是两件不同的事，文案不能混为一谈。
+      const gated = String(cfg.planSync || 'off') === 'off'
+      return { block: '', meta: asked ? { asked, ok: false, reason: gated ? 'disabled' : 'not-found' } : null }
+    }
+    const lines = [`<plan slug="${data.slug}" file="${data.file}">`]
+    lines.push(`勾选：${data.counts.done}/${data.counts.total}（${data.counts.pending} 项未完成）${data.truncated ? '（原文超限已截断）' : ''}`)
+    let emitted = 0
+    let chars = 0
+    let budgetOut = false
+    for (const phase of data.phases) {
+      const pending = phase.tasks.filter((t) => !t.checked)
+      if (!pending.length) continue
+      lines.push(`【${phase.title || '未分组'}】`)
+      for (const t of pending) {
+        if (emitted >= OPS_PLAN_MAX_LINES || chars >= OPS_PLAN_MAX_CHARS) { budgetOut = true; break }
+        const line = `${t.id ? t.id + ' ' : ''}${t.text.slice(0, 160)}`
+        lines.push(line)
+        emitted += 1
+        chars += line.length
+      }
+      if (budgetOut) break
+    }
+    if (budgetOut || emitted < data.counts.pending) lines.push(`（只列前 ${emitted} 项，共 ${data.counts.pending} 项未完）`)
+    if (data.spec && data.spec.length) lines.push(`spec 大纲：${data.spec.slice(0, 12).map((s) => s.title).join(' / ')}`)
+    lines.push('</plan>')
+    return {
+      block: lines.join('\n'),
+      meta: {
+        asked,
+        ok: true,
+        slug: data.slug,
+        file: data.file,
+        done: data.counts.done,
+        total: data.counts.total,
+        pending: data.counts.pending,
+        listed: emitted,
+        truncated: Boolean(data.truncated) || budgetOut,
+      },
+    }
   }
 
   // ==========================================================================
