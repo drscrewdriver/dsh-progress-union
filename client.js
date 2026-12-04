@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.8.2"; /* ladder:ver */
+  var STAR_VERSION = "0.8.3"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -3079,7 +3079,7 @@ window.__ModuleLoader__.load({
         ),
         h(
           SettingsCard,
-          { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint'), defaultOpen: false },
+          { title: t('setOpsGroup'), badge: t('setOpsBadge'), hint: t('setOpsHint') },
           h(SettingsRow, { label: t('setOpsEnabled') }, switchInput('ops', ops, 'enabled', true)),
           h(SettingsRow, { label: t('setOpsChain'), hint: t('setOpsChainHint') },
             h(SettingsChainEditor, {

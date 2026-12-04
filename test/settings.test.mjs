@@ -189,6 +189,10 @@ test('v0.8.1：路由链编辑器的写面与降级形态', () => {
   assert.match(src, /const move = \(index, delta\) =>/, '行序必须能在面板调（降级链语义就是顺序）')
   assert.match(src, /chainRowsOf\(props\.ops\)/, '行初值必须从已存配置回显，不能从空表开始')
   assert.ok(!src.includes('setOpsFallbackNote'), '「fallbacks 只能改 yml」的旧说法必须从文案里消失')
+  // v0.8.3 真机反馈：用户滚遍设置页后判定「没有主+fallback」——实为卡片默认折叠把编辑器藏了。
+  // SettingsCard 的默认值是 `defaultOpen !== false`，即省略才展开；这里钉住不得再写 false。
+  assert.match(src, /title: t\('setOpsGroup'\), badge: t\('setOpsBadge'\), hint: t\('setOpsHint'\) \}/, '路由链卡必须默认展开（省略 defaultOpen）')
+  assert.ok(!/setOpsGroup'[^}]*defaultOpen: false/.test(src), 'ops 卡不得再默认折叠，主+fallback 要一眼可见')
 })
 
 /**
