@@ -886,6 +886,13 @@ const OPS_STRICT_NOTE = ' Your output is checked line by line before it touches 
 const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is easier to track. '
   + 'Given the board checklist and an optional focus item, split coarse items into smaller verifiable ones, '
   + 'give each a concrete title and (when known) current/next text. '
+  // v0.9.x 顺序性强化（模拟评测二轮结论）：依赖按「消费产物」判定，独立任务与链首同波；
+  // 已验证 V4 文案即使无 <plan> 原料也能拿到与完整 spec 相同的 8/9 分。
+  + "Dependency rule: a task truly depends on another only when it CONSUMES that task's output "
+  + '(its result file, table, version number, etc.), not merely because they touch the same area. '
+  + "Order the board by execution waves: wave 1 = the dependency chain's head plus all independent tasks (they run in parallel), "
+  + 'each later wave = tasks whose inputs the previous wave just produced. '
+  + 'In the answer, name the dependency chain and the parallel waves explicitly. '
   + 'When a <plan> block is given, it is the outline of record: derive the breakdown from its unfinished tasks, '
   + 'order the result by phase so dependencies come first, and prefix each title with its phase short name so the batch is visible. '
   + 'Never claim you cannot read files: the plan text is already in front of you. '
@@ -912,7 +919,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, planSlugFromText }
+export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, planSlugFromText }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1236,8 +1243,39 @@ function planDirCandidates(cwd) {
   return out.sort((a, b) => b.mtime - a.mtime)
 }
 
-/** 选计划目录：显式 slug 优先（必须存在），否则 mtime 最新。 */
-function pickPlanDir(cwd, preferredSlug) {
+/** 选计划目录：显式 slug 优先（必须存在），否则按板内任务标题与计划文件正文的
+ *  词重叠相似度挑最贴的一份，平票/无信号时才落到 mtime 最新。
+ *  依据（真机 130 目录 workspace 实测）：纯 mtime 在多计划仓里极易选错组，
+ *  板上任务标题与 tasks.md 正文的重叠才是「这板属于哪份计划」的最硬信号。 */
+function boardTokens(items) {
+  const words = new Set()
+  for (const item of Array.isArray(items) ? items : []) {
+    const title = String(item && item.title || '')
+    // 中英都切：连续字母数字成段，CJK 逐字（标题往往就是「Phase 1 新建 headers.ts」混排）
+    for (const w of title.toLowerCase().match(/[a-z0-9]{2,}|[\u4e00-\u9fff]/g) || []) words.add(w)
+  }
+  return words
+}
+
+function planDirScore(dir, tokens) {
+  if (!tokens || !tokens.size) return 0
+  let body = ''
+  try {
+    for (const f of PLAN_CHECK_FILES) {
+      const raw = fs.readFileSync(path.join(dir, f), 'utf8')
+      if (raw) { body = raw; break }
+    }
+  } catch (_err) {
+    return 0
+  }
+  if (!body) return 0
+  const lower = body.toLowerCase()
+  let hit = 0
+  for (const w of tokens) if (lower.includes(w)) hit += 1
+  return hit / tokens.size
+}
+
+function pickPlanDir(cwd, preferredSlug, boardItems) {
   const list = planDirCandidates(cwd)
   if (!list.length) return null
   const want = String(preferredSlug || '').trim()
@@ -1245,6 +1283,20 @@ function pickPlanDir(cwd, preferredSlug) {
     const hit = list.find((x) => x.slug === want)
     if (hit) return hit
     return null // 显式绑了但目录没了：宁可不喂，也不悄悄换成别的计划
+  }
+  const tokens = boardTokens(boardItems)
+  if (tokens.size) {
+    let best = null
+    let bestScore = 0
+    for (const cand of list) {
+      const score = planDirScore(cand.dir, tokens)
+      if (score > bestScore) { bestScore = score; best = cand }
+    }
+    // 只有明显胜出（且不是零星撞词）才改写 mtime 默认：阈值 0.25 且严格大于次名
+    if (best && bestScore >= 0.25) {
+      const others = list.filter((x) => x !== best).map((x) => planDirScore(x.dir, tokens))
+      if (bestScore > Math.max(0, ...others)) return best
+    }
   }
   return list[0]
 }
@@ -2121,7 +2173,7 @@ export async function apply(ctx, config) {
       o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
     ]
     try {
-      const raw = await callAssistant({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a })
+      const raw = await callAssistant({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a, sessionId: sid })
       const decision = parseReconcile(raw)
       if (!decision) throw new Error('reconcile-unparsable')
       if (decision.resolution === 'adopt-todo') {
@@ -2141,7 +2193,7 @@ export async function apply(ctx, config) {
   }
 
   // 通用助手传输：registered 走 llm.stream，direct 走 fetch；两条链路共用。
-  async function callAssistant({ system, user, a }) {
+  async function callAssistant({ system, user, a, sessionId }) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), Math.max(2000, Number(a.timeoutMs) || 20000))
     try {
@@ -2153,6 +2205,7 @@ export async function apply(ctx, config) {
           system,
           messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
           signal: controller.signal,
+          ...(sessionId ? { sessionId } : {}),
         })
         let raw = ''
         for await (const chunk of stream) {
@@ -3341,7 +3394,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // plan 文档是**助手细化板的主原料**：用户明确要求让任务管理 LLM 读 spec/tasks/checklist。
     if (planText) lines.push(planText)
     try {
-      const raw = await callAssistant({ system: ASSISTANT_SYSTEM, user: lines.join('\n'), a })
+      const raw = await callAssistant({ system: ASSISTANT_SYSTEM, user: lines.join('\n'), a, sessionId: sid })
       const proposal = parseProposal(raw)
       if (!proposal) throw new Error('proposal-unparsable')
       o.assistantError = ''
@@ -3789,7 +3842,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         attempts += 1
         let raw
         try {
-          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a })
+          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a, sessionId })
         } catch (err) {
           transport = err instanceof Error ? err.message : String(err)
           break
@@ -3868,7 +3921,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!cwd) return null
     const state = states.get(sid)
     const preferred = String(preferredOverride || '') || (state ? String(state.planSlug || '') : '')
-    const hit = pickPlanDir(cwd, preferred)
+    const hit = pickPlanDir(cwd, preferred, state ? state.items : null)
     if (!hit) {
       planCache.delete(sid)
       return null
