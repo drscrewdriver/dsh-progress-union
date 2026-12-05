@@ -49,6 +49,7 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'observer.autoSyncThrottleMs',
     'observer.maxItems',
     'observer.refreshMs',
+    'observer.emitSalience',
     'todoSync',
     'todo.maxReconcileIntervalMs',
     'todo.mirrorThrottleMs',

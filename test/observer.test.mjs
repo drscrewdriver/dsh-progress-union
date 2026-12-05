@@ -8,7 +8,8 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
-const { SESSION, createHarness, jsonReq, callRoute, flush } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, flush, withClock } = await import('./harness.mjs')
+const { salienceOf, dlBucketOf, obsFacts } = await import('../index.js')
 
 async function booted() {
   const harness = createHarness()
@@ -187,4 +188,97 @@ test('防抖（0.9.2）：同 rev 同档位窗口内逐字复用上次文本，�
   const third = observerText(harness)
   assert.notEqual(third, first)
   assert.match(third, /\[x\] 任务甲/)
+})
+
+// —— 0.10.0 显著性门（salience gate） ——
+function bootedSalience(emitSalience = 0.8) {
+  const harness = createHarness({ config: { observer: { refreshMs: 5000, emitSalience } } })
+  return harness.run().then(async () => {
+    await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+    await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }] })
+    harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'git status' }) })
+    return harness
+  })
+}
+
+test('salienceOf/dlBucketOf/obsFacts：纯函数权重与同态', () => {
+  assert.equal(dlBucketOf(null), 'none')
+  assert.equal(dlBucketOf(10), 'a')
+  assert.equal(dlBucketOf(60), 'c')
+  assert.equal(dlBucketOf(100), 'e')
+  const base = { toolErrSig: '', noteSig: '', dlBucket: '', toolSig: 'Bash|x' }
+  assert.equal(salienceOf(base, { ...base }), 0, '无变化 → 0')
+  assert.equal(salienceOf(base, { ...base, toolSig: 'Read|y' }), 0.3, '仅动作漂移')
+  assert.equal(salienceOf(base, { ...base, toolErrSig: 'Bash boom' }), 0.8, '工具失败单帧即达门阈')
+  assert.equal(salienceOf(null, base), 1, '无基线 → 显著')
+  assert.equal(salienceOf(base, { ...base, toolErrSig: 'e', noteSig: 'n', dlBucket: 'b', toolSig: 'r' }), 1, 'clamp 上限 1')
+  // 同输入两次调用逐字节相等（确定性）
+  const o = { tools: [{ name: 'Bash', brief: 'b' }], lastToolError: null, assistantNote: 'x' }
+  const f = obsFacts(o, { active: true, percent: 60 })
+  assert.deepEqual(f, { toolErrSig: '', noteSig: 'x', dlBucket: 'c', toolSig: 'Bash|b' })
+  assert.deepEqual(obsFacts(o, { active: true, percent: 60 }), f)
+})
+
+test('显著性门：超窗但只换工具动作（score=0.3<0.8）→ 攒住不发新快照', async () => {
+  const harness = await bootedSalience(0.8)
+  const first = observerText(harness)
+  assert.match(first, /最近动作：Bash/)
+  const clock = withClock()
+  try {
+    clock.advance(6000) // 过 refreshMs 窗，未达兜底上限
+    harness.emit('tool/call', { name: 'Read', arguments: JSON.stringify({ file_path: 'E:/a/b.ts' }) })
+    const held = observerText(harness)
+    assert.equal(held, first, '低显著分：门住，复用上次的观察块')
+    assert.doesNotMatch(held, /Read/, '新动作不应立刻进块')
+  } finally { clock.restore() }
+})
+
+test('显著性门：工具失败（score=0.8≥阈值）→ 立即发出（假阴性最小化）', async () => {
+  const harness = await bootedSalience(0.8)
+  const first = observerText(harness)
+  const clock = withClock()
+  try {
+    clock.advance(6000)
+    harness.emit('tool/ptc-dispatch', { name: 'Bash', isError: true, content: [{ type: 'text', text: 'exit code 1' }] })
+    const out = observerText(harness)
+    assert.notEqual(out, first, '工具失败跨阈 → 发新快照')
+    assert.match(out, /最近失败：Bash · exit code 1/)
+  } finally { clock.restore() }
+})
+
+test('显著性门兜底：静默触达 refreshMs×3 上限，即便低分也强发', async () => {
+  const harness = await bootedSalience(0.8)
+  const first = observerText(harness)
+  const clock = withClock()
+  try {
+    clock.advance(5000 * 3 + 1000) // ≥ 15000 兜底上限
+    harness.emit('tool/call', { name: 'Read', arguments: JSON.stringify({ file_path: 'E:/a/b.ts' }) })
+    const out = observerText(harness)
+    assert.notEqual(out, first, '触达静默上限 → 兜底强发')
+    assert.match(out, /Read/)
+  } finally { clock.restore() }
+})
+
+test('显著性门关闭（emitSalience=0）：超窗即重渲染，退回 0.9.2 行为', async () => {
+  const harness = await bootedSalience(0)
+  const first = observerText(harness)
+  const clock = withClock()
+  try {
+    clock.advance(6000)
+    harness.emit('tool/call', { name: 'Read', arguments: JSON.stringify({ file_path: 'E:/a/b.ts' }) })
+    const second = observerText(harness)
+    assert.notEqual(second, first, '阈值为 0：不门控，超窗重渲染，新动作进块')
+    assert.match(second, /Read/)
+  } finally { clock.restore() }
+})
+
+test('snapshot 回声 observer 门字段（0.10.0，只读不新建 observer）', async () => {
+  const harness = await booted()
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }] })
+  const snap = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
+  assert.equal(snap.observer.enabled, true)
+  assert.equal(snap.observer.emitSalience, 0.8)
+  assert.equal(snap.observer.refreshMs, 100000)
+  assert.equal(snap.observer.autoSyncThrottleMs, 170000)
+  assert.equal(typeof snap.observer.lastScore, 'number')
 })

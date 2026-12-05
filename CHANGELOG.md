@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.10.0-rc.0 (2026-12-06)
+
+> 预发布：观察块显著性门（salience gate）。先验证农场格与 profile 装机，再转正式 `0.10.0`。
+
+**feat(observer)：给观察块加一道确定性显著性门——板没写、只「最近动作/输出/下载/助手结论」在动时，够「重大」才发新快照，否则攒着。**
+
+- **双层判定**：`revision` 变化、同步档位翻「滞后」（⚠ 催办行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**；只有「rev + 档位都没变」的软路径才过门。软路径在 `refreshMs` 窗口内仍逐字复用（0.9.2 行为不变），超窗后不再无条件重渲染，而是先算 `salienceOf(prev,cur)`：`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发，否则复用上次文本、零新增快照。
+- **打分是纯函数**（`salienceOf`/`obsFacts`/`dlBucketOf` 已导出）：工具失败 0.8 > 助手结论 0.5 > 下载跨百分位档 0.4 > 动作漂移 0.3，clamp 0..1。无 `Date.now`/随机/异步/LLM，守 README「同 `(revision, steps, now)` 逐字节相等」同态不变式，且**不进 `anchor.js` 快照契约**（压缩插件消费面不受影响）。工具失败单帧即达 0.8 过门，最小化假阴性漏催。
+- **配置面**：新增 volatile 叶子 `observer.emitSalience`（默认 0.8，设置页可调，0=关闭该门退回 0.9.2）；`observer.refreshMs` 默认 90s→100s、`observer.autoSyncThrottleMs` 默认 60s→170s（错周期 + auto-sync≥刷新窗防自补 rev bump 击穿门）。三者逐叶子 volatile，设置页改完即热生效；观察者卡补「显著性发出阈值」输入位（含 zh/en 说明）。
+- **兜底与退回**：静默上限 = `refreshMs×3`（默认约 5 分钟）即便低分也强发一次，模型不会因门全盲；`emitSalience=0` 时软路径退化为「超窗即重渲染」，与 0.9.2 逐字一致。
+- **跨版本无关**：不新增宿主 API、不改 `engines.dsh`/peers；<0.2 宿主无 runtime-context 快照堆积问题，门无副作用。
+- **可观测**：`/progress-union/snapshot` 新增只读 `observer` 回声（`enabled`/`refreshMs`/`emitSalience`/`autoSyncThrottleMs`/`lastScore`），供取证与后续用真实会话 JSONL 反推调参；只追加只读字段，不动 anchor 快照契约。
+- **验证**：`node --check index.js client.js anchor.js` 绿；`npm test` **287 passed / 0 failed**（较 0.9.3 +6：`salienceOf`/`dlBucketOf`/`obsFacts` 纯函数与同态、超窗低分攒住、工具失败过门即发、静默上限兜底、`emitSalience=0` 退回、snapshot `observer` 回声，各一例）；`settings.test.mjs` 补 `observer.emitSalience` volatile 叶子钉。农场格 0.2.2-rc.5 web 通道实机：本地 tgz `farm add` 装成、`farm smoke` HTTP 303 A-fixed 无致命签名；浏览器确认 v0.10.0-rc.0 运行中、观察者卡渲染三阈值。
+
 ## 0.9.3 (2026-12-06)
 
 > 预发布 `0.9.3-rc.0` 同内容转正式（0.2.2-rc.5 农场格 + better-sidebar 0.33.0 无头实机断言 D1-D5 全绿），此为其正式版。修复正文见下方 rc.0 节。

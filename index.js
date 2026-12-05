@@ -56,11 +56,14 @@ export const Config = z.object({
     maxIdleSteps: z.number().step(1).min(1).default(6).volatile(),
     maxIdleMs: z.number().step(1000).min(1000).default(180000).volatile(),
     autoSyncCurrent: z.boolean().default(true).volatile(),
-    autoSyncThrottleMs: z.number().step(1000).min(0).default(60000).volatile(),
+    // 0.10.0：60s→170s。auto-sync 写 current 会 bump rev，节流必须 ≥ refreshMs 才不击穿显著性门。
+    autoSyncThrottleMs: z.number().step(1000).min(0).default(170000).volatile(),
     maxItems: z.number().step(1).min(1).default(12).volatile(),
     // 观察块防抖窗口：≥0.2 宿主把 runtime-context 每次文本变化落一条快照消息进历史，
     // 板版本与同步档位不变时窗口内复用上次文本，快照条数从「每步一条」降到每窗口至多一条。
-    refreshMs: z.number().step(1000).min(5000).default(90000).volatile(),
+    refreshMs: z.number().step(1000).min(5000).default(100000).volatile(),
+    // 0.10.0 显著性门：超窗后仅当 salienceOf ≥ 此值才发新快照；0=关闭门（退回每窗重渲染）。
+    emitSalience: z.number().step(0.05).min(0).max(1).default(0.8).volatile(),
   }).default({}),
   todoSync: z.union(['off', 'mirror', 'reconcile']).default('reconcile').volatile(),
   todo: z.object({
@@ -167,6 +170,42 @@ function normalizeStatus(raw) {
   if (!key) return undefined
   if (STATUSES.has(key)) return key
   return STATUS_ALIASES.get(key)
+}
+
+// —— 0.10.0 观察块显著性门（salience gate）：确定性纯函数，无 Date.now / 随机 / 异步，保同态 ——
+// 兜底静默上限 = refreshMs × 此倍数（默认 100s×3=300s），防假阴性让模型长时间看不到板。
+const OBS_SILENCE_CEIL_MULT = 3
+// 下载进度收敛成档（0→<25→<50→<75→<100→满）：跨档才算显著，同档内抖字节不算。
+export function dlBucketOf(percent) {
+  if (percent === null || percent === undefined) return 'none'
+  const n = Number(percent)
+  if (!Number.isFinite(n)) return 'none'
+  if (n < 25) return 'a'
+  if (n < 50) return 'b'
+  if (n < 75) return 'c'
+  if (n < 100) return 'd'
+  return 'e'
+}
+// 从观察者事实态 + 下载视图抽出「会抖动的软行」指纹（板 done/blocked/结构变更属硬触发，不在此）。
+export function obsFacts(o, dl) {
+  const lastTool = o.tools[o.tools.length - 1]
+  const err = o.lastToolError
+  return {
+    toolErrSig: err ? `${err.name} ${String(err.message || '').slice(0, 48)}` : '',
+    noteSig: String(o.assistantNote || ''),
+    dlBucket: dl && dl.active ? dlBucketOf(dl.percent) : '',
+    toolSig: lastTool ? `${lastTool.name}|${lastTool.brief || ''}` : '',
+  }
+}
+// 加权显著分（0..1）：工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3。同输入同分。
+export function salienceOf(prev, cur) {
+  if (!prev) return 1
+  let s = 0
+  if (cur.toolErrSig && cur.toolErrSig !== prev.toolErrSig) s += 0.8
+  if (cur.noteSig && cur.noteSig !== prev.noteSig) s += 0.5
+  if (cur.dlBucket !== prev.dlBucket) s += 0.4
+  if (cur.toolSig && cur.toolSig !== prev.toolSig) s += 0.3
+  return Math.min(1, s)
 }
 
 // —— /progress-goal 迷你目标域常量（自建，不复用官方 goals 域）——
@@ -1702,11 +1741,12 @@ const DEFAULT_CONFIG = {
     maxIdleSteps: 6, // 模型超过 N 步未写板 → 观察块升级为催办
     maxIdleMs: 3 * 60 * 1000, // 或超过 N 毫秒未写板
     autoSyncCurrent: true, // 观察者本人用事实性最近动作自动刷 doing 项的 current
-    autoSyncThrottleMs: 60 * 1000,
+    autoSyncThrottleMs: 170 * 1000, // 0.10.0：60s→170s，≥ refreshMs 防自补 rev bump 击穿显著性门
     maxOutputs: 2,
     maxTools: 3,
     maxItems: 12,
-    refreshMs: 90 * 1000, // 观察块文本防抖窗口：板 rev 与同步档位不变时窗口内零快照新增
+    refreshMs: 100 * 1000, // 0.10.0：90s→100s，观察块文本防抖窗口（板 rev 与同步档位不变时窗口内零快照新增）
+    emitSalience: 0.8, // 0.10.0：显著性门阈值（0..1）；0=关闭门退回每窗重渲染
   },
   // v0.3.0：板 → 官方 todo 镜像与冲突裁决。默认 reconcile；不想要行为变更可在设置页关。
   todoSync: 'reconcile', // off | mirror | reconcile
@@ -2299,6 +2339,17 @@ export async function apply(ctx, config) {
       archive: { seq: Math.trunc(Number(state.archiveSeq) || 0), error: String(state.archiveError || '') || null },
       // v0.7.0 R2：下载子进度真值（锚点版本仍 1，只追加字段；关开关即不产出）
       download: downloadView(state, now()),
+      // 0.10.0：观察者显著性门回声（lastScore 供取证/反推调参；只追加只读字段，不动锚点契约/不新建 observer 条目）
+      observer: (() => {
+        const o = observers.get(state.sessionId)
+        return {
+          enabled: cfg.observer.enabled === true,
+          refreshMs: Number(cfg.observer.refreshMs) || 0,
+          emitSalience: Number(cfg.observer.emitSalience) || 0,
+          autoSyncThrottleMs: Number(cfg.observer.autoSyncThrottleMs) || 0,
+          lastScore: o ? Number(o.lastScore) || 0 : 0,
+        }
+      })(),
     }
   }
 
@@ -3057,6 +3108,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       o = { outputs: [], tools: [], lastBoardAt: at, lastModelAt: at, stepsSinceBoard: 0, stepsSinceModel: 0, lastAutoSyncAt: 0,
         // 0.9.2 防抖：观察块上次渲染文本与失效条件（板 rev / 同步档位 / 刷新窗口）。
         obsCache: null,
+        lastScore: 0, // 0.10.0 显著性门：上次软路径评估出的 score，供 snapshot/取证观测
         assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '',
         // v0.7.0 R4：重大变更提醒的去重位。turnSeq 每个用户回合 +1，noticeTurn 记
         // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
@@ -4130,6 +4182,16 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const synced = late ? '滞后' : o.stepsSinceModel > 0 ? '近期' : '本回合'
     const cache = o.obsCache
     if (cache && cache.rev === state.revision && cache.synced === synced && at - cache.at < cfg.observer.refreshMs) return cache.text
+    // 0.10.0 显著性门：rev+档位都没变（硬触发已让上面那条 return 放行）但已超 refreshMs 窗口时，
+    // 不再无条件重渲染，而是先算确定性显著分：仅当 score ≥ emitSalience 或静默触达兜底上限才发。
+    // emitSalience=0 时 score≥0 恒真 → 退回 0.9.2「超窗即重渲染」；硬触发（rev 变 / 档位变）永不进此门。
+    if (cache && cache.rev === state.revision && cache.synced === synced) {
+      const thr = Number(cfg.observer.emitSalience) || 0
+      const score = salienceOf(cache.facts, obsFacts(o, downloadView(state, at)))
+      o.lastScore = score
+      const ceiling = at - cache.at >= cfg.observer.refreshMs * OBS_SILENCE_CEIL_MULT
+      if (thr > 0 && score < thr && !ceiling) return cache.text
+    }
     const lines = []
     lines.push(...renderChecklist(state, cfg.observer.maxItems))
     const t = taskMap.get(sid)
@@ -4177,7 +4239,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
     }
     const out = `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
-    o.obsCache = { at, rev: state.revision, synced, text: out }
+    o.obsCache = { at, rev: state.revision, synced, text: out, facts: obsFacts(o, dl) }
     return out
   }
 

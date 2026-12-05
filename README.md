@@ -182,6 +182,8 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 观察者自己的自动写入不抵消催办——`stepsSinceModel` 只在模型（或用户）写板时重置。空板/全完成/关板时观察块为空串，零 token 开销。
 
+**0.10.0 显著性门（salience gate）**：`revision` 变化、同步档位翻「滞后」（⚠ 行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**。只有「rev + 档位都没变」的软路径才过门：`refreshMs` 窗口内仍逐字复用（0.9.2 行为），超窗后不再无条件重渲染，而是用纯函数 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3）——`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发新快照，否则攒着。`emitSalience=0` 关闭该门、逐字退回 0.9.2。
+
 配置（cordis.patch.yml 按实例覆盖）：
 
 ```yaml
@@ -190,11 +192,12 @@ observer:
   maxIdleSteps: 6
   maxIdleMs: 180000
   autoSyncCurrent: true
-  autoSyncThrottleMs: 60000
+  autoSyncThrottleMs: 170000   # 0.10.0：60s→170s，≥ refreshMs 防自补 rev bump 击穿门
   maxItems: 12
   maxOutputs: 2
   maxTools: 3
-  refreshMs: 90000   # 0.9.2：同 rev 同档位窗口内观察块文本不变 → 零新增快照
+  refreshMs: 100000   # 0.10.0：90s→100s；同 rev 同档位窗口内观察块文本不变 → 零新增快照
+  emitSalience: 0.8   # 0.10.0：显著性门阈值（0..1）；超窗后 score<此值则攒住不发，0=关闭门退回 0.9.2
 ```
 
 另外 `progress_update` 的返回已补拉通道：`inFlight`（≤6 条 doing/blocked 明细）+ `time`（steps/elapsedSec/etaMin/etaBasis/staleMin）——模型本来就必调的确认调用现在同时就是"观察"。
