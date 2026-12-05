@@ -154,11 +154,50 @@ test('宿主 snapshot/status 两路由的客户端消费形状', async () => {
 test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
   // 事故：主区面板没有收拢入口，点进去就回不到会话（进去出不来）。
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
-  assert.match(src, /const openPanel = \(\) => ctx\.sidebarRight\.openTab\(RIGHT_TAB_KIND\)/, '头部/迷你条入口必须打开右栏页签')
+  // 0.9.3：入口按面路由——bar 面上宿主 kind 已随原生面让位，只能让 better-sidebar 自己开
+  assert.match(
+    src,
+    /const openPanel = \(\) => \{[\s\S]*?service\.openTab\(\{ type: BS_TAB_ID \}\)[\s\S]*?ctx\.sidebarRight\.openTab\(RIGHT_TAB_KIND\)/,
+    '头部/迷你条入口必须按面打开：bar 面走 better-sidebar，native 面走宿主右栏',
+  )
+  assert.match(src, /let surface = 'none'/, '必须有面互斥状态')
   assert.match(src, /inject: \(\) => \(\{ openPanel, togglePanel \}\)/, '头部入口注入的必须是右栏开关（可见则收起，不可见则打开）')
   assert.doesNotMatch(src, /ctx\.slots\.inject\('main'/, '不得再注册主区完整面板')
   assert.doesNotMatch(src, /layout\.selectPanel/, '不得再切主区面板')
   assert.doesNotMatch(src, /function ProgressPanel\(/, '完整面板组件应已移除')
+})
+
+test('W5：两条注册路互斥——装了 better-sidebar 就不再注册宿主原生面', () => {
+  // 事故：0.9.2 引导页出现两张「进度板」——插件自己注册了一条宿主原生类型 + 引导卡，
+  // better-sidebar 又把它那个 descriptor 镜像成同题的原生卡，两条路各出一张。
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const guard = src.indexOf('const registerOnNative = () => {')
+  assert.ok(guard > 0, '原生两面（类型 + 座位）必须收进 registerOnNative()')
+  const guardEnd = src.indexOf('const registerOnBar', guard)
+  assert.ok(guardEnd > guard, 'registerOnNative 必须在 registerOnBar 之前定界')
+  const nativeBody = src.slice(guard, guardEnd)
+  assert.match(nativeBody, /if \(surface !== 'none'\) return/, '原生面必须先问互斥状态')
+  assert.match(nativeBody, /surface = 'native'/, '落原生面要记账')
+  assert.equal((nativeBody.match(/ctx\.sidebarRightTabs\.register/g) || []).length, 1, '原生类型只注册一次')
+  assert.match(nativeBody, /icon: ProgressNavIcon,/, '宿主契约：guide[].icon 缺席就画占位方块')
+  // BS 后到时必须交接回 bar 面（原生座位整体释放），否则两卡问题只是延后出现
+  assert.match(
+    src,
+    /if \(surface === 'native'\) \{[\s\S]*?release\(\)[\s\S]*?surface = 'bar'/,
+    'native→bar 交接必须真的释放原生座位',
+  )
+  // 收起判定两样 kind 都认（bar 面上宿主侧的 kind 是镜像用的 descriptor id）
+  assert.match(src, /active\?\.kind !== RIGHT_TAB_KIND && active\?\.kind !== BS_TAB_ID/, 'bar 面上的镜像 kind 也要认')
+  // 延迟臂仍是 block 形态的 inject 回调（服务可能晚于 apply 就绪）
+  assert.match(src, /registerOnBar\(bs\.betterSidebar\)/, 'BS 到达后走 registerOnBar')
+  // 开关的「开」那一步必须复用 openPanel：直接写宿主 kind 的话，bar 面上是静默 no-op
+  // （0.9.3 开发轮实测：改了 openPanel 没改 togglePanel，点头部图标依旧打不开）
+  // 文件里有两处 togglePanel（组件内那处只是转调 props），必须锚在带 hideBoardIfShown 的入口面那一处
+  const toggleStart = src.search(/const togglePanel = \(\) => \{\n\s+if \(hideBoardIfShown\(\)\) return/)
+  assert.ok(toggleStart > 0, '入口面 togglePanel 必须存在')
+  const toggleBody = src.slice(toggleStart, src.indexOf('        }', toggleStart))
+  assert.match(toggleBody, /openPanel\(\)/, 'togglePanel 的打开分支必须走 openPanel')
+  assert.doesNotMatch(toggleBody, /ctx\.sidebarRight\.openTab/, 'togglePanel 不得再直开宿主 kind')
 })
 
 test('W4: 侧栏顶部不再画自带的 全面展开/收起/完整面板 按钮（交给右栏 chrome）', () => {

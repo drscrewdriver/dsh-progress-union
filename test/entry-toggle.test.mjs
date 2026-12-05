@@ -9,6 +9,10 @@
  *   - better-sidebar 工作台停在本板 → closeTab(BS_TAB_ID)（软面，独立）；
  *   - 板没在眼前             → openTab()。
  * 判据全部是「问不出来就当没展开」，软面抛错不拖累宿主右栏那一路。
+ *
+ * 0.9.3 追加：两条注册路互斥。better-sidebar 会把每个 descriptor 再镜像成一条宿主
+ * 原生类型 + 一张引导页卡，所以装了它就不再注册原生面（否则引导页出现两张「进度板」），
+ * 入口的「开」也随之改走 service.openTab；只有裸宿主才落原生注册。
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -96,7 +100,7 @@ function materialize() {
 }
 
 function boot(options = {}) {
-  const calls = { openTab: [], toggleExpanded: 0, closeTab: [], close: [], headerEntries: [] }
+  const calls = { openTab: [], toggleExpanded: 0, closeTab: [], close: [], headerEntries: [], tabRegistrations: [] }
   const betterSidebar = options.betterSidebar
   const ctx = {
     effect: (fn) => {
@@ -120,7 +124,12 @@ function boot(options = {}) {
       toggleExpanded: () => { calls.toggleExpanded += 1 },
       close: (kind) => calls.close.push(kind),
     },
-    sidebarRightTabs: { register: () => noop },
+    sidebarRightTabs: {
+      register: (definition) => {
+        calls.tabRegistrations.push(definition)
+        return noop
+      },
+    },
     sessions: { binding: () => undefined },
     inject: (deps, cb) => {
       if (Array.isArray(deps) && deps.includes('betterSidebar') && betterSidebar) {
@@ -208,27 +217,62 @@ test('better-sidebar 工作台停在本板：入口收起那一面（软依赖�
   assert.deepEqual(calls.openTab, [], '收起后不得再开一次')
 })
 
-test('better-sidebar 工作台收起/停在别的页签：入口回到宿主右栏那一路', () => {
+test('互斥：better-sidebar 在位时不再注册宿主原生类型（引导页只剩一张进度板）', () => {
+  const betterSidebar = { registerTab: () => noop, getSnapshot: () => ({ state: { bottomOpen: false } }), closeTab: noop, openTab: noop }
+  const { calls } = boot({ betterSidebar })
+  assert.deepEqual(calls.tabRegistrations, [], 'BS 面在位 → sidebarRightTabs.register 必须零调用，否则引导页出现两张同名卡')
+})
+
+test('互斥：没有 better-sidebar 时原生类型照旧注册，且引导条目带图标', () => {
+  const { calls } = boot({})
+  assert.equal(calls.tabRegistrations.length, 1, '裸宿主必须注册一条原生类型')
+  const guide = calls.tabRegistrations[0].guide
+  assert.equal(guide.length, 1, '引导页条目一条')
+  assert.equal(typeof guide[0].icon, 'function', '宿主契约：guide[].icon 缺席就画占位方块')
+})
+
+test('better-sidebar 在位：入口走 service.openTab，不再碰宿主原生 kind', () => {
   for (const state of [
     { bottomOpen: false, bottomSplits: { kind: 'leaf', tabs: [{ id: BS_ID }], active: BS_ID } },
     { bottomOpen: true, bottomSplits: { kind: 'leaf', tabs: [{ id: 'editor:a.js' }], active: 'editor:a.js' } },
   ]) {
     const closeCalls = []
-    const betterSidebar = { registerTab: () => noop, getSnapshot: () => ({ state }), closeTab: (id) => closeCalls.push(id) }
+    const openCalls = []
+    // seed 对象诞生于 vm 沙箱（另一 realm），直接 deepEqual 会因原型不同而错；
+    // 只取 type 字符串进账，判据更轻且跨 realm 稳定。
+    const betterSidebar = { registerTab: () => noop, getSnapshot: () => ({ state }), closeTab: (id) => closeCalls.push(id), openTab: (seed) => openCalls.push(seed && seed.type) }
     const { calls, header } = boot({ expanded: false, betterSidebar })
     header.inject().togglePanel()
     assert.deepEqual(closeCalls, [], '不该关别的东西')
-    assert.deepEqual(calls.openTab, [KIND], '仍要能打开宿主右栏的本板')
+    assert.deepEqual(openCalls, [BS_ID], 'bar 面上本板由 better-sidebar 自己开（宿主 kind 已随原生面让位）')
+    assert.deepEqual(calls.openTab, [], '不得再开宿主那个未注册的 kind')
   }
 })
 
-test('better-sidebar 半面抛错：入口不哑，回落到宿主右栏', () => {
+test('better-sidebar 半面抛错：入口不哑，也不炸进 React 事件', () => {
   const betterSidebar = {
     registerTab: () => noop,
     getSnapshot: () => { throw new Error('boom') },
     closeTab: () => { throw new Error('boom') },
+    openTab: () => { throw new Error('boom') },
   }
   const { calls, header } = boot({ expanded: false, betterSidebar })
+  assert.doesNotThrow(() => header.inject().togglePanel(), 'BS 抛错必须被吞住，不能炸进点击事件')
+  assert.deepEqual(calls.openTab, [KIND], 'BS 开不成时落回宿主那一路兜底（顶多没开成，不能什么都不做）')
+})
+
+test('bar 面上本板作为宿主原生页签展开（BS 镜像 kind）：入口仍表现得像开关', () => {
+  const closeCalls = []
+  const betterSidebar = {
+    registerTab: () => noop,
+    getSnapshot: () => ({ state: { bottomOpen: false, bottomSplits: { kind: 'leaf', tabs: [], active: '' } } }),
+    closeTab: (id) => closeCalls.push(id),
+    openTab: () => closeCalls.push('SHOULD-NOT-OPEN'),
+  }
+  const { calls, header } = boot({ expanded: true, active: { id: 'tab7', kind: BS_ID }, betterSidebar })
   header.inject().togglePanel()
-  assert.deepEqual(calls.openTab, [KIND])
+  assert.deepEqual(closeCalls, [], 'BS 工作台没停在本板时不该动它')
+  assert.deepEqual(calls.close, ['tab7'], '宿主侧镜像 kind 也要认，否则入口只会重复开')
+  assert.equal(calls.toggleExpanded, 1, '关完页签收起整栏')
+  assert.deepEqual(calls.openTab, [], '可见时不得再开一次')
 })

@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.9.3-rc.0 (2026-12-06)
+
+> 预发布：内容与后续正式版一致，先行验证侧栏引导卡面。
+
+**修复：引导页出现两张「进度板」（一张有图标、一张没有）。**
+
+- 根因：本板同时走两条注册路 —— ① 宿主原生 `ctx.sidebarRightTabs.register` + 引导页条目，② better-sidebar `registerTab`。而 better-sidebar 会把每个未标 `hidden`/`bottomOnly` 的 descriptor **再镜像注册成一条宿主原生类型 + 一张引导页卡**（`kind = descriptor.id`），两条路各出一张卡，宿主与 better-sidebar 都不去重。带图标的那张来自镜像（descriptor 有 `icon`），无图标的那张来自本插件自己的引导条目（宿主契约：`guide[].icon` 缺席就画占位方块）。
+- 修复：两条路改为**互斥 + 交接**（与 dsh-brief-sidebar / dsh-canvas-tsx-sidebar 同式）。原生两面（类型 + `sidebar.right.pane.tab` 座位）收进 `registerOnNative()`，先问 `surface`；better-sidebar 到达时走 `registerOnBar()`，若此前已落原生面则整体释放再交接。装了 better-sidebar → 引导页只剩镜像那一张；裸宿主 → 原生面照旧。
+- 入口随之按面路由：`openPanel`/`togglePanel` 在 bar 面上改走 `service.openTab({ type: BS_TAB_ID })`（宿主那个 kind 已随原生面让位，直开它是静默 no-op），better-sidebar 半面抛错时落回宿主那一路兜底；`hideBoardIfShown` 的可见性判定同时认原生 kind 与镜像 kind，头部入口在两个面上都还是开关。
+- 原生引导条目补 `icon: ProgressNavIcon`（与 better-sidebar 面同一枚字形），裸宿主上卡片不再画占位方块。
+- 验证：`npm test` 281 passed / 0 failed；新增 W5 互斥守卫 + 两条 entry-toggle 用例；破坏自证（去掉 `if (surface !== 'none') return` 守卫）→ 3 条转红，还原后复绿。
+
 ## 0.9.2 (2026-12-05)
 
 > 预发布 `0.9.2-rc.0` 同内容先行验证（npm provenance 绿标 + 包体与 tag blob 逐字节对账通），此为其正式版。

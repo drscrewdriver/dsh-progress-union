@@ -3538,6 +3538,16 @@ window.__ModuleLoader__.load({
             }
           }, 'progress-union: ' + label)
 
+        /*
+         * 本板住在哪个面：宿主原生右栏（native）还是 better-sidebar（bar）。
+         * better-sidebar 会把每个未标 hidden/bottomOnly 的 descriptor 再镜像注册成
+         * 一条宿主原生类型 + 一张引导页卡，所以两条路同时走 = 引导页出现两张同名卡
+         * （0.9.2 现场：「进度板」双份，一张有图标一张没有）。互斥 + 交接照
+         * dsh-brief-sidebar / dsh-canvas-tsx-sidebar 的既有写法，不新造机制。
+         */
+        let surface = 'none'
+        let nativeDisposer = null
+
         // 双座位注册：顶层设置分节（settings.section）+ 插件详情页配置卡
         // （plugins.bundle.config，keyed by **包名**）。
         // configForms 可能在 apply 之后才就绪 → 走 deferred inject 捕获句柄，
@@ -3577,7 +3587,23 @@ window.__ModuleLoader__.load({
             // The task is saved; waking is best-effort.
           }
         }
-        const openPanel = () => ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
+        /*
+         * 打开动作跟着面走：bar 面上宿主那个 kind 根本没注册（原生面已让位），
+         * 只能让 service 自己开；native 面维持原路。BS 半面抛错不炸进 React 事件，
+         * 落回宿主那一路兜底（顶多是没开成，不能把整排 utilities 带崩）。
+         */
+        const openPanel = () => {
+          const service = surface === 'bar' ? betterSidebarRef.service : null
+          if (service && typeof service.openTab === 'function') {
+            try {
+              service.openTab({ type: BS_TAB_ID })
+              return
+            } catch (error) {
+              console.warn('[progress-union] better-sidebar openTab 失败', error)
+            }
+          }
+          ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
+        }
 
         /*
          * Live token accounting for one Session. The token-meter unit publishes
@@ -3675,7 +3701,9 @@ window.__ModuleLoader__.load({
           } catch (_error) {
             return false
           }
-          if (active?.kind !== RIGHT_TAB_KIND) return false
+          // bar 面上本板在宿主侧的 kind 是 BS 镜像用的 descriptor id（= BS_TAB_ID），
+          // native 面上才是 RIGHT_TAB_KIND；两样都认，头部入口在两个面上才都是开关。
+          if (active?.kind !== RIGHT_TAB_KIND && active?.kind !== BS_TAB_ID) return false
           /*
            * 1) 模拟页签上的 ×：临时关掉本板。页签类型仍注册着，再点入口就重新打开。
            *
@@ -3702,52 +3730,77 @@ window.__ModuleLoader__.load({
 
         const togglePanel = () => {
           if (hideBoardIfShown()) return
-          ctx.sidebarRight.openTab(RIGHT_TAB_KIND)
+          // 「看不见就打开」这一步必须走 openPanel：bar 面上本板住在 better-sidebar
+          // 的页签里，宿主那个 kind 已随原生面让位，直接开它是静默 no-op。
+          openPanel()
         }
 
-        safeEffect(
-          'right sidebar type',
-          () =>
-            ctx.sidebarRightTabs.register({
-              id: RIGHT_TAB_ID,
-              kind: RIGHT_TAB_KIND,
-              priority: 'extension',
-              title: () => t('nav'),
-              /*
-               * 引导页条目 = 独立入口。没有它，类型虽然注册成功，却只存在于
-               * 「已打开的 tab」里：侧栏被 better-sidebar 接管时（它把宿主
-               * guide() 的条目搬进自己的开始页），用户没有任何地方能点开本板，
-               * 只能先点头部按钮，入口不可发现。
-               */
-              guide: [
-                {
-                  id: RIGHT_TAB_ID,
-                  order: 20,
-                  title: () => t('nav'),
-                  description: () => t('bsDesc'),
-                },
-              ],
-            }),
-        )
-
-        safeEffect(
-          'right sidebar body',
-          () =>
-            ctx.slots.inject('sidebar.right.pane.tab', () =>
-              ctx.slots.register(
-                {
-                  name: 'sidebar.right.pane.tab',
-                  key: RIGHT_TAB_ID,
-                  locale: NS,
-                  inject: () => ({
-                    wakeAgent,
-                    usage: usageApi,
-                  }),
-                },
-                ProgressSidePanel,
-              ),
-            ),
-        )
+        const registerOnNative = () => {
+          if (surface !== 'none') return
+          surface = 'native'
+          const disposers = []
+          safeEffect(
+            'right sidebar type',
+            () => {
+              const dispose = ctx.sidebarRightTabs.register({
+                id: RIGHT_TAB_ID,
+                kind: RIGHT_TAB_KIND,
+                priority: 'extension',
+                title: () => t('nav'),
+                /*
+                 * 引导页条目 = 独立入口。没有它，类型虽然注册成功，却只存在于
+                 * 「已打开的 tab」里：侧栏被 better-sidebar 接管时（它把宿主
+                 * guide() 的条目搬进自己的开始页），用户没有任何地方能点开本板，
+                 * 只能先点头部按钮，入口不可发现。
+                 */
+                guide: [
+                  {
+                    id: RIGHT_TAB_ID,
+                    order: 20,
+                    title: () => t('nav'),
+                    description: () => t('bsDesc'),
+                    // 宿主契约：guide[].icon 缺席时引导页画占位方块（0.9.2 现场
+                    // 「进度板无图标」）。ProgressNavIcon 已是 ({size}) => svg，
+                    // 与 ComponentType<IconProps> 兼容，直接复用 BS 面同一枚字形。
+                    icon: ProgressNavIcon,
+                  },
+                ],
+              })
+              disposers.push(dispose)
+              return dispose
+            },
+          )
+          safeEffect(
+            'right sidebar body',
+            () => {
+              const dispose = ctx.slots.inject('sidebar.right.pane.tab', () =>
+                ctx.slots.register(
+                  {
+                    name: 'sidebar.right.pane.tab',
+                    key: RIGHT_TAB_ID,
+                    locale: NS,
+                    inject: () => ({
+                      wakeAgent,
+                      usage: usageApi,
+                    }),
+                  },
+                  ProgressSidePanel,
+                ),
+              )
+              disposers.push(dispose)
+              return dispose
+            },
+          )
+          nativeDisposer = () => {
+            for (const dispose of disposers) {
+              try {
+                if (typeof dispose === 'function') dispose()
+              } catch (_error) {
+                // 半拆的原生座位不能挡住交接
+              }
+            }
+          }
+        }
 
         safeEffect(
           'header button',
@@ -3797,36 +3850,60 @@ window.__ModuleLoader__.load({
          * 软依赖：用 deferred inject 等它出现，package.json 的 dsh.client.inject 与
          * dependencies 都不写它；未安装时此块保持 PENDING → 静默跳过，不影响 W1。
          */
+        const registerOnBar = (service) => {
+          if (!service || typeof service.registerTab !== 'function') return
+          if (surface === 'bar') return
+          if (surface === 'native') {
+            // 交接：原生面整体让位（类型 + 座位一起释放）。BS 随后把本板镜像成宿主
+            // 原生引导卡，引导页因此只剩一张「进度板」；裸宿主上永不走这一支。
+            const release = nativeDisposer
+            nativeDisposer = null
+            try {
+              if (release) release()
+            } catch (_error) {
+              // 半拆的原生座位不能挡住交接
+            }
+            console.info('[progress-union] surface=bar（自 native 交接）')
+          } else {
+            console.info('[progress-union] surface=bar')
+          }
+          surface = 'bar'
+          betterSidebarRef.service = service
+          // disposer 绑插件作用域（与 dsh-brief-sidebar 同式），不绑到达上下文。
+          ctx.effect(
+            () =>
+              service.registerTab({
+                id: BS_TAB_ID,
+                title: () => t('nav'),
+                description: () => t('bsDesc'),
+                icon: (size) => h(ProgressNavIcon, { size: size || 16 }),
+                order: 120,
+                single: true,
+                // 板子自身不再画全屏/收起/完整面板按钮（0.5.10 起一律交给右栏 chrome），
+                // 所以这里也没有任何 chrome 回调要传。
+                component: (tabProps) =>
+                  h(ProgressSidePanel, {
+                    sessionId: tabProps && tabProps.scope ? tabProps.scope.sessionId : undefined,
+                    t,
+                    usage: usageApi,
+                    wakeAgent,
+                  }),
+              }),
+            'progress-union: better-sidebar tab',
+          )
+        }
+
         try {
           ctx.inject(['betterSidebar'], (bs) => {
-            const service = bs.betterSidebar
-            if (!service || typeof service.registerTab !== 'function') return
-            betterSidebarRef.service = service
-            bs.effect(
-              () =>
-                service.registerTab({
-                  id: BS_TAB_ID,
-                  title: () => t('nav'),
-                  description: () => t('bsDesc'),
-                  icon: (size) => h(ProgressNavIcon, { size: size || 16 }),
-                  order: 120,
-                  single: true,
-                  // 板子自身不再画全屏/收起/完整面板按钮（0.5.10 起一律交给右栏 chrome），
-                  // 所以这里也没有任何 chrome 回调要传。
-                  component: (tabProps) =>
-                    h(ProgressSidePanel, {
-                      sessionId: tabProps && tabProps.scope ? tabProps.scope.sessionId : undefined,
-                      t,
-                      usage: usageApi,
-                      wakeAgent,
-                    }),
-                }),
-              'progress-union: better-sidebar tab',
-            )
+            registerOnBar(bs.betterSidebar)
           })
         } catch (error) {
           console.warn('[progress-union] better-sidebar tab 注册失败', error)
         }
+
+        // 原生面最后落：BS 已就绪时上面那步是同步回调，surface 已是 'bar'，这里直接
+        // 返回；BS 后到时先落原生面，到达后再由 registerOnBar 交接回 bar。
+        registerOnNative()
       },
     }
   },
