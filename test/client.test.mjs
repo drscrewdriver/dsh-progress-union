@@ -477,3 +477,13 @@ test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列�
   const throwAt = src.lastIndexOf('throw new Error(body?.error', wakeStart)
   assert.ok(throwAt < gateStart, '错误分支必须在门控之前退出，不共享 wake 通道')
 })
+
+// v0.9.2：观察者防抖窗口设置行（refreshMs）——文案 zh/en 成对 + 表单真的有输入位。
+test('v0.9.2：观察块刷新窗文案 zh/en 成对且设置卡有输入位', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  for (const k of ['setRefreshMs', 'setRefreshMsHint']) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+  assert.match(src, /numberInput\('observer', 'refreshMs'/, '观察者卡必须有刷新窗输入位（只存 schema 没表单是 v0.7.5 的老坑）')
+})

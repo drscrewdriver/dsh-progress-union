@@ -162,13 +162,14 @@ test('提醒只占一条队列消息，不叠加催办也不接管滞后面板�
   const harness = await booted()
   for (let i = 0; i < 3; i += 1) harness.emit('step/start', {})
   const before = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
-  assert.match(harness.contexts.get('progress-union-observer')(), /synced="3 步前"/)
+  assert.match(harness.contexts.get('progress-union-observer')(), /synced="近期"/)
 
   const out = await userEdit(harness, [{ title: '用户插入一项' }], before.revision)
   assert.equal(out.ok, true)
   assert.equal(harness.followups.length, 1, '只那一条重大变更提醒，不得叠加自动催办')
   assert.equal(harness.inbox.nextTurn.length, 1, '提醒之外不另起轮次')
-  // 用户写板本身把 stepsSinceModel 归零（origin='user' 算一次同步），提醒不能再额外减步
+  // 用户写板本身把 stepsSinceModel 归零（origin='user' 算一次同步），提醒不能再额外减步；
+  // 0.9.2 档位化后 1 步仍属「近期」（不报原始步数，也不回到「本回合」）。
   harness.emit('step/start', {})
-  assert.match(harness.contexts.get('progress-union-observer')(), /synced="1 步前"/)
+  assert.match(harness.contexts.get('progress-union-observer')(), /synced="近期"/)
 })

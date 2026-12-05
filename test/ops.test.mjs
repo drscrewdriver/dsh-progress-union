@@ -546,10 +546,10 @@ test('ops 落盘不重置 stepsSinceModel：催办仍按原步数报滞后', asy
   const harness = await booted({ reply: JSON.stringify({ changes: [{ kind: 'add', title: '拆项' }], answer: 'ok' }) })
   for (let i = 0; i < 4; i += 1) harness.emit('step/start', {})
   const text = () => harness.contexts.get('progress-union-observer')()
-  assert.match(text(), /synced="4 步前"/)
+  assert.match(text(), /synced="近期"/, '未跨阈值不再报原始步数（防抖）')
   const r = await ops(harness, { sessionId: SESSION, op: 'refine' })
   assert.equal(r.json.applied, true)
-  assert.match(text(), /synced="4 步前"/, '侧边栏 LLM 操作不算「模型已同步」')
+  assert.match(text(), /synced="近期"/, '侧边栏 LLM 操作不算「模型已同步」：不得回到「本回合」档位')
 })
 
 // ── v0.9.0：计划文档进 ops 原料 ────────────────────────────────────

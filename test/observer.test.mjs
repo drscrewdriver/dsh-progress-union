@@ -60,7 +60,8 @@ test('滞后刚需：超 N 步未写板 → 催办出现；模型写板后消失
   await execUpdate(harness, { changes: [{ title: '唯一任务', status: 'doing' }] })
   for (let i = 0; i < 6; i++) harness.emit('step/start', {})
   const text = observerText(harness)
-  assert.match(text, /⚠ 进度已滞后（6 步前）/)
+  assert.match(text, /⚠ 进度已滞后（≥6 步未同步）/)
+  assert.match(text, /synced="滞后"/, 'synced 属性档位化：不再报原始步数')
   assert.match(text, /先调用 progress_update 同步再继续/)
 
   // 模型自己同步（无变化确认也算）→ 催办消失
@@ -168,4 +169,22 @@ test('可关：observer.enabled=false 时零注入', async () => {
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   await execUpdate(harness, { changes: [{ title: '任务', status: 'doing' }] })
   assert.equal(observerText(harness), '')
+})
+
+test('防抖（0.9.2）：同 rev 同档位窗口内逐字复用上次文本，板写入立即重渲染', async () => {
+  const harness = await booted()
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }, { title: '任务乙', status: 'todo' }] })
+  harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'git status' }) })
+  const first = observerText(harness)
+  assert.ok(first)
+  // 窗口内的事件流（新输出/新工具）不得改变渲染文本——宿主把每次文本变化落一条快照消息，
+  // 逐工具抖字就是「注入量偏大」的根源。
+  harness.emit('assistant/message', { message: { content: [{ type: 'text', text: '新输出不应立刻进块' }] } })
+  harness.emit('tool/call', { name: 'Read', arguments: JSON.stringify({ file_path: 'E:/x/y.ts' }) })
+  assert.equal(observerText(harness), first, '同 rev 同档位：refreshMs 窗口内逐字复用上次的观察块')
+  // 板写入（rev 变化）立即重渲染
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'done' }] })
+  const third = observerText(harness)
+  assert.notEqual(third, first)
+  assert.match(third, /\[x\] 任务甲/)
 })

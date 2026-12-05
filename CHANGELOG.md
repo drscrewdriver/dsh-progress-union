@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.9.2-rc.0 (2026-12-05)
+
+**fix(injection)：没管理不注入；观察块防抖——实测目标会话 134 条/381KB 的 runtime-context 快照降到每窗口至多一条。**
+
+用户反馈两条：① 没开板的会话也在被注入；② 注入量偏大且总和时间/环境上下文一起出现。拆完宿主与自有会话 JSONL 后两条均坐实：
+
+- **成因（①）**：`protocolHint` 此前默认 `true`，板关闭的每个会话每个用户回合被 pre-step 推一条 ~1.5KB 鲸程文件上报协议消息（落历史累积，实测非板会话 12-13 条/会话）；另 `resumeContext` 漏了 `isEnabled` 门控，板已关但留有归档的会话重启后仍被注一次恢复块。现 protocolHint 默认改 `false`（显式开 `true` 才恢复鲸程兼容行为），resume 块补板启用门控（不预先标记 resumeInjected，重新开板后仍可注）；policy/user-edits/kickoff/observer 四块本就门控正确，未动。
+- **成因（②）**：≥0.2 宿主的 `RuntimeContextProjection` 在**每一步** pre-step 重新渲染全部 `systemPrompt.context`，文本一变就往会话历史追加一条「Current runtime context」快照消息（旧注释「每请求重建、不进历史累积」在新宿主上不成立）。观察块里 `synced="N 步前"` 随步数递增、催办行的分钟数逐分跳字——哪怕板没任何变化也每步必抖；而快照是整包的，抖一次就把宿主的时间/环境上下文（cwd、file policy、approval、checkout 路径等）一起重发一份。实测某会话 241 步落 134 条快照/381KB，占会话 4.4%、占全部 user 消息 75%。
+- **注入侧修复**：`synced` 属性档位化（本回合/近期/滞后，只在跨 `maxIdleSteps`/`maxIdleMs` 阈值时变）；催办行不再报分钟；新增 `observer.refreshMs`（默认 90s）内容级防抖——同板 revision + 同同步档位在窗口内逐字复用上次观察块，超窗或板写入（rev 变）才重渲染。效果：快照条数从「每步一条」降到每窗口至多一条 + 板变更即时条；实时性代价是工具流/输出行最多晚 refreshMs 可见，而「板没变时的世界动态」本就不该每步重发。
+- **设置面**：观察者卡新增「观察块刷新窗」输入位（含 zh/en 说明文案）；refreshMs 为 volatile 叶子，设置页改完即热生效。
+- **回归闸**：`time.test.mjs` 单协议收敛用例改为三态（板开不注 / 板关默认不注 / 显式开才注）；`observer.test.mjs` 催办断言改档位文案并新增防抖用例（窗口内逐字复用、rev 变立即重渲染）；`ops.test.mjs`/`major-change-notice.test.mjs` synced 断言改档位；`settings.test.mjs` 补 `observer.refreshMs` 叶子；`client.test.mjs` 补刷新窗文案 zh/en 成对 + 表单接线闸。
+
 ## 0.9.0 (2026-12-04)
 
 **feat(ops)：计划文档进 ops 原料（以 tasks.md 为纲的细化/问询终于能读到文件）；fix(chain)：换 provider 时模型跟着走。**

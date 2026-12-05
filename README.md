@@ -95,7 +95,7 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, isAnchor, anchorLine } from 'dsh-progres
 ### 恢复与注入
 
 - 恢复链：`head → head-1 → null`。head 的 checksum 不匹配自动回退 head-1 并标 `degraded`；两者都坏时如实返回 null，**绝不把「读不到」当成「从零开始」**。
-- 注入一次：每个插件实例、每个会话只在重新挂载后的首个模型请求注入 `<progress_resume seq revision reason at>`（objective / 正在做 / 接下来 / 已完成 / 涉及文件 / 未闭合单元 / 恢复说明）。
+- 注入一次：每个插件实例、每个会话只在重新挂载后的首个模型请求注入 `<progress_resume seq revision reason at>`（objective / 正在做 / 接下来 / 已完成 / 涉及文件 / 未闭合单元 / 恢复说明）；0.9.2 起仅对板启用的会话注入（没管理不注入）。
 - 命令兜底：`/progress-resume [seq]` 打印最新或指定版本的 handoff（纯文本，不写板）。
 
 ### handoff 规则（不调模型）
@@ -129,7 +129,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 - `/progress`（on）/ `/progress off`：语义与 board 原版一致——开过一次持续启用，收起侧栏不关闭。
 - 面板：右侧栏「进度」tab（半开/全面展开/直接编辑）；composer 上方迷你条含 `done/total · 预计剩 N min / 已超预估 / 中断`。
-- 单协议收敛：板启用的会话不再注入鲸程的文件上报协议（`progress_update` 是唯一写通道）；板关闭时文件上报层、`$DSH_HOME/dsh-progress/` 读取与 `/dsh-progress/status` 全部按鲸程原行为保留。
+- 单协议收敛：板启用的会话不再注入鲸程的文件上报协议（`progress_update` 是唯一写通道）；文件上报层、`$DSH_HOME/dsh-progress/` 读取与 `/dsh-progress/status` 全部按鲸程原行为保留。注意 0.9.2 起 `protocolHint` 默认关——未管理的会话不再被注入协议消息（需要鲸程兼容行为的在设置/patch 里显式开 `protocolHint: true`）。
 - ETA 学习样本沿用鲸程的 `$DSH_HOME/dsh-progress-stats.json`（≥20 条/桶即用本机分位），不迁移不损坏。
 
 ### `/progress-goal`（长程目标自动续轮）
@@ -153,10 +153,10 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 ## 观察者（辅助主工作模型）
 
-板上还有活干（enabled 且存在未完成项）时，每请求注入一个重建式观察块 `<progress-observer>`（不进历史累积）：
+板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以 0.9.2 起观察块做了两层防抖：`synced` 档位化（本回合/近期/滞后，不再报原始步数）+ 同板版本/同档位下 `refreshMs` 窗口内逐字复用上次文本（窗口越小越实时、越大越省 token）：
 
 ```
-<progress-observer revision="7" synced="6 步前">
+<progress-observer revision="7" synced="滞后">
 - [x] 接口改造（100%）
 - [~] 补集成测试（40%） · 当前：写 observer 用例 · 下一步：跑全量
 - [!] 发版 · 阻塞：等确认
@@ -165,7 +165,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 最近改动：…/src/observer.ts（Edit） · …/test/observer.test.mjs（Write）
 最近输出：「接口改造已完成，接下来补测试。」
 最近动作：Edit → Bash
-⚠ 进度已滞后（6 步前）：先调用 progress_update 同步再继续；无变化就传 changes=[]。
+⚠ 进度已滞后（≥6 步未同步）：先调用 progress_update 同步再继续；无变化就传 changes=[]。
 </progress-observer>
 ```
 
@@ -194,6 +194,7 @@ observer:
   maxItems: 12
   maxOutputs: 2
   maxTools: 3
+  refreshMs: 90000   # 0.9.2：同 rev 同档位窗口内观察块文本不变 → 零新增快照
 ```
 
 另外 `progress_update` 的返回已补拉通道：`inFlight`（≤6 条 doing/blocked 明细）+ `time`（steps/elapsedSec/etaMin/etaBasis/staleMin）——模型本来就必调的确认调用现在同时就是"观察"。

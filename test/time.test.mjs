@@ -106,7 +106,7 @@ test('stale：板开 13 分钟未更新 → anchor.time.staleMin ≥ 11', async 
   assert.equal(anchor.board.inFlight[0].status, 'doing')
 })
 
-test('单协议收敛：板开不注入文件上报协议，板关注入且 kind=plugin:dsh-progress-union', async () => {
+test('单协议收敛：板开不注入；板关默认（0.9.2 起 protocolHint=false）也不注入，显式开启才注入且 kind=plugin:dsh-progress-union', async () => {
   const clock = withClock()
   try {
     // 板开
@@ -118,14 +118,21 @@ test('单协议收敛：板开不注入文件上报协议，板关注入且 kind
     const out = await preStep.handler({ messages: [freshUser] }, async () => decision)
     assert.equal(out.messages.length, 1, '板开时不得追加协议消息')
 
-    // 板关（全新 harness 不启用）
+    // 板关（全新 harness 不启用）：没管理不注入——0.9.2 默认关，协议消息不再落进任意会话
     const off = createHarness()
     await off.run()
     const preStepOff = off.agentHooks.find((h) => h.type === 'agent/pre-step')
     const decisionOff = { kind: 'enter', messages: [{ source: { kind: 'user' } }] }
     const outOff = await preStepOff.handler({ messages: [{ source: { kind: 'user' } }] }, async () => decisionOff)
-    assert.equal(outOff.messages.length, 2)
-    const injected = outOff.messages[1]
+    assert.equal(outOff.messages.length, 1, 'protocolHint 默认关：未管理会话不得注入')
+
+    // 显式打开 protocolHint（鲸程兼容行为）才恢复注入
+    const proto = createHarness({ config: { protocolHint: true } })
+    await proto.run()
+    const preStepProto = proto.agentHooks.find((h) => h.type === 'agent/pre-step')
+    const outProto = await preStepProto.handler({ messages: [{ source: { kind: 'user' } }] }, async () => ({ kind: 'enter', messages: [{ source: { kind: 'user' } }] }))
+    assert.equal(outProto.messages.length, 2)
+    const injected = outProto.messages[1]
     assert.equal(injected.source.kind, 'plugin:dsh-progress-union')
     assert.match(injected.content[0].text, /dsh-progress/)
   } finally {

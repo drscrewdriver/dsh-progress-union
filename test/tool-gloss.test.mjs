@@ -97,7 +97,8 @@ test('resultDigest：≤60 字、区分成败、无输出不写空话', () => {
 // ── 层 2/3：接进观察者（真事件流）──────────────────────────────────────
 
 test('层 2：最近动作带人话，tool/result 追加结果尾巴', async () => {
-  const harness = await booted()
+  // 0.9.2 防抖：这里验的是同一次渲染内的实时拼尾，关掉刷新窗让两次断言各自重渲染
+  const harness = await booted({ observer: { refreshMs: 0 } })
   harness.emit('tool/call', { name: 'Bash', callId: 'c1', arguments: JSON.stringify({ command: 'npm test' }) })
   assert.match(actionLine(observerText(harness)), /^最近动作：Bash 跑测试$/)
   harness.emit('tool/result', { message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: '188 passed in 6.4s' }] } })

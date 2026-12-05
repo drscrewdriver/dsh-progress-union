@@ -13,7 +13,10 @@
  *    契约见 README「给压缩插件的锚点契约」。
  *
  * 单协议收敛：board 启用的会话不再注入鲸程的文件上报协议（progress_update 是唯一
- * 写通道）；板关闭时文件上报层与 /dsh-progress/status 兼容原样保留。
+ * 写通道）；0.9.2 起 protocolHint 默认关——未管理的会话一律不注入，文件上报层与
+ * /dsh-progress/status 仅在显式开启后保留鲸程原行为。注入面防抖：宿主（≥0.2）把每次
+ * runtime-context 文本变化落一条快照消息进历史，观察块已改为档位化 + refreshMs 窗口
+ * 复用，详见 observerContext 注释与 README「观察者」节。
  */
 
 import fs from 'node:fs'
@@ -32,7 +35,9 @@ import {
 // live ref（带 .get()）注入 apply。整对象套一层 .volatile() 不生成字段表单（面板
 // 只会空空如也），所以必须每个叶子单独标——与 dsh-llm-openai-completions 同式。
 export const Config = z.object({
-  protocolHint: z.boolean().default(true).volatile(),
+  // 0.9.2：默认关。未管理的会话不应被注入文件上报协议（历史注入实测每回合 ~1.5KB 落盘累积）；
+  // 需要鲸程兼容行为的用户在设置/patch 里显式打开。
+  protocolHint: z.boolean().default(false).volatile(),
   // /progress-goal 重启自愈：宿主重启/崩溃后，armed 目标在会话重新挂载时补一次续轮点火。
   // 设 false 则恢复成「必须有人发消息产生回合收尾边沿」才动（旧行为，目标会静默停摆）。
   goalResumeOnLoad: z.boolean().default(true).volatile(),
@@ -53,6 +58,9 @@ export const Config = z.object({
     autoSyncCurrent: z.boolean().default(true).volatile(),
     autoSyncThrottleMs: z.number().step(1000).min(0).default(60000).volatile(),
     maxItems: z.number().step(1).min(1).default(12).volatile(),
+    // 观察块防抖窗口：≥0.2 宿主把 runtime-context 每次文本变化落一条快照消息进历史，
+    // 板版本与同步档位不变时窗口内复用上次文本，快照条数从「每步一条」降到每窗口至多一条。
+    refreshMs: z.number().step(1000).min(5000).default(90000).volatile(),
   }).default({}),
   todoSync: z.union(['off', 'mirror', 'reconcile']).default('reconcile').volatile(),
   todo: z.object({
@@ -1682,7 +1690,7 @@ function flushStats() {
 // ============================================================================
 
 const DEFAULT_CONFIG = {
-  protocolHint: true, // 板关闭会话的文件上报协议注入开关
+  protocolHint: false, // 板关闭会话的文件上报协议注入开关（0.9.2 起默认关：没管理不注入）
   goalResumeOnLoad: true, // 重启/重新挂载会话时给 armed 目标补一次续轮点火
   pollMs: 1000,
   doneHoldMs: 30000,
@@ -1698,6 +1706,7 @@ const DEFAULT_CONFIG = {
     maxOutputs: 2,
     maxTools: 3,
     maxItems: 12,
+    refreshMs: 90 * 1000, // 观察块文本防抖窗口：板 rev 与同步档位不变时窗口内零快照新增
   },
   // v0.3.0：板 → 官方 todo 镜像与冲突裁决。默认 reconcile；不想要行为变更可在设置页关。
   todoSync: 'reconcile', // off | mirror | reconcile
@@ -3046,6 +3055,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!o) {
       const at = now()
       o = { outputs: [], tools: [], lastBoardAt: at, lastModelAt: at, stepsSinceBoard: 0, stepsSinceModel: 0, lastAutoSyncAt: 0,
+        // 0.9.2 防抖：观察块上次渲染文本与失效条件（板 rev / 同步档位 / 刷新窗口）。
+        obsCache: null,
         assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '',
         // v0.7.0 R4：重大变更提醒的去重位。turnSeq 每个用户回合 +1，noticeTurn 记
         // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
@@ -4103,8 +4114,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /**
-   * 观察块：每请求重建（systemPrompt.context），不进历史累积。
-   * = 清单（checklist）+ 官方 todo 进度 + 最近输出 + 最近动作 +（滞后时）催办。
+   * 观察块：systemPrompt.context 渲染面。0.9.2 起有防抖缓存：宿主（≥0.2）的
+   * RuntimeContextProjection 会把每次文本变化落成一条「Current runtime context」
+   * 快照消息进会话历史（旧注释「每请求重建、不进历史累积」在新宿主上不成立），
+   * 所以：同板版本 + 同同步档位 + refreshMs 窗口内 → 复用上次文本，零新增快照。
+   * synced 属性也档位化（本回合/近期/滞后），不报原始步数 —— 否则每步必抖。
    * 门控：板启用且还有活干；关板/全完成时不占一行 token。
    */
   function observerContext(sid) {
@@ -4112,6 +4126,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const state = states.get(sid)
     const o = obsOf(sid)
     const at = now()
+    const late = modelIsLate(sid, at)
+    const synced = late ? '滞后' : o.stepsSinceModel > 0 ? '近期' : '本回合'
+    const cache = o.obsCache
+    if (cache && cache.rev === state.revision && cache.synced === synced && at - cache.at < cfg.observer.refreshMs) return cache.text
     const lines = []
     lines.push(...renderChecklist(state, cfg.observer.maxItems))
     const t = taskMap.get(sid)
@@ -4145,11 +4163,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       const hooked = state.items.some((item) => (item.status === 'doing' || item.status === 'blocked') && isDownloadItem(item))
       if (!hooked) lines.push('↳ 板上没有对应的 doing 下载项：先 progress_update 新增一条把它挂上（无其它变化传 changes=[]）')
     }
-    const synced = o.stepsSinceModel > 0 ? `${o.stepsSinceModel} 步前` : '本回合'
-    const late = modelIsLate(sid, at)
     if (late) {
-      const idleMin = Math.max(0, Math.round((at - o.lastModelAt) / 60000))
-      lines.push(`⚠ 进度已滞后（${synced}${idleMin >= 1 ? '，' + idleMin + ' 分钟' : ''}）：先调用 progress_update 同步再继续；无变化就传 changes=[]。观察者已用最近动作自动刷新 current（updatedBy=observer），但状态/百分比仍需你确认。`)
+      // 催办行不再报分钟（逐分钟跳字会制造新快照）；量化到阈值本身，窗口内文本恒定。
+      lines.push(`⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先调用 progress_update 同步再继续；无变化就传 changes=[]。观察者已用最近动作自动刷新 current（updatedBy=observer），但状态/百分比仍需你确认。`)
     }
     if (o.assistantNote) lines.push(`助手审查：${o.assistantNote}`)
     if (o.roundDraft) lines.push(`助手轮次草案（仅供参考）：${o.roundDraft}`)
@@ -4160,7 +4176,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (cfg.toolGloss.enabled && cfg.toolGloss.softNarrate) {
       lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
     }
-    return `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
+    const out = `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
+    o.obsCache = { at, rev: state.revision, synced, text: out }
+    return out
   }
 
   // 鲸程文件上报协议：仅 board 关闭的会话注入（开板会话 progress_update 是唯一写通道）。
@@ -5201,6 +5219,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (cfg.archiveInjectOnResume === false) return ''
     const sid = String(sessionId || '')
     if (!sid || resumeInjected.has(sid)) return ''
+    // 0.9.2：没管理不注入——板当前未启用的会话即便留有历史归档，也不往会话里塞恢复块
+    //（不先标记 resumeInjected：用户一旦重新开板，本进程首个请求仍可注入）。归档回灌本身照旧。
+    if (!isEnabled(sid)) return ''
     resumeInjected.add(sid)
     try {
       return renderResumeBlock(loadLatestArchive(sid), states.get(sid))
