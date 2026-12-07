@@ -155,8 +155,12 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     },
   }
   if (withProvide) {
-    ctx.provide = (name, factory) => {
-      provided.set(name, factory())
+    // Align with the real host: cordis `provide(name, value)` stores the value
+    // verbatim (lib/index.js:799) and `get` only wraps objects that carry a
+    // tracker — a factory is handed back as a function, never invoked. A mock
+    // that calls the factory hides exactly that class of bug.
+    ctx.provide = (name, value) => {
+      provided.set(name, value)
       return () => provided.delete(name)
     }
   }

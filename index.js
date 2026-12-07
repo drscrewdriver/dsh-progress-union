@@ -5486,7 +5486,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
   if (typeof ctx.provide === 'function') {
     try {
-      const off = ctx.provide('progressAnchor', () => anchorApi)
+      const off = ctx.provide('progressAnchor', anchorApi)
       if (typeof off === 'function') disposers.push(off)
     } catch (_err) {
       // 宿主 provide 面形状不符：service 平面缺席，HTTP 平面照旧（锚点主出口）。

@@ -26,6 +26,18 @@ function anchorOf(harness, atMs) {
   return harness.provided.get('progressAnchor').get(SESSION, atMs)
 }
 
+test('service 形状：provide 登记对象而非工厂（真宿主原样存值）', async () => {
+  const harness = await booted()
+  const service = harness.provided.get('progressAnchor')
+  assert.equal(typeof service, 'object', 'service 必须是对象：工厂函数在真宿主里不会被调用')
+  assert.equal(service.version, 1)
+  assert.equal(typeof service.get, 'function')
+  assert.equal(typeof service.list, 'function')
+  assert.equal(typeof service.handoff, 'function')
+  assert.equal(service.get(SESSION).sessionId, SESSION)
+  assert.ok(Array.isArray(service.list(Date.now())))
+})
+
 test('schema 全集：version=1 字段齐、类型对、slotTrail 预留为 null', async () => {
   const harness = await booted()
   await execUpdate(harness, { changes: [{ title: '甲', status: 'doing', current: '写代码', next: '测试' }] })

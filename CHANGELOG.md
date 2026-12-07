@@ -2,6 +2,15 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.11.2 (2026-12-08)
+
+**fix(anchor)：`progressAnchor` 服务面登记的是工厂函数而非服务对象——真宿主原样存值，于是所有 consumer 每次都拿到 `function`，判定为 `service-absent`，`后续任务` 一次都没读到过。**
+
+- **根因**：`ctx.provide('progressAnchor', () => anchorApi)` 把工厂当服务值。cordis `provide`（`lib/index.js:799`）把 `value` 原样放进 `impl.value`，`get` 只经 `getTraceable`（`:84`）——非对象直接返回、对象无 tracker 也原样返回，**任何情况下都不会调用函数**。consumer 侧 `asRecord(service)` 恒 `undefined`，`forward` 记录 320/320 全为 `"skipped":"service-absent"`，带前进视图的卡片为 0 张。
+- **修复**：`ctx.provide('progressAnchor', anchorApi)`。`anchorApi` 本就具备 `version/get/list/archive/handoff/subscribe` 与 `ANCHOR_VERSION === 1`，契约、HTTP 面、`sessionProjection` 面零改动。
+- **测试自证**：`test/harness.mjs` 的假 `provide` 过去自己执行工厂（`provided.set(name, factory())`），与真宿主语义相反——这正是 bug 一直绿的原因。现对齐为「存原值」；`anchor.test.mjs` 新增「service 形状」用例断言 `typeof provided.get('progressAnchor') === 'object'` 且 `get/list/handoff/version` 可直取。
+- **测试**：`node --test test/*.test.mjs` **296 passed / 0 failed**。破坏自证：把实参改回 `() => anchorApi` → 该用例与另 6 条锚点用例立即转红（7 fail），还原复绿。
+
 ## 0.11.1 (2026-12-06)
 
 **feat(observer)：lean 观察块的清单加窗口——以 doing 为中心上下各留 3 行、总行数 ≤7，长板不再把每步注入的观察块撑大。**
