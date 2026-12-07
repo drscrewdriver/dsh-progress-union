@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.9.0"; /* ladder:ver */
+  var STAR_VERSION = "0.11.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -473,6 +473,10 @@ window.__ModuleLoader__.load({
       setIntervalHint: '两次审查之间的最小间隔，默认 90000',
       setAutoApply: '自动落地槽位',
       setObserverEnabled: '启用观察者',
+      setObserverDetail: '观察块详略',
+      setObserverDetailHint: '精简（默认）：只注入清单 + 官方 todo 一行 + 极简滞后催办，档位翻转不重发大块，最省 token；完整：0.10.x 的详细块（最近输出/动作/失败/助手草案/叙述纪律）。',
+      setObserverDetailLean: '精简',
+      setObserverDetailFull: '完整',
       setMaxIdleSteps: '滞后步数阈值',
       setMaxIdleMs: '滞后时长阈值（毫秒）',
       setAutoSyncCurrent: '自动同步 current',
@@ -722,6 +726,10 @@ window.__ModuleLoader__.load({
       setIntervalHint: 'Minimum gap between two audits, default 90000',
       setAutoApply: 'Auto-apply slot changes',
       setObserverEnabled: 'Enable observer',
+      setObserverDetail: 'Observer detail',
+      setObserverDetailHint: 'Lean (default): inject only checklist + one official-todo line + a short overdue nudge; tier flips do not reflow the big block, cheapest in tokens. Full: the 0.10.x detailed block (recent output/actions/errors/assistant draft/narration).',
+      setObserverDetailLean: 'Lean',
+      setObserverDetailFull: 'Full',
       setMaxIdleSteps: 'Overdue step threshold',
       setMaxIdleMs: 'Overdue time threshold (ms)',
       setAutoSyncCurrent: 'Auto-sync current',
@@ -3121,6 +3129,8 @@ window.__ModuleLoader__.load({
           SettingsCard,
           { title: t('setObserverGroup'), badge: t('setObserverBadge'), hint: t('setObserverHint') },
           h(SettingsRow, { label: t('setObserverEnabled') }, switchInput('observer', observer, 'enabled', true)),
+          h(SettingsRow, { label: t('setObserverDetail'), hint: t('setObserverDetailHint') },
+            segmentInput('observer', observer, 'detail', 'lean', [[ 'lean', t('setObserverDetailLean') ], [ 'full', t('setObserverDetailFull') ]])),
           h(SettingsRow, { label: t('setMaxIdleSteps') }, numberInput('observer', 'maxIdleSteps', 6, 1, '步')),
           h(SettingsRow, { label: t('setMaxIdleMs') }, numberInput('observer', 'maxIdleMs', 180000, 1000, 'ms')),
           h(SettingsRow, { label: t('setAutoSyncCurrent') }, switchInput('observer', observer, 'autoSyncCurrent', true)),
