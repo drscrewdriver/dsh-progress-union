@@ -153,7 +153,23 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 ## 观察者（辅助主工作模型）
 
-板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以 0.9.2 起观察块做了两层防抖：`synced` 档位化（本回合/近期/滞后，不再报原始步数）+ 同板版本/同档位下 `refreshMs` 窗口内逐字复用上次文本（窗口越小越实时、越大越省 token）：
+板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以 0.9.2 起观察块做了两层防抖：`synced` 档位化（本回合/近期/滞后，不再报原始步数）+ 同板版本/同档位下 `refreshMs` 窗口内逐字复用上次文本（窗口越小越实时、越大越省 token）。
+
+**0.11.0 起默认 `detail: lean`（精简）**：观察块只保留清单 + 权威 todo 一行；`synced` 档位翻转（本回合→近期→滞后）不再重发清单大块——实测两个长会话里 15/20、5/6 次注入都是档位翻转的硬触发（绕过显著性门）。滞后催办拆成独立小块 `<progress-nudge>`（几十字），翻转时只重发这一行，且同档位幂等：
+
+```
+<progress-observer revision="7" synced="滞后">
+- [x] 接口改造（100%）
+- [~] 补集成测试（40%） · 下一步：跑全量
+- [!] 发版 · 阻塞：等确认
+[官方todo] 完成 1/3，未完：补集成测试、发版
+</progress-observer>
+<progress-nudge>⚠ 进度已滞后（≥6 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>
+```
+
+**0.11.1 起 lean 清单开窗**：板项多于 7 条时，只列以 `doing` 为中心上下各 3 条（总行数 ≤7，贴边时取满 7 行不越界）；被隐藏的项用**行内** `…` 前缀/后缀标注（如 `- …[x] 任务04`、`- [ ] 任务10 …`），不另起占行的「另有 N 项」。这样即便板很长，每次写板注入的观察块也只有 7 行清单。≤7 条的短板不裁剪、无省略号。窗口只作用于 lean 观察块；`full` 模式与其它消费面（todo 镜像/reconcile、助手细化、结构性变更提醒）仍按 `maxItems` 全列。
+
+`detail: full`（设置页可切）保留 0.10.x 的完整块（`最近改动/输出/动作/失败`、助手草案、`[plan]` 行、叙述纪律、大块催办行）：
 
 ```
 <progress-observer revision="7" synced="滞后">
@@ -182,13 +198,14 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 观察者自己的自动写入不抵消催办——`stepsSinceModel` 只在模型（或用户）写板时重置。空板/全完成/关板时观察块为空串，零 token 开销。
 
-**0.10.0 显著性门（salience gate）**：`revision` 变化、同步档位翻「滞后」（⚠ 行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**。只有「rev + 档位都没变」的软路径才过门：`refreshMs` 窗口内仍逐字复用（0.9.2 行为），超窗后不再无条件重渲染，而是用纯函数 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3）——`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发新快照，否则攒着。`emitSalience=0` 关闭该门、逐字退回 0.9.2。
+**0.10.0 显著性门（salience gate）**：`revision` 变化、同步档位翻「滞后」（⚠ 行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**（0.11.0 起 `lean` 下同步档位翻转不再算大块的硬触发，只驱动小块催办）。只有「rev + 档位都没变」的软路径才过门：`refreshMs` 窗口内仍逐字复用（0.9.2 行为），超窗后不再无条件重渲染，而是用纯函数 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3）——`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发新快照，否则攒着。`emitSalience=0` 关闭该门、逐字退回 0.9.2。
 
 配置（cordis.patch.yml 按实例覆盖）：
 
 ```yaml
 observer:
   enabled: true
+  detail: lean       # 0.11.0 默认 lean=清单(0.11.1 起≤7行窗口)+权威todo+小块催办；full=0.10.x 完整块
   maxIdleSteps: 6
   maxIdleMs: 180000
   autoSyncCurrent: true

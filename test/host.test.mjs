@@ -9,10 +9,10 @@ import test from 'node:test'
 
 // 先钉住 DSH_HOME 再动态引入（index.js 模块求值时即读环境变量），避免测试碰真机 stats。
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
-const { SESSION, createHarness, jsonReq, callRoute, flush } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, flush, fullDetail } = await import('./harness.mjs')
 
 async function booted(config) {
-  const harness = createHarness({ config })
+  const harness = createHarness({ config: fullDetail(config) })
   await harness.run()
   // 启用板（走 active 路由的 command 源，等价 /progress on）
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))

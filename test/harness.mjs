@@ -6,6 +6,11 @@ import { apply } from '../index.js'
 
 export const SESSION = 'session-union-test'
 
+// 0.11.0 起 observer.detail 默认 lean；断言旧完整观察块文本的用例显式 opt-in full。
+export function fullDetail(config = {}) {
+  return { ...config, observer: { detail: 'full', ...(config.observer || {}) } }
+}
+
 export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '' } = {}) {
   const records = { ...seed }
   const routes = new Map()

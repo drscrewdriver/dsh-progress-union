@@ -53,6 +53,11 @@ export const Config = z.object({
   }).default({}),
   observer: z.object({
     enabled: z.boolean().default(true).volatile(),
+    // 0.11.0：观察块详略。lean（默认）= 只注入清单 + 权威 todo 一行 + 极简滞后提示，
+    // 砍掉最近输出/动作/失败/改动/助手草案/自动同步 current 等噪音（这些在 ≥0.2 宿主
+    // 每次文本变化都落一条 runtime-context 快照进历史，长会话累积成几万 token）。
+    // full = 保留 0.10.x 的完整观察块。
+    detail: z.union(['lean', 'full']).default('lean').volatile(),
     maxIdleSteps: z.number().step(1).min(1).default(6).volatile(),
     maxIdleMs: z.number().step(1000).min(1000).default(180000).volatile(),
     autoSyncCurrent: z.boolean().default(true).volatile(),
@@ -1738,6 +1743,7 @@ const DEFAULT_CONFIG = {
   // 观察者（给主工作模型看"最近输出+清单"，板滞后就及时补/催）
   observer: {
     enabled: true,
+    detail: 'lean', // lean（默认）= 清单 + 权威 todo 一行 + 极简滞后提示；full = 0.10.x 完整块
     maxIdleSteps: 6, // 模型超过 N 步未写板 → 观察块升级为催办
     maxIdleMs: 3 * 60 * 1000, // 或超过 N 毫秒未写板
     autoSyncCurrent: true, // 观察者本人用事实性最近动作自动刷 doing 项的 current
@@ -2344,6 +2350,7 @@ export async function apply(ctx, config) {
         const o = observers.get(state.sessionId)
         return {
           enabled: cfg.observer.enabled === true,
+          detail: cfg.observer.detail === 'full' ? 'full' : 'lean',
           refreshMs: Number(cfg.observer.refreshMs) || 0,
           emitSalience: Number(cfg.observer.emitSalience) || 0,
           autoSyncThrottleMs: Number(cfg.observer.autoSyncThrottleMs) || 0,
@@ -3474,10 +3481,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
-  function renderChecklist(state, maxItems) {
+  function renderChecklist(state, maxItems, windowed = false) {
     const items = state.items.slice().sort((a, b) => a.order - b.order)
     const marks = { done: '[x]', doing: '[~]', blocked: '[!]', todo: '[ ]' }
-    const lines = items.slice(0, maxItems).map((item) => {
+    const row = (item) => {
       const bits = [`${marks[item.status] || '[ ]'} ${item.title}（${item.percent}%）`]
       if (item.status === 'doing' && item.current) {
         // 观察者自补的 current 标注待确认：模型不能把事实刷新闻当状态已同步
@@ -3487,8 +3494,26 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       if (item.status === 'doing' && item.next) bits.push(`下一步：${item.next}`)
       if (item.status === 'blocked') bits.push(`阻塞：${item.note || '等待中'}`)
       return '- ' + bits.join(' · ')
-    })
-    if (items.length > maxItems) lines.push(`- …另有 ${items.length - maxItems} 项`)
+    }
+    if (!windowed) {
+      const lines = items.slice(0, maxItems).map(row)
+      if (items.length > maxItems) lines.push(`- …另有 ${items.length - maxItems} 项`)
+      return lines
+    }
+    // 0.11.1 lean 窗口：以 doing 为中心上下各留 3 行、总行数 ≤7；隐藏项用行内省略号
+    // 标注而不另起一行（不占行数），避免长板把每步注入的观察块撑大。
+    const WINDOW = 7
+    const PAD = 3
+    const limit = Math.max(1, Math.min(Number(maxItems) || WINDOW, WINDOW))
+    if (items.length <= limit) return items.map(row)
+    let focus = items.findIndex((it) => it.status === 'doing')
+    if (focus < 0) focus = items.findIndex((it) => it.status !== 'done')
+    if (focus < 0) focus = 0
+    const start = Math.max(0, Math.min(focus - PAD, items.length - limit))
+    const end = Math.min(items.length, start + limit)
+    const lines = items.slice(start, end).map(row)
+    if (start > 0) lines[0] = `- …${lines[0].slice(2)}`
+    if (end < items.length) lines[lines.length - 1] += ' …'
     return lines
   }
 
@@ -4166,12 +4191,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /**
-   * 观察块：systemPrompt.context 渲染面。0.9.2 起有防抖缓存：宿主（≥0.2）的
-   * RuntimeContextProjection 会把每次文本变化落成一条「Current runtime context」
-   * 快照消息进会话历史（旧注释「每请求重建、不进历史累积」在新宿主上不成立），
-   * 所以：同板版本 + 同同步档位 + refreshMs 窗口内 → 复用上次文本，零新增快照。
-   * synced 属性也档位化（本回合/近期/滞后），不报原始步数 —— 否则每步必抖。
-   * 门控：板启用且还有活干；关板/全完成时不占一行 token。
+   * 观察块：systemPrompt.context 渲染面。宿主（≥0.2）的 RuntimeContextProjection
+   * 会把每次文本变化落成一条「Current runtime context」快照进会话历史，累积 token。
+   * 防抖两层：① 同板 revision + refreshMs 窗口内逐字复用；② 0.10.0 显著性门。
+   * 0.11.0 lean 模式的关键修正：synced 档位（本回合/近期/滞后）翻转原先是硬触发、
+   * 绕过显著性门 → 每写一次板或每滞一步就整块重发（实测两个会话 15/20、5/6 次都是
+   * 档位翻转）。lean 下把 synced 从大块缓存键里摘掉，档位翻转不再重发大块；滞后
+   * 催办拆成独立的小 context section（order 63），只重发那十几字。full 模式行为不变。
    */
   function observerContext(sid) {
     if (!cfg.observer.enabled || !isEnabled(sid) || !boardHasWork(sid)) return ''
@@ -4180,12 +4206,15 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const at = now()
     const late = modelIsLate(sid, at)
     const synced = late ? '滞后' : o.stepsSinceModel > 0 ? '近期' : '本回合'
+    const lean = cfg.observer.detail !== 'full'
+    // lean：synced 不进缓存键——档位翻转只影响催办小块，不动清单大块。
+    const cacheSynced = lean ? 'lean' : synced
     const cache = o.obsCache
-    if (cache && cache.rev === state.revision && cache.synced === synced && at - cache.at < cfg.observer.refreshMs) return cache.text
+    if (cache && cache.rev === state.revision && cache.synced === cacheSynced && at - cache.at < cfg.observer.refreshMs) return cache.text
     // 0.10.0 显著性门：rev+档位都没变（硬触发已让上面那条 return 放行）但已超 refreshMs 窗口时，
     // 不再无条件重渲染，而是先算确定性显著分：仅当 score ≥ emitSalience 或静默触达兜底上限才发。
     // emitSalience=0 时 score≥0 恒真 → 退回 0.9.2「超窗即重渲染」；硬触发（rev 变 / 档位变）永不进此门。
-    if (cache && cache.rev === state.revision && cache.synced === synced) {
+    if (cache && cache.rev === state.revision && cache.synced === cacheSynced) {
       const thr = Number(cfg.observer.emitSalience) || 0
       const score = salienceOf(cache.facts, obsFacts(o, downloadView(state, at)))
       o.lastScore = score
@@ -4193,7 +4222,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       if (thr > 0 && score < thr && !ceiling) return cache.text
     }
     const lines = []
-    lines.push(...renderChecklist(state, cfg.observer.maxItems))
+    lines.push(...renderChecklist(state, cfg.observer.maxItems, lean))
     const t = taskMap.get(sid)
     if (t && t.todoTotal >= 2) {
       const titles = Array.isArray(t.todoItems) ? t.todoItems.slice(0, 4).join('、') : ''
@@ -4208,39 +4237,61 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       const mirror = todoMirrorOf(state)
       if (mirror && !mirror.unsupported) lines.push(`[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count} 条`)
     }
-    const files = Array.isArray(o.files) ? o.files.slice(-4) : []
-    if (files.length) lines.push(`最近改动：${files.map((f) => `${shortPath(f.path)}（${f.tool}）`).join(' · ')}`)
-    const lastOutput = o.outputs[o.outputs.length - 1]
-    if (lastOutput) lines.push(`最近输出：「${lastOutput.text}」`)
-    const tools = o.tools.slice(-cfg.observer.maxTools)
-    if (tools.length) lines.push(`最近动作：${tools.map(toolLabel).join(' → ')}`)
-    if (o.lastToolError) lines.push(`最近失败：${o.lastToolError.name}${o.lastToolError.message ? ' · ' + o.lastToolError.message : ''}`)
-    // v0.7.0 R1：下载感知（软：只提醒 + 催办，绝不拦截工具）。关板/全完成在上面已 return。
-    const dl = downloadView(state, at)
-    if (dl.active) {
-      const verb = dl.kind === 'install' ? '安装' : dl.kind === 'clone' ? '克隆' : dl.kind === 'pull' ? '拉取' : '下载'
-      const detail = [dl.percent !== null ? `${dl.percent}%` : '', dl.bytes, dl.background ? '后台' : '', dl.elapsedSec >= 60 ? `${Math.round(dl.elapsedSec / 60)} 分钟` : '']
-        .filter(Boolean).join(' · ')
-      lines.push(`⬇ ${verb}中：${dl.target || '（未具名）'}${detail ? '（' + detail + '）' : ''}`)
-      const hooked = state.items.some((item) => (item.status === 'doing' || item.status === 'blocked') && isDownloadItem(item))
-      if (!hooked) lines.push('↳ 板上没有对应的 doing 下载项：先 progress_update 新增一条把它挂上（无其它变化传 changes=[]）')
-    }
-    if (late) {
-      // 催办行不再报分钟（逐分钟跳字会制造新快照）；量化到阈值本身，窗口内文本恒定。
-      lines.push(`⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先调用 progress_update 同步再继续；无变化就传 changes=[]。观察者已用最近动作自动刷新 current（updatedBy=observer），但状态/百分比仍需你确认。`)
-    }
-    if (o.assistantNote) lines.push(`助手审查：${o.assistantNote}`)
-    if (o.roundDraft) lines.push(`助手轮次草案（仅供参考）：${o.roundDraft}`)
-    if (o.assistantError) lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
-    const planRow = planLine(sid)
-    if (planRow) lines.push(planRow)
-    // R5 层 3：静态叙述纪律（只提一行、不逐条 pre-step 注入，softNarrate:false 可关）。
-    if (cfg.toolGloss.enabled && cfg.toolGloss.softNarrate) {
-      lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
+    if (!lean) {
+      if (late) {
+        // 催办行不再报分钟（逐分钟跳字会制造新快照）；量化到阈值本身，窗口内文本恒定。
+        lines.push(`⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先调用 progress_update 同步再继续；无变化就传 changes=[]。观察者已用最近动作自动刷新 current（updatedBy=observer），但状态/百分比仍需你确认。`)
+      }
+      const files = Array.isArray(o.files) ? o.files.slice(-4) : []
+      if (files.length) lines.push(`最近改动：${files.map((f) => `${shortPath(f.path)}（${f.tool}）`).join(' · ')}`)
+      const lastOutput = o.outputs[o.outputs.length - 1]
+      if (lastOutput) lines.push(`最近输出：「${lastOutput.text}」`)
+      const tools = o.tools.slice(-cfg.observer.maxTools)
+      if (tools.length) lines.push(`最近动作：${tools.map(toolLabel).join(' → ')}`)
+      if (o.lastToolError) lines.push(`最近失败：${o.lastToolError.name}${o.lastToolError.message ? ' · ' + o.lastToolError.message : ''}`)
+      // v0.7.0 R1：下载感知（软：只提醒 + 催办，绝不拦截工具）。关板/全完成在上面已 return。
+      const dl = downloadView(state, at)
+      if (dl.active) {
+        const verb = dl.kind === 'install' ? '安装' : dl.kind === 'clone' ? '克隆' : dl.kind === 'pull' ? '拉取' : '下载'
+        const detail = [dl.percent !== null ? `${dl.percent}%` : '', dl.bytes, dl.background ? '后台' : '', dl.elapsedSec >= 60 ? `${Math.round(dl.elapsedSec / 60)} 分钟` : '']
+          .filter(Boolean).join(' · ')
+        lines.push(`⬇ ${verb}中：${dl.target || '（未具名）'}${detail ? '（' + detail + '）' : ''}`)
+        const hooked = state.items.some((item) => (item.status === 'doing' || item.status === 'blocked') && isDownloadItem(item))
+        if (!hooked) lines.push('↳ 板上没有对应的 doing 下载项：先 progress_update 新增一条把它挂上（无其它变化传 changes=[]）')
+      }
+      if (o.assistantNote) lines.push(`助手审查：${o.assistantNote}`)
+      if (o.roundDraft) lines.push(`助手轮次草案（仅供参考）：${o.roundDraft}`)
+      if (o.assistantError) lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
+      const planRow = planLine(sid)
+      if (planRow) lines.push(planRow)
+      // R5 层 3：静态叙述纪律（只提一行、不逐条 pre-step 注入，softNarrate:false 可关）。
+      if (cfg.toolGloss.enabled && cfg.toolGloss.softNarrate) {
+        lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
+      }
     }
     const out = `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
-    o.obsCache = { at, rev: state.revision, synced, text: out, facts: obsFacts(o, dl) }
+    o.obsCache = { at, rev: state.revision, synced: cacheSynced, text: out, facts: obsFacts(o, downloadView(state, at)) }
     return out
+  }
+
+  // 0.11.0 lean：把「滞后催办」拆成独立的小 context section。synced 档位翻转时
+  // 只有这一行（几十字）变成新快照，清单大块保持不变；full 模式不注册，催办仍在
+  // 大块里（原样），避免同一句话出现两次。以 lastNudge 记 rev+tier 幂等，减少抖动。
+  function observerNudgeContext(sid) {
+    if (!cfg.observer.enabled || cfg.observer.detail === 'full' || !isEnabled(sid) || !boardHasWork(sid)) return ''
+    const state = states.get(sid)
+    const o = obsOf(sid)
+    const at = now()
+    const late = modelIsLate(sid, at)
+    const tier = late ? 'late' : 'ok'
+    if (o.lastNudgeTier === tier && o.lastNudgeRev === state.revision) return o.lastNudgeText || ''
+    const text = late
+      ? `<progress-nudge>⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>`
+      : ''
+    o.lastNudgeTier = tier
+    o.lastNudgeRev = state.revision
+    o.lastNudgeText = text
+    return text
   }
 
   // 鲸程文件上报协议：仅 board 关闭的会话注入（开板会话 progress_update 是唯一写通道）。
@@ -6187,11 +6238,17 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           order: 59,
           text: () => resumeContext(sessionId),
         })
-        // 观察块：清单 + 最近输出/动作 + 滞后催办（每请求重建，不累积）
+        // 观察块：清单 + 官方 todo + 滞后催办（full）；lean 下只留清单 + 官方 todo
         const offObserver = agent.ctx.systemPrompt.context({
           name: 'progress-union-observer',
           order: 62,
           text: () => observerContext(sessionId),
+        })
+        // 0.11.0 lean：滞后催办独立小块，档位翻转时只重发这一行，不动清单大块。
+        const offNudge = agent.ctx.systemPrompt.context({
+          name: 'progress-union-nudge',
+          order: 63,
+          text: () => observerNudgeContext(sessionId),
         })
         return () => {
           offPolicy()
@@ -6199,6 +6256,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           offKickoff()
           offResume()
           offObserver()
+          offNudge()
         }
       },
       'progress-union: prompt policy, user edits and empty-board kickoff',

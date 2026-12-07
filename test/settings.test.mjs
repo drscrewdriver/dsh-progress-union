@@ -43,6 +43,7 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'assistant.minIntervalMs',
     'assistant.autoApply',
     'observer.enabled',
+    'observer.detail',
     'observer.maxIdleSteps',
     'observer.maxIdleMs',
     'observer.autoSyncCurrent',
@@ -111,6 +112,7 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
     "switchInput('toolGloss', toolGloss, 'softNarrate'",
     "numberInput('toolGloss', 'maxLen'",
     "switchInput('ops', ops, 'enabled'",
+    "segmentInput('observer', observer, 'detail'",
     "commit('notifyMajorChanges', v)",
   ]) {
     assert.ok(src.includes(call), `设置卡缺少表单接线：${call}`)

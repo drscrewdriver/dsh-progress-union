@@ -10,7 +10,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-dl-test-'))
-const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, fullDetail } = await import('./harness.mjs')
 const { classifyDownload, isDownloadItem, unwrapAct } = await import('../index.js')
 
 const sh = (command) => ['bash', JSON.stringify({ command })]
@@ -98,7 +98,7 @@ test('isDownloadItem：分组词与标题动词命中', () => {
 // —— 接线面：recordTool 命中 → 观察块出 ⬇ 行 + 快照 download 字段 ——
 
 async function booted() {
-  const harness = createHarness()
+  const harness = createHarness({ config: fullDetail() })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   await harness.toolMap.get('progress_update').definition.execute(

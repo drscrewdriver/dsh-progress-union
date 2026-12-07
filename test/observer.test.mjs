@@ -8,11 +8,11 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
-const { SESSION, createHarness, jsonReq, callRoute, flush, withClock } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, flush, withClock, fullDetail } = await import('./harness.mjs')
 const { salienceOf, dlBucketOf, obsFacts } = await import('../index.js')
 
-async function booted() {
-  const harness = createHarness()
+async function booted(config = {}) {
+  const harness = createHarness({ config: fullDetail(config) })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   return harness
@@ -192,7 +192,7 @@ test('防抖（0.9.2）：同 rev 同档位窗口内逐字复用上次文本，�
 
 // —— 0.10.0 显著性门（salience gate） ——
 function bootedSalience(emitSalience = 0.8) {
-  const harness = createHarness({ config: { observer: { refreshMs: 5000, emitSalience } } })
+  const harness = createHarness({ config: fullDetail({ observer: { refreshMs: 5000, emitSalience } }) })
   return harness.run().then(async () => {
     await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
     await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }] })
@@ -281,4 +281,130 @@ test('snapshot 回声 observer 门字段（0.10.0，只读不新建 observer）'
   assert.equal(snap.observer.refreshMs, 100000)
   assert.equal(snap.observer.autoSyncThrottleMs, 170000)
   assert.equal(typeof snap.observer.lastScore, 'number')
+})
+
+// —— 0.11.0 lean 默认：观察块瘦身 + 滞后催办拆小块 + 档位翻转不再重发大块 ——
+async function bootedLean() {
+  const harness = createHarness()
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }, { title: '任务乙', status: 'todo' }] })
+  return harness
+}
+
+test('lean 默认：观察块只有清单 + 官方 todo 一行，无最近输出/动作/失败/改动/助手/叙述噪音', async () => {
+  const harness = await bootedLean()
+  harness.emit('assistant/message', { message: { content: [{ type: 'text', text: '一些输出' }] } })
+  harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'git status' }) })
+  harness.emit('tool/ptc-dispatch', { name: 'Bash', isError: true, content: [{ type: 'text', text: 'exit code 1' }] })
+  const text = observerText(harness)
+  assert.match(text, /<progress-observer revision="1" synced="本回合">/)
+  assert.match(text, /- \[~\] 任务甲/)
+  assert.match(text, /- \[ \] 任务乙/)
+  for (const noise of ['最近输出', '最近动作', '最近失败', '最近改动', '助手审查', '▸ 每步工具前', '⬇']) {
+    assert.doesNotMatch(text, new RegExp(noise), `lean 不应含 ${noise}`)
+  }
+  // 同场景 full 保留全部噪音行（默认改 lean 没有误删 full 的代码路径）
+  const full = createHarness({ config: fullDetail() })
+  await full.run()
+  await callRoute(full, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(full, { changes: [{ title: '任务甲', status: 'doing' }, { title: '任务乙', status: 'todo' }] })
+  full.emit('assistant/message', { message: { content: [{ type: 'text', text: '一些输出' }] } })
+  full.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'git status' }) })
+  const fullText = full.contexts.get('progress-union-observer')()
+  assert.match(fullText, /最近动作：Bash/)
+})
+
+test('lean 档位翻转：synced 本回合→近期→滞后不重发清单大块；催办走独立小块', async () => {
+  const harness = await bootedLean()
+  const first = observerText(harness)
+  assert.match(first, /synced="本回合"/)
+  // 一步（未写板）→ 近期：大块逐字不变
+  harness.emit('step/start', {})
+  assert.equal(observerText(harness), first, 'synced 本回合→近期 不得重发大块')
+  // 超 6 步 → 滞后：大块仍逐字不变（synced 已从 lean 缓存键摘掉）
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {})
+  assert.equal(observerText(harness), first, 'synced 近期→滞后 不得重发大块')
+  // 滞后催办只在独立小块里，且只发一次（幂等）
+  const nudge = harness.contexts.get('progress-union-nudge')
+  assert.ok(nudge, 'lean 必须注册 progress-union-nudge 小块')
+  assert.match(nudge(), /<progress-nudge>.*进度已滞后/)
+  assert.equal(nudge(), nudge(), '同 rev 同档位催办小块逐字复用')
+  // full 模式催办仍在大块里，小块必须为空（避免同一句话出现两次）
+  const full = createHarness({ config: fullDetail() })
+  await full.run()
+  await callRoute(full, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(full, { changes: [{ title: '任务甲', status: 'doing' }] })
+  for (let i = 0; i < 6; i++) full.emit('step/start', {})
+  assert.equal(full.contexts.get('progress-union-nudge')(), '', 'full 催办小块必须为空')
+})
+
+test('lean 滞后催办：模型写板后小块清空（无变化 changes=[] 也算同步）', async () => {
+  const harness = await bootedLean()
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {})
+  const nudge = harness.contexts.get('progress-union-nudge')
+  assert.match(nudge(), /进度已滞后/)
+  await execUpdate(harness, { changes: [] })
+  assert.equal(nudge(), '', '同步后催办小块清空')
+})
+
+test('lean 长板窗口：以 doing 为中心上下留 3、总行数 ≤7，隐藏项行内省略号不另起行', async () => {
+  const harness = createHarness()
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  const changes = Array.from({ length: 12 }, (_, i) => ({
+    title: `任务${String(i + 1).padStart(2, '0')}`,
+    status: i === 6 ? 'doing' : i < 6 ? 'done' : 'todo',
+  }))
+  await execUpdate(harness, { changes })
+  const text = observerText(harness)
+  const rows = text.split('\n').filter((l) => l.startsWith('- '))
+  assert.ok(rows.length <= 7, `lean 清单行数应 ≤7，实际 ${rows.length}`)
+  // doing 是第 7 项（index 6）：窗口 [3..9] → 任务04..任务10
+  assert.match(rows.join('\n'), /- …\[x\] 任务04/)
+  assert.match(text, /\[~\] 任务07/)
+  assert.match(rows.join('\n'), /任务10.*…$/)
+  assert.doesNotMatch(text, /任务03（/, '窗口外上方项不应出现')
+  assert.doesNotMatch(text, /任务11（/, '窗口外下方项不应出现')
+  assert.doesNotMatch(text, /另有/, '窗口省略号不应另起一行占清单行数')
+})
+
+test('lean 短板（≤7 行）不裁剪，无省略号', async () => {
+  const harness = await bootedLean() // 2 项
+  const text = observerText(harness)
+  assert.match(text, /- \[~\] 任务甲/)
+  assert.match(text, /- \[ \] 任务乙/)
+  assert.doesNotMatch(text, /…/, '短板不应出现省略号')
+})
+
+test('lean 窗口：doing 靠近开头/结尾时贴边取满 7 行，不越界', async () => {
+  const harness = createHarness()
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: Array.from({ length: 10 }, (_, i) => ({ title: `T${i}`, status: i === 0 ? 'doing' : 'todo' })) })
+  const first = observerText(harness).split('\n').filter((l) => l.startsWith('- '))
+  assert.ok(first.length <= 7)
+  assert.match(first[0], /- \[~\] T0/, 'doing 在第一项时不应带上方省略号')
+  assert.match(first[first.length - 1], /…$/, '下方仍有隐藏项时才带省略号')
+})
+
+test('full 模式清单不受 lean 窗口影响：长板仍按 maxItems 全列', async () => {
+  const harness = createHarness({ config: fullDetail() })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  const changes = Array.from({ length: 15 }, (_, i) => ({ title: `任务${i}`, status: i === 6 ? 'doing' : 'todo' }))
+  await execUpdate(harness, { changes })
+  const rows = harness.contexts.get('progress-union-observer')().split('\n').filter((l) => l.startsWith('- '))
+  assert.ok(rows.length >= 12, `full 应列满 12 项，实际 ${rows.length}`)
+  assert.match(rows.join('\n'), /另有 3 项/, 'full 超出 maxItems 时仍用「另有 N 项」')
+})
+
+test('snapshot 回声 observer.detail：默认 lean，full 显式回显', async () => {
+  const lean = await bootedLean()
+  const leanSnap = (await callRoute(lean, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
+  assert.equal(leanSnap.observer.detail, 'lean')
+  const full = createHarness({ config: fullDetail() })
+  await full.run()
+  const fullSnap = (await callRoute(full, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
+  assert.equal(fullSnap.observer.detail, 'full')
 })

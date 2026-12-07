@@ -11,11 +11,11 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
-const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, fullDetail } = await import('./harness.mjs')
 const { describeToolStep, glossCommand, resultDigest } = await import('../index.js')
 
 async function booted(config) {
-  const harness = createHarness({ config })
+  const harness = createHarness({ config: fullDetail(config) })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   await harness.toolMap.get('progress_update').definition.execute({ changes: [{ title: '改造接口', status: 'doing' }] }, { agent: harness.agent })

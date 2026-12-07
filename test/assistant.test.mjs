@@ -11,7 +11,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
-const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, fullDetail } = await import('./harness.mjs')
 
 function stubFetch(handler) {
   const calls = []
@@ -39,7 +39,7 @@ function proposal(content) {
 }
 
 async function booted(config) {
-  const harness = createHarness({ config })
+  const harness = createHarness({ config: fullDetail(config) })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   return harness
@@ -180,7 +180,7 @@ test('registered 模式：走宿主 llm.stream（system 走 options.system，con
     },
   }
   const harness = createHarness({
-    config: { assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0, maxCallsPerTurn: 1 } },
+    config: fullDetail({ assistant: { mode: 'registered', provider: 'local', model: 'qwen', minIntervalMs: 0, maxCallsPerTurn: 1 } }),
     llm,
   })
   await harness.run()

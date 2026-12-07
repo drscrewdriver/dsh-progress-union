@@ -12,7 +12,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-plan-test-'))
-const { SESSION, createHarness, jsonReq, callRoute, flush } = await import('./harness.mjs')
+const { SESSION, createHarness, jsonReq, callRoute, flush, fullDetail } = await import('./harness.mjs')
 const { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir } =
   await import('../index.js')
 
@@ -22,7 +22,7 @@ async function bootedWithPlan({ config = {}, planBody = '## Phase 1: 做点事\n
   fs.mkdirSync(dir, { recursive: true })
   fs.writeFileSync(path.join(dir, 'tasks.md'), planBody, 'utf8')
   fs.writeFileSync(path.join(dir, 'spec.md'), '# Spec: 演示\n\n## 需求\n- 让助手读计划\n', 'utf8')
-  const harness = createHarness({ cwd, config })
+  const harness = createHarness({ cwd, config: fullDetail(config) })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   return { harness, cwd }
