@@ -2,6 +2,24 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.11.1 (2026-12-06)
+
+**feat(observer)：lean 观察块的清单加窗口——以 doing 为中心上下各留 3 行、总行数 ≤7，长板不再把每步注入的观察块撑大。**
+
+- **背景**：用户确认 lean 已做到「无必要不提示、只显示增量变更」后，进一步要求给全量清单设上限（「上下留 3 不超过 7 行」）。此前 lean 仍按 `maxItems`（默认 12）整列清单，长板每次写板/超窗仍会注入十几行清单。
+- **实现**：`renderChecklist(state, maxItems, windowed=true)` 仅用于 lean observer 渲染；以首个 `doing` 为中心取 `[focus-3, focus+3]`、贴边时取满 7 行不越界；隐藏项用行内 `…` 前缀/后缀标注（**不另起一行**，不占行数）；≤7 行的短板不裁剪、无省略号。`full` 模式与其它调用点（todo 镜像/reconcile/assistant/major-change）逐字不变。
+- **测试**：`node --test test/*.test.mjs` **295 passed / 0 failed**（新增 4 条窗口专项：长板 12 项居中裁剪 + 行内省略号、短板不裁剪、doing 贴开头贴边、full 长板仍全列）。破坏自证：把 `WINDOW` 从 7 改回 12 → 两条窗口用例即红，还原复绿。
+
+## 0.11.0 (2026-12-06)
+
+**feat(observer)：观察块默认 lean 瘦身——解决真实长会话里档位翻转反复重发整块、token 累积的问题。**
+
+- **实测证据**：`session-608417c4` 观察块注入 6 次（5 次 `synced=滞后`）≈4760 字符 ≈6.2k token；`session-956b55dc` 注入 20 次（15 次滞后）≈22722 字符 ≈29.5k token。根因不是低频软路径，而是 `synced` 档位翻转（本回合→近期→滞后）作为**硬触发绕过显著性门**，每次写板/每滞一步就整块重发。
+- **lean（默认）**：观察块只留清单 + `[官方todo]` 一行，砍掉最近输出/动作/失败/改动、助手草案/审查、`[plan]` 行、叙述纪律、自动同步 current 噪音；`synced` 从大块缓存键摘掉（档位翻转不再重发大块）；滞后催办拆成独立小块 `<progress-nudge>`（order 63，几十字，同 rev+档位幂等，写板即清空）。
+- **full（显式）**：新增 volatile 叶子 `observer.detail`（`lean|full`，默认 lean），`full` 逐字保留 0.10.x 完整观察块；设置页观察者卡加「观察块详略」分段控件（中英双语），`/progress-union/snapshot` 回声 `observer.detail`。
+- **测试**：`node --test test/*.test.mjs` **291 passed / 0 failed**（旧详细块断言经 `fullDetail()` 显式 opt-in full，新增 4 条 lean 专项：无噪音/full 保留、档位翻转零重发、催办小块幂等、snapshot 回声）。破坏自证：把 lean 缓存键改回 `synced` → 档位翻转用例即红，还原复绿。
+- **兼容**：只改默认值与渲染/缓存键，不动 hook、路由、锚点契约、`engines.dsh`。
+
 ## 0.10.0 (2026-12-06)
 
 > 预发布 `0.10.0-rc.0` 同内容转正式（0.2.2-rc.5 web 农场格实机：本地 tgz farm add 装成、farm smoke HTTP 303 A-fixed 无致命签名、浏览器确认观察者卡三阈值渲染；`npm test` 287 passed / 0 failed），此为其正式版。特性正文见下方 rc.0 节。
