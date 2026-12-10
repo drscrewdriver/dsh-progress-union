@@ -132,7 +132,7 @@ test('助手失败/坏 JSON/未配置：两侧均不改，观察块出现漂移�
     assert.deepEqual(snapAfter.items, snapBefore.items, '失败不改板')
     assert.equal(harness.appends.length, 1, '失败不重新镜像')
     assert.match(harness.contexts.get('progress-union-observer')(), /\[todo 漂移\]/)
-    assert.match(harness.contexts.get('progress-union-observer')(), /助手审查失败：HTTP 503/)
+    assert.match(harness.contexts.get('progress-union-observer')(), /助手审查失败：.*HTTP 503/)
   } finally {
     stub.restore()
   }
@@ -152,4 +152,16 @@ test('todoSync=off 零写入；宿主无 session.append 静默降级', async () 
   await settle(30)
   assert.equal((await snapshot(harness)).items.length, 1, '板不受影响')
   assert.equal((await snapshot(harness)).todo.unsupported, true, '快照标记 unsupported')
+})
+
+test('镜像在途窗口：镜像写入晚于官方 todo 事件时不出 [todo 漂移]（15s 内）', async () => {
+  const harness = await booted({ todo: { maxReconcileIntervalMs: 60_000 } })
+  // 官方 todo 先落一个「都没完成」的旧状态（时间早于镜像）
+  harness.emit('todo/write', { todos: [{ content: '旧一', status: 'pending' }, { content: '旧二', status: 'pending' }] })
+  await settle(10)
+  await execUpdate(harness, { changes: [{ title: '新任务', status: 'done' }, { title: '还在做', status: 'doing' }] })
+  await settle(40) // 200ms→5ms 镜像已写
+  const text = harness.contexts.get('progress-union-observer')()
+  assert.match(text, /对比：官方 todo 完成 0\/2 · 板完成 1\/2/, '算术对比行照旧')
+  assert.doesNotMatch(text, /\[todo 漂移\]/, '镜像在途窗口内不得制造假漂移')
 })

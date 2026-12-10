@@ -122,3 +122,24 @@ test('物化守卫：factory(require) 不抛错，导出 apply 与 inject', () =
   assert.ok(exported.inject.includes('slots'))
   assert.ok(exported.inject.includes('locale'))
 })
+
+/**
+ * v0.12.0（R6）：provider/model 两级选择器必须是**一份**实现，三处共用。
+ * 回退成监控卡两个 textInput（或让三处各留一份 option 构造 / 换家逻辑）时必红。
+ * 行为断言在 test/settings.test.mjs（真挂载设置卡点下拉）。
+ */
+test('R6 契约：ProviderModelPicker 存在，且 option/换家口径三处共用', () => {
+  const src = fs.readFileSync(clientFile, 'utf8')
+  assert.match(src, /function ProviderModelPicker\(props\)/, '抽出的公共选择器必须在（client.js 内 h(...) 写法）')
+  assert.match(src, /'data-dsu-picker': 'provider'/, 'provider 级要有可断言的标记')
+  assert.match(src, /'data-dsu-picker': 'model'/, 'model 级要有可断言的标记')
+  assert.ok((src.match(/pickerOptions\(/g) || []).length >= 4, 'option 构造必须三处共用（定义 + 3 个消费者）')
+  assert.ok((src.match(/pickerModelFor\(/g) || []).length >= 3, '换 provider 带 model 必须三处共用')
+  assert.ok((src.match(/pickerModelsOf\(/g) || []).length >= 4, '模型清单可用性判断必须共用')
+  assert.ok(!/const optionSet = \(list, current, unlistedLabel\)/.test(src), '旧的局部 option 构造必须删掉，不能留第二份实现')
+  assert.match(src, /h\(ProviderModelPicker, \{/, '监控卡的 registered 模式必须用公共 picker')
+  assert.match(src, /textInput\('assistant', 'model', '', 'qwen2\.5-3b'\)/, 'direct 模式保持手输（目录与它无关）')
+  assert.match(src, /t\('setAssistantCatalogDown'\)/, '目录不可用要在行内明说降级，不静默')
+  // 监控卡与路由链同一个目录源；不得为此新开端点。
+  assert.equal((src.match(/fetch\(`\$\{API\}\/ops\/catalog`/g) || []).length >= 2, true, '监控卡也要从 /ops/catalog 拉目录（与链编辑器同源）')
+})

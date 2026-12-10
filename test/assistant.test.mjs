@@ -126,7 +126,9 @@ test('失败静默：HTTP 错误/坏 JSON 只进 assistantError，不阻断板',
     for (let i = 0; i < 6; i++) harness.emit('step/start', {})
     await settle()
     const text = harness.contexts.get('progress-union-observer')()
-    assert.match(text, /助手审查失败：HTTP 503/)
+    // 0.12.0：链层兜底后错误信息是「逐条路由原因」的汇总，单条路由的 HTTP 503
+    // 仍要在里面点名（回退链引入后不能让原始传输原因消失）。
+    assert.match(text, /助手审查失败：.*HTTP 503/)
     assert.equal((await snapshotOf(harness)).items[0].status, 'doing', '板本体不受影响')
   } finally {
     stub.restore()
@@ -212,4 +214,42 @@ test('registered 模式：走宿主 llm.stream（system 走 options.system，con
   assert.equal(snap.items[0].percent, 75, '助手改了槽位')
   assert.equal(snap.items[0].updatedBy, 'assistant')
   assert.match(harness.contexts.get('progress-union-observer')(), /助手轮次草案.*推进中/)
+})
+test('R6：registered 且 provider 未注册 → 观察块点名，且不发起流式调用', async () => {
+  let streamCalls = 0
+  const llm = {
+    listProviders: () => [{ id: 'other', name: 'other' }],
+    listModels: async () => [{ id: 'm' }],
+    async *stream() { streamCalls += 1; yield { type: 'text-delta', text: '{}' } },
+  }
+  const harness = createHarness({
+    config: fullDetail({ assistant: { mode: 'registered', provider: 'local-35', model: 'Qwen4-35B', minIntervalMs: 0 } }),
+    llm,
+  })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: [{ title: '任务', status: 'doing' }] })
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {})
+  await settle(60)
+  assert.match(harness.contexts.get('progress-union-observer')(), /助手未生效：local-35\/Qwen4-35B 未在 Settings → 模型 注册/)
+  assert.equal(streamCalls, 0, '解析不到就不发起调用')
+  assert.equal((await snapshotOf(harness)).assistant.error, 'provider-not-registered')
+})
+
+test('R6：目录读不到时不误判（provider 照旧可调）', async () => {
+  let streamCalls = 0
+  const llm = {
+    async *stream() { streamCalls += 1; yield { type: 'text-delta', text: '{"note":"ok"}' }; yield { type: 'finish', reason: { kind: 'stop' } } },
+  }
+  const harness = createHarness({
+    config: fullDetail({ assistant: { mode: 'registered', provider: 'local-35', model: 'Qwen4-35B', minIntervalMs: 0 } }),
+    llm,
+  })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: [{ title: '任务', status: 'doing' }] })
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {})
+  await settle(60)
+  assert.equal(streamCalls, 1, '没有 listProviders 时不得挡住调用')
+  assert.doesNotMatch(harness.contexts.get('progress-union-observer')(), /助手未生效/)
 })

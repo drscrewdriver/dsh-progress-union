@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.11.2"; /* ladder:ver */
+  var STAR_VERSION = "0.12.0"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -461,7 +461,18 @@ window.__ModuleLoader__.load({
       setProvider: '提供方',
       setProviderHint: 'Settings→模型 里的 provider 名（registered 必填）',
       setAssistantIncomplete: '提供方或模型还没填：观察者与审查都不会调用模型 —— 界面看着像已配好，实际没有生效。',
+      setAssistantUnregistered: '未注册：Settings → 模型 里没有这个 provider/model',
+      setAssistantCatalogDown: '目录不可用，已切手输',
+      setUnregistered: '未注册',
       setModel: '模型',
+      setUseRoute: '用路由链主路由',
+      setAssistantChain: '回退链',
+      setAssistantChainHint: '第 1 行是主路由，其后为有序回退（主路由传输失败才切下一条，每条各享全额超时）。与「模型路由链」互相独立，改一条不影响另一条。',
+      setAssistantChainPrimary: '主',
+      setAssistantChainAdd: '+ 添加回退路由',
+      setAssistantChainClear: '清空回退链',
+      setAssistantChainEmpty: '链为空：只按上面的主路由调用；填上 provider/model 才会落库。',
+      setAssistantChainMax: '链最长 N 行（含主路由）',
       setBaseUrl: '端点地址',
       setApiKey: 'API 密钥',
       setApiKeyHint: '只写不回显；保存后快照只回布尔 hasApiKey',
@@ -714,7 +725,18 @@ window.__ModuleLoader__.load({
       setProvider: 'Provider',
       setProviderHint: 'Provider name under Settings → Models (required for registered)',
       setAssistantIncomplete: 'Provider or model is still empty: neither the observer nor the audit will call a model. The form looks configured but nothing runs.',
+      setAssistantUnregistered: 'Not registered: Settings → Models has no such provider/model',
+      setAssistantCatalogDown: 'Catalog unavailable — manual input',
+      setUnregistered: 'unregistered',
       setModel: 'Model',
+      setUseRoute: 'Use route-chain primary',
+      setAssistantChain: 'Fallback chain',
+      setAssistantChainHint: 'Row 1 is the primary route; the rest is the ordered fallback (the next row is only tried after the previous one fails at the transport layer, each with the full timeout). Independent of the model route chain: editing one never touches the other.',
+      setAssistantChainPrimary: 'Main',
+      setAssistantChainAdd: '+ Add fallback route',
+      setAssistantChainClear: 'Clear fallbacks',
+      setAssistantChainEmpty: 'Empty chain: only the primary route above is used; a row is stored once both provider and model are set.',
+      setAssistantChainMax: 'Chain capped at N rows (primary included)',
       setBaseUrl: 'Endpoint URL',
       setApiKey: 'API key',
       setApiKeyHint: 'Write-only; the snapshot only reports hasApiKey',
@@ -1816,20 +1838,19 @@ window.__ModuleLoader__.load({
       // 未钉定时连输入一起锁住：避免用户写完一句指令才撞 403。
       const locked = Boolean(disabled) || unconf
 
-      const active = providers.find((p) => p && p.id === provider) || null
-      const rawModels = active && Array.isArray(active.models) ? active.models : []
-      const labelById = new Map(rawModels.map((m) => [opsIdOf(m), opsModelLabel(t, m)]))
-      const modelIds = Array.from(new Set(rawModels.map(opsIdOf).filter(Boolean)))
-      if (model && !labelById.has(model)) {
-        modelIds.unshift(model)
-        labelById.set(model, model)
-      }
+      // 数据源是 /ops/providers（形状与 /ops/catalog 略异），先归一到 picker 口径，
+      // 再共用 pickerOptions / pickerModelFor，避免第三份「换 provider 带 model」。
+      const pickerProviders = providers.map((p) => ({
+        id: p.id,
+        label: opsModelLabel(t, p) || p.id,
+        modelsAvailable: Array.isArray(p.models),
+        models: (Array.isArray(p.models) ? p.models : []).map((m) => ({ id: opsIdOf(m), label: opsModelLabel(t, m) })),
+      }))
+      const modelList = pickerModelsOf(pickerProviders, provider)
 
       const pickProvider = (id) => {
         setProvider(id)
-        const hit = providers.find((p) => p && p.id === id)
-        const first = hit && Array.isArray(hit.models) && hit.models.length ? opsIdOf(hit.models[0]) : ''
-        setModel(first)
+        setModel(pickerModelFor(pickerProviders, id, model))
       }
 
       const run = async (op) => {
@@ -1888,7 +1909,7 @@ window.__ModuleLoader__.load({
                   'aria-label': t('opsProvider'),
                   onChange: (event) => pickProvider(event.target.value),
                 },
-                providers.map((p) => h('option', { key: p.id, value: p.id }, opsModelLabel(t, p) || p.id)),
+                pickerOptions(pickerProviders, provider, t('setUnregistered')),
               ),
             ),
             h(
@@ -1900,11 +1921,11 @@ window.__ModuleLoader__.load({
                 {
                   className: 'pb-ops-select',
                   value: model,
-                  disabled: Boolean(busy) || locked || modelIds.length === 0,
+                  disabled: Boolean(busy) || locked || modelList.length === 0,
                   'aria-label': t('opsModel'),
                   onChange: (event) => setModel(event.target.value),
                 },
-                modelIds.map((id) => h('option', { key: id, value: id }, labelById.get(id) || id)),
+                pickerOptions(modelList, model, t('setUnregistered')),
               ),
             ),
           ),
@@ -2506,6 +2527,10 @@ window.__ModuleLoader__.load({
       .dsu-chip { font-size: 11px; line-height: 1.6; padding: 1px 9px; border-radius: 999px; background: rgba(47,111,237,.12); color: #2f6fed; white-space: nowrap; }
       .dsu-chip-warn { background: rgba(217,119,6,.14); color: #b45309; }
 .dsu-warn-line { font-size: 12px; line-height: 1.6; padding: 6px 8px; border-radius: 8px; background: rgba(217,119,6,.10); color: #b45309; }
+      .dsu-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+      .dsu-picker .dsu-select, .dsu-picker .dsu-input { flex: 1 1 120px; }
+      /* 字段级校验：行内红字，不再靠顶部一条泛化提示（R6）。 */
+      .dsu-field-error { flex: 1 0 100%; font-size: 11px; line-height: 1.6; color: #d33f3f; }
       .dsu-card { border: 1px solid var(--dsw-alias-border-l1, rgba(128,128,128,.22)); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, rgba(128,128,128,.04)); overflow: hidden; }
       .dsu-card-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; cursor: pointer; user-select: none; }
       .dsu-card-head:hover { background: rgba(128,128,128,.06); }
@@ -2677,6 +2702,114 @@ window.__ModuleLoader__.load({
       return out
     }
 
+    /*
+     * v0.12.0（R6）：provider/model 两级选择的公共口径。
+     *
+     * 三处共用同一份「option 构造 + 换 provider 带 model」逻辑：侧栏「LLM 操作」块、
+     * 设置页「模型路由链」编辑器、设置页「辅助 LLM（监控/审查）」卡。此前各写一遍，
+     * v0.9.0 的 provider/model 错配串（换家后留着上一家的 model）就是漏改了一处。
+     *
+     * 目录条目形状统一为 `{ id, label, models?: [{ id, label }], modelsAvailable?: boolean }`；
+     * 只有 `modelsAvailable === true` 且清单非空才给下拉——宿主不供列表的适配器要给手输，
+     * 否则用户面对一个填不了的空下拉（0.8.1 链编辑器的既有教训）。
+     */
+    function pickerModelsOf(providers, providerId) {
+      const bucket = (Array.isArray(providers) ? providers : []).find((p) => p && p.id === providerId) || null
+      return bucket && bucket.modelsAvailable === true && Array.isArray(bucket.models) ? bucket.models : []
+    }
+    // 换 provider：旧 model 还在新家清单里就保留，否则预填该家第一个；清单拿不到则清空，
+    // 逼用户重选而不是留一个原 provider 的错值。
+    function pickerModelFor(providers, providerId, held) {
+      const list = pickerModelsOf(providers, providerId)
+      const ids = list.map((m) => String((m && m.id) || '')).filter(Boolean)
+      if (held && ids.indexOf(held) >= 0) return held
+      return ids.length ? ids[0] : ''
+    }
+    // 当前值不在目录里（手写配置、或该渠道刚被删）也要能回显：补一个带标注的额外 option。
+    function pickerOptions(list, current, unlistedLabel) {
+      const items = Array.isArray(list) ? list : []
+      const out = items.map((item) => h('option', { key: `opt-${item.id}`, value: item.id }, item.label || item.id))
+      if (current && !items.some((item) => item.id === current)) {
+        out.unshift(h('option', { key: `__unlisted-${current}`, value: current }, `${current} · ${unlistedLabel}`))
+      }
+      return out
+    }
+
+    /**
+     * v0.12.0（R6）：监控/审查卡的 provider/model 两级选择器。
+     * 目录来自 `GET /ops/catalog`（与路由链同一个源）；providers 为空（目录失败 /
+     * 宿主不供列表）时两级都降级为手输，不白屏也不给填不了的空下拉。
+     */
+    function ProviderModelPicker(props) {
+      const t = props.t
+      const providers = Array.isArray(props.providers) ? props.providers : []
+      const disabled = props.disabled === true
+      const provider = String(props.provider || '')
+      const model = String(props.model || '')
+      const models = pickerModelsOf(providers, provider)
+      const emit = (next) => {
+        if (typeof props.onChange === 'function') props.onChange(next)
+      }
+      // 目录可用时换家带模型；目录不可用（两级都是手输）时不能顺手把用户已经
+      // 手打的 model 抹掉，只改 provider。
+      const pickProvider = (value) => emit(
+        providers.length
+          ? { provider: value, model: pickerModelFor(providers, value, model) }
+          : { provider: value, model },
+      )
+      return h(
+        'div',
+        { className: 'dsu-picker' },
+        providers.length
+          ? h(
+              'select',
+              {
+                className: 'dsu-select',
+                value: provider,
+                disabled,
+                'aria-label': t('setProvider'),
+                'data-dsu-picker': 'provider',
+                onChange: (e) => pickProvider(e.target.value),
+              },
+              pickerOptions(providers, provider, t('setUnregistered')),
+            )
+          : h('input', {
+              className: 'dsu-input',
+              type: 'text',
+              value: provider,
+              disabled,
+              placeholder: props.providerPlaceholder || '',
+              'aria-label': t('setProvider'),
+              'data-dsu-picker': 'provider',
+              onChange: (e) => pickProvider(e.target.value),
+            }),
+        models.length
+          ? h(
+              'select',
+              {
+                className: 'dsu-select',
+                value: model,
+                disabled: disabled || !provider,
+                'aria-label': t('setModel'),
+                'data-dsu-picker': 'model',
+                onChange: (e) => emit({ provider, model: e.target.value }),
+              },
+              pickerOptions(models, model, t('setUnregistered')),
+            )
+          : h('input', {
+              className: 'dsu-input',
+              type: 'text',
+              value: model,
+              disabled: disabled || !provider,
+              placeholder: props.modelPlaceholder || '',
+              'aria-label': t('setModel'),
+              'data-dsu-picker': 'model',
+              onChange: (e) => emit({ provider, model: e.target.value }),
+            }),
+        props.error ? h('div', { className: 'dsu-field-error' }, props.error) : null,
+      )
+    }
+
     /**
      * v0.8.1 模型路由链编辑器：形态照 dsh-prime-memory 的「全局默认链」——统一列表，
      * 第 1 行主路由、其后为回退链，每行两个下拉 + 上移/下移/删除，底部添加与清空。
@@ -2697,6 +2830,16 @@ window.__ModuleLoader__.load({
       const providers = catalog && Array.isArray(catalog.providers) ? catalog.providers : []
       const routes = catalog && Array.isArray(catalog.routes) ? catalog.routes : []
       const disabled = props.writable !== true || props.busy === true
+      // 0.12.0：文案可覆盖——辅助 LLM 的回退链复用本编辑器，但用自己那套说法。
+      // 未传 props.labels（或该键为空串）时逐字回落到 ops 链的既有文案，
+      // 「模型路由链」那张卡的显示与写入行为零变化。
+      const label = (key, fallbackKey) => {
+        const custom = props.labels && props.labels[key]
+        return typeof custom === 'string' && custom.trim() !== '' ? custom : t(fallbackKey)
+      }
+      // 目录里的 routes 是 **ops 链**的生效预览；辅助链没有对应的服务端预览，
+      // 传 showEffective:false 宁可不显示，也不拿另一条链的结果冒充。
+      const showEffective = props.showEffective !== false
 
       useEffect(() => {
         setDraft(null)
@@ -2729,16 +2872,9 @@ window.__ModuleLoader__.load({
       }
       // 换 provider 时模型必须跟着走（v0.9.0 真机反馈）：旧写法只 patch provider，
       // 上一个 provider 的 model 原样留着，配出 provider/model 错配串，调用必失败。
-      // 清单里还有当前值就保留，否则预填该家第一个；拿不到清单则清空，
-      // 逼用户重选而不是留一个错值。
-      const modelsOf = (providerId) => {
-        const bucket = providers.find((p) => p.id === providerId) || null
-        return bucket && bucket.modelsAvailable === true && Array.isArray(bucket.models) ? bucket.models : []
-      }
+      // 共用 pickerModelFor：清单里还有当前值就保留，否则预填该家第一个；拿不到清单则清空。
       const pickProviderRow = (index, value) => {
-        const list = modelsOf(value)
-        const held = rows[index].model
-        const nextModel = held && list.some((m) => m.id === held) ? held : (list.length ? list[0].id : '')
+        const nextModel = pickerModelFor(providers, value, rows[index].model)
         apply(rows.map((row, i) => (i === index ? { ...row, provider: value, model: nextModel } : row)))
       }
       // 手输框必须带 onChange：React 对「有 value 没 onChange」的字段当只读处理，
@@ -2767,21 +2903,15 @@ window.__ModuleLoader__.load({
       }
 
       // 当前值不在目录里也要能回显（手写配置、或该渠道刚被删）：补一个带标注的选项。
-      const optionSet = (list, current, unlistedLabel) => {
-        const out = list.map((item) => h('option', { key: item.id, value: item.id }, item.label || item.id))
-        if (current && !list.some((item) => item.id === current)) {
-          out.unshift(h('option', { key: `__unlisted-${current}`, value: current }, `${current} · ${unlistedLabel}`))
-        }
-        return out
-      }
+      // 构造走 pickerOptions（与监控卡、侧栏 LLM 块共用同一份）。
 
       const rowEls = rows.map((row, index) => {
-        const models = modelsOf(row.provider)
+        const models = pickerModelsOf(providers, row.provider)
         const manualModel = !models.length
         return h(
           'div',
           { key: `row-${index}`, className: 'dsu-chain-row', 'data-row': String(index) },
-          h('span', { className: 'dsu-chain-idx' }, index === 0 ? t('setOpsChainPrimary') : String(index + 1)),
+          h('span', { className: 'dsu-chain-idx' }, index === 0 ? label('primary', 'setOpsChainPrimary') : String(index + 1)),
           providers.length
             ? h(
                 'select',
@@ -2791,14 +2921,14 @@ window.__ModuleLoader__.load({
                   disabled,
                   onChange: (e) => pickProviderRow(index, e.target.value),
                 },
-                h('option', { key: '__none', value: '' }, t('setOpsChainProvider')), ...optionSet(providers, row.provider, t('setOpsChainUnlisted')),
+                h('option', { key: '__none', value: '' }, label('provider', 'setOpsChainProvider')), ...pickerOptions(providers, row.provider, label('unlisted', 'setOpsChainUnlisted')),
               )
             : h('input', {
                 className: 'dsu-input',
                 type: 'text',
                 value: row.provider,
                 disabled,
-                placeholder: t('setOpsChainProviderManual'),
+                placeholder: label('providerManual', 'setOpsChainProviderManual'),
                 onChange: (e) => editRow(index, 'provider', e.target.value),
                 onBlur: (e) => {
                   const v = e.target.value.trim()
@@ -2812,7 +2942,7 @@ window.__ModuleLoader__.load({
                 type: 'text',
                 value: row.model,
                 disabled: disabled || !row.provider,
-                placeholder: t('setOpsChainModelManual'),
+                placeholder: label('modelManual', 'setOpsChainModelManual'),
                 onChange: (e) => editRow(index, 'model', e.target.value),
                 onBlur: (e) => {
                   const v = e.target.value.trim()
@@ -2828,14 +2958,14 @@ window.__ModuleLoader__.load({
                   disabled: disabled || !row.provider,
                   onChange: (e) => patchRow(index, 'model', e.target.value),
                 },
-                h('option', { key: '__none', value: '' }, t('setOpsChainModel')), ...optionSet(models, row.model, t('setOpsChainUnlisted')),
+                h('option', { key: '__none', value: '' }, label('model', 'setOpsChainModel')), ...pickerOptions(models, row.model, label('unlisted', 'setOpsChainUnlisted')),
               ),
           h(
             'span',
             { className: 'dsu-chain-tools' },
-            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainUp'), disabled: disabled || index === 0, onClick: () => move(index, -1) }, '↑'),
-            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainDown'), disabled: disabled || index === rows.length - 1, onClick: () => move(index, 1) }, '↓'),
-            h('button', { type: 'button', className: 'dsu-chain-btn', title: t('setOpsChainRemove'), disabled, onClick: () => remove(index) }, '×'),
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: label('up', 'setOpsChainUp'), disabled: disabled || index === 0, onClick: () => move(index, -1) }, '↑'),
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: label('down', 'setOpsChainDown'), disabled: disabled || index === rows.length - 1, onClick: () => move(index, 1) }, '↓'),
+            h('button', { type: 'button', className: 'dsu-chain-btn', title: label('remove', 'setOpsChainRemove'), disabled, onClick: () => remove(index) }, '×'),
           ),
         )
       })
@@ -2844,18 +2974,18 @@ window.__ModuleLoader__.load({
       return h(
         'div',
         { className: 'dsu-chain' },
-        rowEls.length ? rowEls : h('div', { className: 'dsu-hint' }, t('setOpsChainEmpty')),
+        rowEls.length ? rowEls : h('div', { className: 'dsu-hint' }, label('empty', 'setOpsChainEmpty')),
         h(
           'div',
           { className: 'dsu-chain-foot' },
-          h('button', { type: 'button', className: 'dsu-chain-btn', disabled: disabled || rows.length >= maxChain, onClick: add }, t('setOpsChainAdd')),
+          h('button', { type: 'button', className: 'dsu-chain-btn', disabled: disabled || rows.length >= maxChain, onClick: add }, label('add', 'setOpsChainAdd')),
           rows.length
-            ? h('button', { type: 'button', className: 'dsu-chain-btn', disabled, onClick: () => apply([]) }, t('setOpsChainClear'))
+            ? h('button', { type: 'button', className: 'dsu-chain-btn', disabled, onClick: () => apply([]) }, label('clear', 'setOpsChainClear'))
             : null,
-          rows.length >= maxChain ? h('span', { className: 'dsu-hint' }, t('setOpsChainMax').replace('N', String(maxChain))) : null,
+          rows.length >= maxChain ? h('span', { className: 'dsu-hint' }, label('max', 'setOpsChainMax').replace('N', String(maxChain))) : null,
         ),
-        effective
-          ? h('div', { className: 'dsu-chain-eff' }, `${t('setOpsChainEffective')}：${effective}`)
+        showEffective && effective
+          ? h('div', { className: 'dsu-chain-eff' }, `${label('effective', 'setOpsChainEffective')}：${effective}`)
           : null,
       )
     }
@@ -2867,6 +2997,34 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState({})
       const [status, setStatus] = useState('')
       const [busy, setBusy] = useState(false)
+      // v0.12.0（R6）：监控卡与「模型路由链」同一个目录源（GET /ops/catalog）。
+      // 读失败不白屏：picker 自己降级成手输，行内再标一句「目录不可用，已切手输」。
+      // catalogDown 只在「真失败」时置位——目录为空但请求成功不算不可用。
+      const [catalog, setCatalog] = useState(null)
+      const [catalogDown, setCatalogDown] = useState(false)
+
+      useEffect(() => {
+        let alive = true
+        fetch(`${API}/ops/catalog`, { method: 'GET', credentials: 'same-origin' })
+          .then((response) => {
+            if (!response || response.ok === false) throw new Error(`HTTP ${response && response.status}`)
+            return response.json()
+          })
+          .then((body) => {
+            if (!alive) return
+            if (body && typeof body === 'object') {
+              setCatalog(body)
+              setCatalogDown(false)
+            }
+          })
+          .catch(() => {
+            // 目录读失败：不抛白屏，下面按「不可用」降级为手输
+            if (alive) setCatalogDown(true)
+          })
+        return () => {
+          alive = false
+        }
+      }, [])
 
       useEffect(() => {
         if (!scope) return undefined
@@ -3008,6 +3166,25 @@ window.__ModuleLoader__.load({
           { op: 'set', path: ['ops', 'fallbacks'], value: fallbacks },
         ])
       }
+      // 0.12.0：辅助 LLM 的回退链整块提交——同样是三个键一起写（主路由两键 + 链），
+      // 不留「主路由已改、回退链还是旧的」这种半截状态。只能走 mutate 的多段 path：
+      // 嵌套组整组铺回会被宿主 settings/rejected 拒（理由见上方 commitChain）。
+      const commitAssistantChain = (rows) => {
+        if (!canMutate()) {
+          setStatus(t('setNoScope'))
+          return
+        }
+        const list = Array.isArray(rows) ? rows : []
+        const primary = list[0] || { provider: '', model: '' }
+        const fallbacks = list.slice(1)
+          .filter((row) => row && row.provider && row.model)
+          .map((row) => ({ provider: String(row.provider), model: String(row.model) }))
+        void writeOps([
+          { op: 'set', path: ['assistant', 'provider'], value: String(primary.provider || '') },
+          { op: 'set', path: ['assistant', 'model'], value: String(primary.model || '') },
+          { op: 'set', path: ['assistant', 'fallbacks'], value: fallbacks },
+        ])
+      }
       const flush = async () => {
         for (const group of ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops']) {
           const keys = dirtyKeys(group)
@@ -3075,6 +3252,39 @@ window.__ModuleLoader__.load({
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
+      // ── 监控/审查 LLM 的 provider/model（R6）────────────────────────────────
+      // 目录读得到才做注册校验：读不到时一律不判「未注册」（否则网络抖一下就把
+      // 合法配置标红）。该家不供模型清单时只校验 provider，model 手输不算未注册。
+      const catalogProviders = catalog && Array.isArray(catalog.providers) ? catalog.providers : []
+      const catalogRead = catalogProviders.length > 0
+      const assistantProvider = String(readField('assistant', 'provider', '') || '')
+      const assistantModel = String(readField('assistant', 'model', '') || '')
+      const catalogModels = pickerModelsOf(catalogProviders, assistantProvider)
+      const providerKnown = catalogProviders.some((p) => p && p.id === assistantProvider)
+      const modelKnown = catalogModels.length === 0 || catalogModels.some((m) => m && m.id === assistantModel)
+      const assistantUnregistered = mode === 'registered'
+        && catalogRead
+        && assistantProvider !== ''
+        && (!providerKnown || !modelKnown)
+      // 一键沿用路由链主路由：与表单同一写入路径（ops 组下的叶子 path），
+      // 不另开旁路，避免「设置页改了但配置没动」。
+      const useRoutePrimary = () => {
+        const routeProvider = String(ops.routeProvider || '')
+        const routeModel = String(ops.routeModel || '')
+        if (routeProvider === '' && routeModel === '') return
+        setDraftField('assistant', 'provider', routeProvider)
+        setDraftField('assistant', 'model', routeModel)
+        if (canMutate()) {
+          void writeOps([
+            { op: 'set', path: ['assistant', 'provider'], value: routeProvider },
+            { op: 'set', path: ['assistant', 'model'], value: routeModel },
+          ])
+        } else {
+          void commitNow('assistant', assistant, 'provider', routeProvider)
+          void commitNow('assistant', assistant, 'model', routeModel)
+        }
+      }
+
       return h(
         'div',
         { className: 'dsu-set' },
@@ -3109,13 +3319,68 @@ window.__ModuleLoader__.load({
           { title: t('setLlmGroup'), badge: t('setLlmBadge'), hint: t('setLlmHint') },
           h(SettingsRow, { label: t('setMode') },
             segmentInput('assistant', assistant, 'mode', '', [['', t('setModeOff')], ['registered', t('setModeRegistered')], ['direct', t('setModeDirect')]])),
+          // registered：provider/model 两级下拉（目录与路由链同源），换家自动带模型；
+          // 目录失败或该家不供清单时 picker 自己降级为手输，不留空下拉。
           mode === 'registered'
-            ? h(SettingsRow, { label: t('setProvider'), hint: t('setProviderHint') }, textInput('assistant', 'provider', '', 'local-35'))
+            ? h(SettingsRow, { label: t('setProvider'), hint: t('setProviderHint') },
+                h(ProviderModelPicker, {
+                  providers: catalogProviders,
+                  provider: assistantProvider,
+                  model: assistantModel,
+                  disabled: !writable || busy,
+                  onChange: (next) => {
+                    setDraftField('assistant', 'provider', next.provider)
+                    setDraftField('assistant', 'model', next.model)
+                  },
+                  t,
+                  error: assistantUnregistered ? t('setAssistantUnregistered') : '',
+                  providerPlaceholder: 'local-35',
+                  modelPlaceholder: 'Qwen3.6-35B-A3B',
+                }))
             : null,
+          mode === 'registered' && catalogDown && !catalogRead
+            ? h('div', { className: 'dsu-warn-line' }, t('setAssistantCatalogDown'))
+            : null,
+          // 目录读不到时不误判「未注册」；这里只在真填不全时提示（保留唯一一条泛化提示）。
           mode === 'registered' && (!String(readField('assistant', 'provider', '')).trim() || !String(readField('assistant', 'model', '')).trim())
             ? h('div', { className: 'dsu-warn-line' }, t('setAssistantIncomplete'))
             : null,
-          h(SettingsRow, { label: t('setModel') }, textInput('assistant', 'model', '', mode === 'direct' ? 'qwen2.5-3b' : 'Qwen3.6-35B-A3B')),
+          mode === 'registered'
+            ? h('div', { className: 'dsu-actions' },
+                h('button', {
+                  type: 'button',
+                  className: 'dsu-btn',
+                  disabled: !writable || busy || String(ops.routeProvider || '') === '',
+                  onClick: useRoutePrimary,
+                }, t('setUseRoute')))
+            : null,
+          // 0.12.0：registered 模式的有序回退链。复用 ops 的路由链编辑器（同一份增删/
+          // 排序/换家带模型/目录降级逻辑），只把文案换成监控面说法、并关掉「实际链」
+          // 预览——目录里的 routes 是 ops 链的，拿它冒充辅助链就是假信息。
+          mode === 'registered'
+            ? h(SettingsRow, { label: t('setAssistantChain'), hint: t('setAssistantChainHint') },
+                h(SettingsChainEditor, {
+                  t,
+                  writable,
+                  busy,
+                  ops: {
+                    routeProvider: assistantProvider,
+                    routeModel: assistantModel,
+                    fallbacks: readField('assistant', 'fallbacks', []),
+                  },
+                  onSubmit: commitAssistantChain,
+                  showEffective: false,
+                  labels: {
+                    primary: t('setAssistantChainPrimary'),
+                    add: t('setAssistantChainAdd'),
+                    clear: t('setAssistantChainClear'),
+                    empty: t('setAssistantChainEmpty'),
+                    max: t('setAssistantChainMax'),
+                  },
+                }))
+            : null,
+          // direct：端点自建，provider/model 仍手输（目录与它无关）。
+          mode === 'direct' ? h(SettingsRow, { label: t('setModel') }, textInput('assistant', 'model', '', 'qwen2.5-3b')) : null,
           mode === 'direct' ? h(SettingsRow, { label: t('setBaseUrl') }, textInput('assistant', 'baseUrl', '', 'http://127.0.0.1:8000/v1')) : null,
           mode === 'direct' ? h(SettingsRow, { label: t('setApiKey'), hint: t('setApiKeyHint') }, secretInput('assistant', 'apiKey', assistant.hasApiKey ? '••••••' : '')) : null,
           mode === ''

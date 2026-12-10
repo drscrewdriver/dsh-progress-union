@@ -48,8 +48,10 @@ test('turn/end：microtask 后落一版 reason=turn（index + md + checksum 全�
   assert.equal(entry.version, ARCHIVE_VERSION)
   assert.equal(entry.board.summary.total, 2)
   assert.equal(entry.board.items.length, 2)
-  assert.deepEqual(Object.keys(entry.handoff).sort(), ['doneSoFar', 'filesTouched', 'generatedBy', 'inFlight', 'lastTurn', 'nextItems', 'objective', 'openUnits'])
+  assert.deepEqual(Object.keys(entry.handoff).sort(), ['doneSoFar', 'filesTouched', 'generatedBy', 'inFlight', 'lastTurn', 'nextItems', 'objective', 'openUnits', 'segment'])
   assert.equal(entry.handoff.generatedBy, 'rules', '有 turn 事件时走规则抽取')
+  assert.equal(typeof entry.handoff.segment.index, 'number', '0.12.0 R4：段序随归档落地')
+  assert.equal(typeof entry.handoff.segment.ops, 'number')
   assert.ok(fs.existsSync(path.join(dir, 'v000001.md')), '人读版存在')
   // 同 revision 的 revision 去抖版本被跳过：等过 200ms 仍只有 1 版
   await sleep(260)

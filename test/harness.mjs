@@ -11,7 +11,7 @@ export function fullDetail(config = {}) {
   return { ...config, observer: { detail: 'full', ...(config.observer || {}) } }
 }
 
-export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '' } = {}) {
+export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '', services = {} } = {}) {
   const records = { ...seed }
   const routes = new Map()
   const toolMap = new Map()
@@ -124,6 +124,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
 
   const ctx = {
     get(name) {
+      if (name in services) return services[name]
       return { storage, webServer, systemPrompt, tools, agents, commands, llm, settings }[name]
     },
     on(type, handler) {

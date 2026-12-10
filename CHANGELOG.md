@@ -2,6 +2,50 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.12.0 (2026-12-10)
+
+> 计划面 / goal / 完成一致 / 监控配置面四条线一起收口，另加失败诊断日志。新行为全部有默认值与关闭开关（`plan.boardProject=off`、`plan.taskGate=false`、`goalAuto=off`、`diagLog=off`）可退回旧行为。
+
+**feat(plan)：计划面以 `tasks.md` 为唯一任务事实源，板是它的投影。**
+
+- **计划选择不再退化**：`boardTokens` 改 CJK 2/3-gram（不取单字）+ 编号 token；打分改 IDF 加权；`pickPlanDir` 改三态 `hit/ambiguous/none`（hit 需 score ≥0.45 且领先次名 ≥0.15）——**歧义不再回退 mtime 选「最新一份」**，只有一个候选时必中。输入信号从「板标题」扩到「板标题 + 本条用户原话」。
+- **单源化**：`tasks.md` 存在时只读它，`checklist.md` 仅 fallback；`scanPlan` 产出 `source:'tasks'|'checklist'`，两份都在时 checklist 不参与计数。
+- **task id 识别面**：支持 `t01` / `T12` / `A3` / `P0-1` / `task_0.1` / `task_1:` / `**task_0.1**`；无 id 行给稳定键 `L<行号>`（`kind:'loose'`）。此前 189 份计划里 id 命中率约 0。
+- **漂移可见**：新增纯函数 `buildPlanDrift`（id → 标题全等 → 标题包含），观察块 `[plan]` 行附 `缺M/多K`，kickoff 每 60s 至多一次漂移提醒，`progress_update` 回执附 `completion.plan`。
+- **自动绑定与投影**：`plan.autoBind`（默认 true）空板命中时写 `planSlug`；`plan.boardProject`（默认 `suggest`，可选 `auto`）——`auto` 命中且板空时按未勾 task 直接建板（`updatedBy='plan'`，首项 doing，不改写 task 标题）。
+- **完成校验加 task 门**：`plan.taskGate`（默认 true，仅 `planSlug` 非空时生效）——`complete` 要求 tasks 未勾项为 0，或每个未勾项在板上 `blocked` 且有 `note`。
+- **回勾按 id 优先**：板项标题带 `task_x.y` 时按 id 命中；`planSync=sync` 才写盘不变。
+
+**feat(goal)：完成守恒 / 超长回合建议 / 轮内收段 / 收段归档。**
+
+- `goal=complete` 后板再被改出未完成项 → 唯一持久化入口 `persist()` 里回退 `active/disarmed`，回执 `goalReopened:true`。
+- 非 goal 会话 `turn/end` 记 `lastTurnEnd`，下一次请求注入一次「上一回合还有 N 项未完成」核对（每回合至多一次）。
+- `goalAuto`（默认 `suggest`）+ `goalAutoOps=120` + `goalAutoMinItems=3`：单回合工具调用达阈值时给一次 `/progress-goal` 建议；`arm` 直接开插件目标并让路官方 goal；`off` 零注入。
+- goal 轮提示新增「开轮先清段」与「段预算 `segmentOps`（默认 90，0=关）」。
+- `progress_goal_report` 新增 `wrapUp` / `segmentSummary`：收段落 `reason:'segment'` 归档（handoff 带 `segmentSummary` + `segment{index,ops,objective,at}`，锚点 `board.segment` 同步）；`wrapUpCompact`（默认 off）为 on 时调宿主 `compaction.compactNow`，缺失记 `unavailable` 不阻塞。
+
+**feat(settings)：监控/审查 LLM 与模型路由链同等易配。**
+
+- 抽出 `ProviderModelPicker`：`registered` 模式下 provider/model 为两级下拉（数据源与路由链同一个 `GET /ops/catalog`），换 provider 自动带该家第一个 model；目录缺失降级手输并标「目录不可用」；未注册值行内红字「未注册」，不再只靠顶部泛化 callout。
+- 「用路由链主路由」一键把 `ops.routeProvider/routeModel` 填进监控卡。
+- 生效前移：目录可读时先校验 provider/model，解析不到写 `o.assistantError='provider-not-registered'`，观察块点名「<provider>/<model> 未在 Settings → 模型 注册」；目录不可读不误判。
+
+**feat(diag)：辅助/ops LLM 失败落盘可查（0.12.1 并入本版）。**
+
+- 传输层失败写 `$DSH_HOME/progress-union-diag/assistant-<日期>.jsonl`（route/耗时/abort/HTTP 状态/finish reason/错误栈/请求与响应头尾，**不含 apiKey**）；整条 ops 链全挂再写 `ops-chain-<日期>.jsonl`（逐路由尝试次数、transport、格式打回原因）。
+- ops 全链失败的错误文案直接带日志路径；新增 `/progress diag [n]`。`diagLog`（默认 on）可关；4MB 轮转保留 3 份；测试进程默认不落盘。
+
+**feat(assistant)：辅助 LLM 支持有序回退链（多行选择）。**
+
+- `assistant.fallbacks`（叶级 volatile 数组，与 `ops.fallbacks` 同构）：`registered` 模式下主路由之后的降级行，设置卡「辅助 LLM（监控/审查）」里复用 `SettingsChainEditor`（同一份增删/排序/换家带模型/目录降级逻辑，只覆盖文案）。
+- **只在传输层切路由**：超时 / abort / HTTP 错 / 空响应 / finish 非 stop 才切下一条，每条各享全额 `assistant.timeoutMs`；**坏 JSON 不切**（`parseProposal`/`parseReconcile` 语义零改动，仍记 `assistantError`）。
+- 目录可读时跳过未注册路由（零成本）；全链都解析不到仍回 `provider-not-registered`，观察块文案不变；全链传输失败写 `assistant-chain-<日期>.jsonl` 并在错误里逐条点名原因。`direct` 模式行为零变化。
+- 与 ops 路由链**互相独立**（`buildAssistantChain` 不做 `preferLocal` 重排——顺序即用户意图）。快照 `assistant.fallbacks` 只追加回条数，旧客户端忽略。
+
+**默认值与迁移**：`planSync` 仍是 `read`，`plan.boardProject` 默认 `suggest`（只提示不建板），`plan.taskGate` 只咬已绑定计划的会话，`goalAuto` 默认只建议，`wrapUpCompact` 默认 off。要完全恢复 0.11.x：`plan.boardProject=off`、`plan.taskGate=false`、`goalAuto=off`、`diagLog=off`。
+
+**测试**：`node --test test/*.test.mjs` **352 passed / 0 failed / 0 skipped**（新增 `plan-r5`、`goal-consistency`、`diag`、`assistant-chain` 四套 + settings 的辅助链 UI 断言 + anchor/archive 结构断言扩展）。
+
 ## 0.11.2 (2026-12-08)
 
 **fix(anchor)：`progressAnchor` 服务面登记的是工厂函数而非服务对象——真宿主原样存值，于是所有 consumer 每次都拿到 `function`，判定为 `service-absent`，`后续任务` 一次都没读到过。**

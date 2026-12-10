@@ -127,7 +127,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 ## 使用
 
-- `/progress`（on）/ `/progress off`：语义与 board 原版一致——开过一次持续启用，收起侧栏不关闭。
+- `/progress`（on）/ `/progress off`：语义与 board 原版一致——开过一次持续启用，收起侧栏不关闭。`/progress plan <slug>` 绑定计划，`/progress diag [n]` 看最近失败诊断。
 - 面板：右侧栏「进度」tab（半开/全面展开/直接编辑）；composer 上方迷你条含 `done/total · 预计剩 N min / 已超预估 / 中断`。
 - 单协议收敛：板启用的会话不再注入鲸程的文件上报协议（`progress_update` 是唯一写通道）；文件上报层、`$DSH_HOME/dsh-progress/` 读取与 `/dsh-progress/status` 全部按鲸程原行为保留。注意 0.9.2 起 `protocolHint` 默认关——未管理的会话不再被注入协议消息（需要鲸程兼容行为的在设置/patch 里显式开 `protocolHint: true`）。
 - ETA 学习样本沿用鲸程的 `$DSH_HOME/dsh-progress-stats.json`（≥20 条/桶即用本机分位），不迁移不损坏。
@@ -235,9 +235,12 @@ assistant:
   authority: both         # slots | rounds | both
   minIntervalMs: 90000    # 两次审查的最小间隔
   autoApply: true         # false = 只记录建议不落地
+  fallbacks:              # registered 的有序回退链（设置卡里可增删/上移/下移）
+    - { provider: local-35, model: Qwen3.6-35B-A3B }
 ```
 
 - **两条通道**：`registered` 走宿主 `llm.stream`（复用 Settings→模型 里已配好的 provider/model，无需另存密钥；system prompt 走 `options.system`，输入走 `ContentBlock[]`）；`direct` 直连自建 OpenAI 兼容端点；
+- **回退链（0.12.0）**：`registered` 模式下除主路由外可配有序回退链，设置卡「辅助 LLM（监控/审查）」里就是那张多行编辑器（第 1 行主路由，其余可增/删/上移/下移）。**只有传输失败才切下一条**（超时 / abort / HTTP 错 / 空响应 / finish 非 stop），每条各享全额 `assistant.timeoutMs`；**坏 JSON 不切路由**（那是模型质量差异，切了反而掩盖配置问题，照旧记 `assistantError`）。目录可读时链上未注册的路由直接跳过（不浪费一次超时）；全链都解析不到仍回 `provider-not-registered`，观察块文案不变。`direct` 模式不参与回退链。这条链与「LLM 操作与队列提醒」的模型路由链**互相独立**（各存各的键，改一条不影响另一条）；
 - **触发**：板有未完成项，且主模型滞后（`maxIdleSteps`/`maxIdleMs` 超阈值）——与催办/自补同一时机，不额外打扰；
 - **职责**：按 `authority` 可增删改槽位（≤8 条/次，用户未确认改动优先）并产出轮次草案（仅建议，判断权归主模型）；每回合配额 + 最小间隔双节流；失败静默（`assistantError` 入观察块，不阻断板与主流程）；
 - **产出**：落地项 `updatedBy=assistant`；审查结论一行进观察块：`助手审查：<note>`；
@@ -250,7 +253,9 @@ assistant:
 
 让**任务管理 LLM 直接读 codeplan 的四件套**（重点 `tasks.md` / `checklist.md`，`spec.md` 取大纲），用它们细化任务板——板上不再是模型凭空编的几条，而是与你的计划表对齐的粒度。
 
-扫描位置：`<会话 cwd>/.agents/plans/<计划名>/`，多个计划并存时按 `tasks.md` 的 mtime 取最新；只有 `spec.md` 的计划不进候选（没有勾选表可喂）。
+扫描位置：`<会话 cwd>/.agents/plans/<计划名>/`。候选目录按「板内任务标题 + 本条用户原话」与任务表正文的 **IDF 加权词重叠**打分，三态裁决：`hit`（分数 ≥0.45 且领先次名 ≥0.15）/ `ambiguous`（有候选但分不出）/ `none`（无候选）；**歧义不猜、不回退 mtime**——宁可不喂也不喂错计划；只有一个候选时必中。
+
+`tasks.md` 是唯一任务事实源：目录里同时有 `tasks.md` 与 `checklist.md` 时只读 `tasks.md`，`checklist.md` 仅在缺 `tasks.md` 时兜底（`source: 'tasks'|'checklist'`）。任务编号识别 `t01` / `T12` / `A3` / `P0-1` / `task_0.1` / `**task_0.1**` 等真实写法；无编号的行给稳定键 `L<行号>`（`kind:'loose'`）。
 
 | `planSync` | 行为 |
 |---|---|
@@ -267,10 +272,42 @@ assistant:
 
 ```
 /progress plan manage-session-readonly-star   # 钉住这个计划
-/progress plan off                            # 解绑，回到按 mtime 自动选
+/progress plan off                            # 解绑，回到自动选择（三态，歧义不猜）
 ```
 
 绑了一个不存在的 slug 会报错并列出候选，不会悄悄换成别的计划。
+
+### 计划面以 task 表为主导（v0.12.0）
+
+板是 `tasks.md` 的投影，不是另起一套清单：
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `plan.autoBind` | `true` | 空板命中唯一计划时自动写 `planSlug`，后续回合稳定；关掉则每回合重打分 |
+| `plan.boardProject` | `suggest` | `off`（不提示）/ `suggest`（kickoff 要求按 tasks.md 逐条搬）/ `auto`（命中且板空时插件直接按未勾 task 建板，`updatedBy=plan`，首项 doing） |
+| `plan.taskGate` | `true` | 仅当 `planSlug` 非空时生效：`complete` 要求 tasks 未勾项为 0，或每个未勾项在板上是 `blocked` 且有 `note`（明确放弃） |
+
+- **空板 kickoff 三路**：命中计划 → 「内容必须来自 `<slug>/tasks.md`：逐个未勾 task 原样搬成板项，标题保留 task 编号，共 N 项，不新增/不合并/不改写」；歧义 → 列候选并要求 `/progress plan <slug>` 显式绑定；都没有 → 旧的「2–5 条扁平任务」。
+- **漂移可见**：观察块 `[plan]` 行附 `· 缺M/多K`；非空板漂移时 kickoff 每 60s 至多提醒一次「缺 M/多 K/完成态不符 J，先补齐/移除再继续」；`progress_update` 回执附 `completion.plan{hit,slug,source,missing,extra,doneMismatch}`。
+- **方向约定**：`missing`=未勾 task 板上没有；`extra`=板项对不上 task；`doneMismatch`=文件已勾但板没 done（文件领先于板）。板 done 而文件未勾是 `read` 模式正常态，不算漂移。
+- **回勾按 id 优先**：板项标题带 `task_x.y` 时按 id 命中，标题被改写也能勾上；其次才退回标题子串。
+
+## 计划完成不一致的收口（v0.12.0）
+
+- **目标完成守恒**：`goal=complete` 之后板再被改出未完成项，插件在唯一持久化入口把目标回退为 `active/disarmed`（不自动续轮），`progress_update` 回执带 `goalReopened:true`。
+- **非 goal 收尾核对**：`turn/end` 时板还有余项，则下一次模型请求注入一次「上一回合结束时板还有 N 项未完成（doing：…）。若已放弃请标 blocked 并写理由；若已完成请先标 done 再结束。」每回合至多一次。
+- **超长回合建议**：单回合工具调用达到 `goalAutoOps`（默认 120）且无目标、板上 ≥`goalAutoMinItems` 项时，注入一次 `/progress-goal` 建议；`goalAuto=arm` 则直接开插件目标（仍让路官方 goal）；`off` 零注入。
+- **goal 轮内收段**：每轮提示先给「开轮先清段」（无关/3 轮未更新/未验证项标 blocked 或移除），再给「段预算」：本回合调用达到 `segmentOps`（默认 90，0=关）就停止开新方向、标 done + 证据、写 3 行段摘要并 `progress_goal_report({status:'continue', wrapUp:true, summary})`。
+- **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
+
+## 失败诊断日志（v0.12.1）
+
+辅助 LLM 与 ops 路由链的失败不再只剩一句「调用失败」。只要 `diagLog=on`（默认），每次失败都会追加一条 JSONL 到 `$DSH_HOME/progress-union-diag/`：
+
+- `assistant-<YYYY-MM-DD>.jsonl`：单次传输现场——phase、route（provider/model/baseUrl host，**不含 apiKey**）、耗时、是否 abort、HTTP 状态、finish reason、错误 name/message/stack、请求头尾摘要、原始响应头尾（空响应时最关键）；
+- `ops-chain-<YYYY-MM-DD>.jsonl`：整条链全挂时的链级现场——每条路由的尝试次数、transport 错误、格式打回原因、请求摘要。
+
+ops 全链失败的错误文案会直接带上日志路径（`（诊断已写入 …）`）；`/progress diag [n]` 打印最近 n 条（默认 5）的紧凑摘要。单文件 4MB 轮转、保留 3 份；测试进程默认不落盘。
 
 **不做**：解析 `findings.md`（codeplan §2 外部内容隔离区，不进上下文）、把 plan 全文塞 systemPrompt（每请求重建会放大 token）。
 
@@ -289,7 +326,7 @@ assistant:
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（246 用例，纯 mock ctx，无需宿主进程）
+npm test   # node --test test/*.test.mjs（339 用例，纯 mock ctx，无需宿主进程）
 ```
 
 ## 冷启动接续（v0.6.2）

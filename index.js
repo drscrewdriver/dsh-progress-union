@@ -50,6 +50,14 @@ export const Config = z.object({
     authority: z.union(['slots', 'rounds', 'both']).default('both').volatile(),
     minIntervalMs: z.number().step(1000).min(0).default(90000).volatile(),
     autoApply: z.boolean().default(true).volatile(),
+    // 0.12.0：registered 模式的有序回退链（与 ops.fallbacks 同构、同合法性依据）。
+    // 主路由传输失败才切下一条，每条各享全额 assistant.timeoutMs；顺序即用户意图，
+    // 不做本地优先重排。必须是**叶级** volatile：assistant 节本身未标 volatile，
+    // 宿主才接受这个数组叶子（ops.fallbacks 是既有先例）。
+    fallbacks: z.array(z.object({
+      provider: z.string().default(''),
+      model: z.string().default(''),
+    })).default([]).volatile(),
   }).default({}),
   observer: z.object({
     enabled: z.boolean().default(true).volatile(),
@@ -86,7 +94,30 @@ export const Config = z.object({
     maxTasks: z.number().step(1).min(1).default(40).volatile(),
     rescanMs: z.number().step(1000).min(1000).default(5000).volatile(),
     echoBack: z.boolean().default(true).volatile(),
+    // 0.12.0 R1：命中唯一计划时自动写 state.planSlug（一次绑定，后续回合稳定）。
+    // 关掉即退回「每回合按标题重打一次分」的旧行为。
+    autoBind: z.boolean().default(true).volatile(),
+    // 0.12.0 R5：板与 tasks.md 的投影模式。
+    //   off     = 不做漂移投影（kickoff 不提示）
+    //   suggest = 只给提示，由模型照 tasks.md 建板（默认）
+    //   auto    = 命中且板空时插件直接按未勾 task 建板
+    boardProject: z.union(['off', 'suggest', 'auto']).default('suggest').volatile(),
+    // 0.12.0 R5：完成校验的 task 门（仅 planSlug 非空时生效）。
+    taskGate: z.boolean().default(true).volatile(),
   }).default({}),
+  // 0.12.0 R3/R4：超长回合的 goal 建议与段预算。
+  //   goalAuto=off 时零注入（逐字退回 0.11.x）；suggest 只建议；arm 直接开插件目标。
+  goalAuto: z.union(['off', 'suggest', 'arm']).default('suggest').volatile(),
+  goalAutoOps: z.number().step(1).min(1).default(120).volatile(),
+  goalAutoMinItems: z.number().step(1).min(1).default(3).volatile(),
+  // goal 轮内单回合操作预算：达到后要求停止开新方向并 wrapUp（0=关闭）。
+  segmentOps: z.number().step(1).min(0).default(90).volatile(),
+  // 收段时是否顺带调宿主 compaction（CCI 挂载时由其装配 digest）。
+  wrapUpCompact: z.union(['off', 'on']).default('off').volatile(),
+  // 0.12.1：辅助 LLM / ops 路由链失败诊断日志。失败时必须留下可分析的详细记录
+  // （路由、耗时、abort、原始响应、请求摘要），否则只剩一句「调用失败」无从排障。
+  // 关掉即不落盘（隐私敏感环境可关；日志里不含 apiKey）。
+  diagLog: z.union(['on', 'off']).default('on').volatile(),
   // v0.6.0：会话归档（每回合落一版 + handoff + 重启注入一次）。
   archiveEnabled: z.boolean().default(true).volatile(),
   archiveKeepVersions: z.number().step(1).min(2).default(10).volatile(),
@@ -925,6 +956,48 @@ function buildOpsChain(primary, fallbacks, preferLocal) {
   return routes
 }
 
+/**
+ * 0.12.0：辅助 LLM 的有序路由链（纯决策，与 buildOpsChain 同姿态但**不做本地重排**）。
+ *   registered → 主路由在前、assistant.fallbacks 按配置顺序在后；provider/model 任一缺失
+ *                的条目剔除，完全相同的 provider::model 只留第一条。
+ *   direct     → 单条自建端点（无目录、无回退链）。
+ *   ''         → 空链（关着，调用侧不发起）。
+ * 顺序即用户意图：链的价值是「前一条传输失败就换下一条」，重排会打乱这个语义。
+ */
+function buildAssistantChain(a) {
+  const src = a && typeof a === 'object' ? a : {}
+  const mode = String(src.mode || '')
+  if (mode === 'direct') {
+    const model = String(src.model || '').trim()
+    const baseUrl = String(src.baseUrl || '').trim()
+    if (model === '' || baseUrl === '') return []
+    return [{
+      provider: '',
+      model,
+      baseUrl,
+      apiKey: String(src.apiKey || ''),
+      direct: true,
+    }]
+  }
+  if (mode !== 'registered') return []
+  const routes = []
+  const seen = new Set()
+  const push = (rawProvider, rawModel) => {
+    const provider = String(rawProvider || '').trim()
+    const model = String(rawModel || '').trim()
+    if (!provider || !model) return
+    const key = `${provider}::${model}`
+    if (seen.has(key)) return
+    seen.add(key)
+    routes.push({ provider, model })
+  }
+  push(src.provider, src.model)
+  for (const entry of Array.isArray(src.fallbacks) ? src.fallbacks : []) {
+    push(entry && entry.provider, entry && entry.model)
+  }
+  return routes
+}
+
 // ops 三路 system：严格 JSON、统一形状 `{thinking,changes,answer}`、最多 8 条改动。
 // 只有 refine/mutate 会动板；ask 只回文本，模型若硬塞 changes 也会被路由丢掉。
 // thinking 是给面板「思考区」看的一句话理由，不参与格式判定（缺了不打回）。
@@ -971,7 +1044,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, planSlugFromText }
+export { parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1158,10 +1231,30 @@ function summarize(items) {
 //   但记 mark 原文交给上层，避免把模型自造标记当事实。
 // ============================================================================
 
+// 0.12.0 R5：真实 tasks.md 里 task id 的四种写法。顺序重要——先整行加粗，再裸 task，
+// 再 `P0-1` 这种带连字符的短 id，最后才是 `t01`/`A3`。都要求 id 后面有分隔，
+// 避免把 `taskforce` / `phase2` 这类正文词误当 id。
+const TASK_ID_PATTERNS = [
+  /^\*\*\s*(task(?:[._-]\d+)+)\s*\*\*\s*[:：]?\s*/i, // **task_0.1** 标题
+  /^\*\*\s*(task(?:[._-]\d+)+)\s*(?:\s*[:：]\s*|\s+)/i, // **task_0.1 标题**
+  /^(task(?:[._-]\d+)+)\s*(?:\s*[:：]\s*|\s+)/i, // task_0.1 标题 / task_1: 标题
+  /^([A-Za-z]\d+-\d+)\s*(?:\s*[:：]\s*|\s+)/, // P0-1 标题
+  /^([A-Za-z]{1,3}\d{1,3})\s*(?:\s*[:：]\s*|\s+)/, // t01 / T12 / A3
+]
+
+function normalizeTaskId(raw) {
+  return String(raw || '').replace(/\*\*/g, '').trim().toLowerCase()
+}
+
 /**
  * 解析 tasks.md / checklist.md 的勾选结构。
- * 产出 { phases: [{ title, tasks: [{ id, text, checked, mark, evidence, line }] }], counts }
+ * 产出 { phases: [{ title, tasks: [{ id, key, kind, text, checked, mark, evidence, line }] }], counts }
  * 兼容：`## Phase 1: xxx` / `### 分组` / 无标题的裸列表（落到 phase=''）。
+ *
+ * 0.12.0 R5：task id 的识别面从「1–3 个字母 + 数字」扩到真实写法——
+ *   `**task_0.1 标题**` / `task_0.1：标题` / `task_1: 标题` / `t01` / `T12` / `A3` / `P0-1`。
+ * 没有 id 的行给稳定键 `L<行号>`（kind='loose'），让板↔task 的漂移至少能按行号报出来。
+ * `id` 保持为空串，不污染既有摘要渲染；匹配用 `key`。
  */
 function parseChecklistMarkdown(markdown) {
   const lines = String(markdown || '').split(/\r?\n/)
@@ -1187,13 +1280,17 @@ function parseChecklistMarkdown(markdown) {
     const mark = String(m[2] || '').trim()
     let body = String(m[3] || '').trim()
     if (!body) continue
-    // 任务 id 前缀：t01 / T12 / A3 之类，取出来做稳定键（回勾与去重用）
     let id = ''
-    const idMatch = body.match(/^([A-Za-z]{1,3}\d{1,3})\s+/)
-    if (idMatch) {
-      id = idMatch[1]
-      body = body.slice(idMatch[0].length).trim()
+    // 顺序有讲究：先整行加粗的 `**task_0.1 标题**`，再裸 task，再短 id，最后 `P0-1`。
+    // 全部要求 id 后面有分隔（空白/冒号/中文冒号）或行尾，避免把 `taskforce` 当 id。
+    for (const re of TASK_ID_PATTERNS) {
+      const hit = body.match(re)
+      if (!hit) continue
+      id = String(hit[1]).replace(/\*\*/g, '').trim()
+      body = body.slice(hit[0].length).replace(/^\*\*\s*/, '').replace(/\s*\*\*$/, '').trim()
+      break
     }
+    id = normalizeTaskId(id)
     // 行尾证据：`✅（验证：…；2026-11-26）` / `✅ 证据…`
     let evidence = ''
     const evMatch = body.match(/\s*(?:✅|✓)\s*(?:（|\()?\s*(?:验证：)?\s*([^）)]*?)(?:）|\))?\s*$/)
@@ -1206,6 +1303,8 @@ function parseChecklistMarkdown(markdown) {
     }
     current.tasks.push({
       id,
+      key: id || `L${index + 1}`,
+      kind: id ? 'task' : 'loose',
       text: body.slice(0, 400),
       checked: mark.toLowerCase() === 'x',
       mark,
@@ -1223,6 +1322,72 @@ function parseChecklistMarkdown(markdown) {
     }
   }
   return { phases: out, counts: { total, done, pending: total - done } }
+}
+
+/**
+ * 板 ↔ tasks.md 的漂移（0.12.0 R5，纯函数）。
+ * 关联优先级与 spec §3.2.3 一致：id 命中 → 标题全等 → 标题包含。
+ *
+ * 方向约定（避免 read 模式永久误报）：
+ *  - `missing`：未勾 task 在板上找不到对应项（板漏了）；
+ *  - `extra`：板项对不上任何 task（板多了）；
+ *  - `doneMismatch`：文件已勾但板还没 done（文件领先于板；板 done 而文件未勾是
+ *    planSync=read 的正常态，不算漂移，只有 sync 回勾才写文件）。
+ */
+function planNorm(value) {
+  return String(value || '').toLowerCase().replace(/\s+/g, '')
+}
+
+/** 单条 task ↔ 单条板项的关联判定（id → 标题全等 → 足够长的标题包含）。 */
+function taskMatchesItem(task, item) {
+  if (!task || !item) return false
+  const title = planNorm(item.title)
+  if (!title) return false
+  if (task.id && title.includes(planNorm(task.id))) return true
+  const body = planNorm(task.text)
+  if (body && body === title) return true
+  if (body.length < 4 || title.length < 4) return false
+  return body.includes(title) || title.includes(body)
+}
+
+function buildPlanDrift(state, plan) {
+  const items = Array.isArray(state && state.items) ? state.items : []
+  const tasks = []
+  for (const phase of (plan && plan.phases) || []) {
+    for (const task of phase.tasks || []) tasks.push(task)
+  }
+  const used = new Set()
+  const matched = new Map() // item.id → task
+  for (const item of items) {
+    const title = planNorm(item.title)
+    // ① id 命中优先：板项标题里带 task id（task_0.1 / t01 …）
+    let hit = tasks.find((task) => !used.has(task.key) && task.id && title.includes(planNorm(task.id)))
+    // ②/③ 标题全等 → 标题包含
+    if (!hit) hit = tasks.find((task) => !used.has(task.key) && taskMatchesItem(task, item))
+    if (!hit) continue
+    matched.set(item.id, hit)
+    used.add(hit.key)
+  }
+  const missing = []
+  for (const task of tasks) {
+    if (task.checked || used.has(task.key)) continue
+    missing.push(task.key)
+  }
+  const extra = items.filter((item) => !matched.has(item.id)).map((item) => String(item.title || ''))
+  const doneMismatch = []
+  for (const item of items) {
+    const task = matched.get(item.id)
+    if (!task) continue
+    if (task.checked && item.status !== 'done') doneMismatch.push(task.key)
+  }
+  return {
+    missing,
+    extra,
+    doneMismatch,
+    aligned: missing.length === 0 && extra.length === 0 && doneMismatch.length === 0,
+    total: tasks.length,
+    pending: tasks.filter((task) => !task.checked).length,
+  }
 }
 
 /** spec.md 只取标题骨架（H1/H2 + 每节首行），避免整篇塞进助手输入。 */
@@ -1270,8 +1435,14 @@ function sessionCwd(session) {
 }
 
 /** `<cwd>/.agents/plans` 下的候选计划目录（必须有勾选类文件才算）。 */
+const PLAN_DIR_CACHE_TTL = 15000
+const planDirCache = new Map() // cwd -> { at, list }
 function planDirCandidates(cwd) {
   if (!cwd) return []
+  // 大仓（>20 份计划）每请求 readdir+stat 一次太贵：短 TTL 记忆候选表。
+  // 小目录（单测/单计划）不缓存，避免测试里刚建/删文件看不到。
+  const cached = planDirCache.get(cwd)
+  if (cached && cached.list.length > 20 && Date.now() - cached.at < PLAN_DIR_CACHE_TTL) return cached.list
   const root = path.join(cwd, PLAN_DIR)
   let names = []
   try {
@@ -1283,74 +1454,146 @@ function planDirCandidates(cwd) {
   for (const name of names) {
     const dir = path.join(root, name)
     // 只有 spec.md 的计划（还没拆任务）不能当候选：没有勾选表可喂，也没法回勾。
-    // 锚点判断用 tasks.md → checklist.md 的顺序（codeplan 里 tasks 是任务分解，优先）。
-    let info = null
-    for (const f of PLAN_CHECK_FILES) {
-      info = planFileStamp(path.join(dir, f))
-      if (info) break
-    }
+    const info = planCheckFileOf(dir)
     if (!info) continue
-    out.push({ slug: name, dir, stamp: info.stamp, mtime: info.mtime })
+    out.push({ slug: name, dir, stamp: info.stamp, mtime: info.mtime, source: info.source, file: info.file })
   }
-  return out.sort((a, b) => b.mtime - a.mtime)
+  const sorted = out.sort((a, b) => b.mtime - a.mtime)
+  planDirCache.set(cwd, { at: Date.now(), list: sorted })
+  return sorted
+}
+/** 计划目录的「任务事实源」：tasks.md 优先；没有 tasks.md 才 fallback 到 checklist.md。
+ *  0.12.0 R5：这是单源化的唯一判定点——选计划、读任务、回勾都用它，不再各自 find。 */
+function planCheckFileOf(dir) {
+  for (const f of PLAN_CHECK_FILES) {
+    const info = planFileStamp(path.join(dir, f))
+    if (!info) continue
+    return { file: f, source: f === 'tasks.md' ? 'tasks' : 'checklist', stamp: info.stamp, mtime: info.mtime }
+  }
+  return null
 }
 
-/** 选计划目录：显式 slug 优先（必须存在），否则按板内任务标题与计划文件正文的
- *  词重叠相似度挑最贴的一份，平票/无信号时才落到 mtime 最新。
- *  依据（真机 130 目录 workspace 实测）：纯 mtime 在多计划仓里极易选错组，
- *  板上任务标题与 tasks.md 正文的重叠才是「这板属于哪份计划」的最硬信号。 */
-function boardTokens(items) {
-  const words = new Set()
-  for (const item of Array.isArray(items) ? items : []) {
-    const title = String(item && item.title || '')
-    // 中英都切：连续字母数字成段，CJK 逐字（标题往往就是「Phase 1 新建 headers.ts」混排）
-    for (const w of title.toLowerCase().match(/[a-z0-9]{2,}|[\u4e00-\u9fff]/g) || []) words.add(w)
+/** 计划正文（任务事实源文件；不含 spec.md——spec 是背景，不参与打分与计数）。 */
+function planBodyOf(dir) {
+  const check = planCheckFileOf(dir)
+  if (!check) return ''
+  try {
+    return fs.readFileSync(path.join(dir, check.file), 'utf8')
+  } catch (_err) {
+    return ''
   }
+}
+
+/**
+ * 选计划目录：显式 slug 优先（必须存在），否则按「板内任务标题 + 本轮用户原话」与
+ * 计划任务表正文的**IDF 加权**词重叠挑最贴的一份。
+ *
+ * 0.12.0 R1：旧版逐字切中文 + 除以 token 总数，实测任何中文计划都拿 0.74–0.94，
+ * 阈值形同虚设，最后退化成「mtime 最新」。新版：
+ *  - token 用 2-gram/3-gram，不做单字（单字在任何中文计划里都命中）；
+ *  - 每个 token 按 df 加权（log(1+N/df)），只在少数计划里出现的词才有分辨力；
+ *  - 三态返回 hit / ambiguous / none，**歧义不回退 mtime**——宁可不喂也不喂错。
+ */
+function boardTokens(items, extraText) {
+  const words = new Set()
+  const add = (raw) => {
+    const title = String(raw || '')
+    if (!title) return
+    const lower = title.toLowerCase()
+    // ASCII 词：2+ 字母数字（slug 里的 - / _ 当分隔，不拼成一个大 token）
+    for (const w of lower.match(/[a-z0-9]{2,}/g) || []) words.add(w)
+    // 编号 token（task_0.1 / task-1.2 / t01 / p0）：板项与 task 表之间的强信号
+    for (const w of lower.match(/(?:task|t|p|phase)[-_ ]?\d+(?:[._-]\d+)*/g) || []) words.add(w)
+    // 版本/编号串（0.25.0-rc.1 / 1.15.5）：整体保留，拆散后没有分辨力
+    for (const w of lower.match(/\d+(?:[._-][a-z0-9]+)+/g) || []) words.add(w)
+    // CJK 连续段：2-gram + 3-gram。段短于 2 时整段保留（单字成段很罕见，如「图」）
+    for (const seg of lower.match(/[\u4e00-\u9fff]+/g) || []) {
+      if (seg.length < 2) {
+        words.add(seg)
+        continue
+      }
+      for (const n of [2, 3]) {
+        for (let i = 0; i + n <= seg.length; i += 1) words.add(seg.slice(i, i + n))
+      }
+    }
+  }
+  for (const item of Array.isArray(items) ? items : []) add(item && item.title)
+  add(extraText)
   return words
 }
 
+/** 单目录的等权命中率（导出给旧用例与排障用；pickPlanDir 内部走 IDF 版）。 */
 function planDirScore(dir, tokens) {
   if (!tokens || !tokens.size) return 0
-  let body = ''
-  try {
-    for (const f of PLAN_CHECK_FILES) {
-      const raw = fs.readFileSync(path.join(dir, f), 'utf8')
-      if (raw) { body = raw; break }
-    }
-  } catch (_err) {
-    return 0
-  }
-  if (!body) return 0
-  const lower = body.toLowerCase()
+  const lower = planBodyOf(dir).toLowerCase()
+  if (!lower) return 0
   let hit = 0
   for (const w of tokens) if (lower.includes(w)) hit += 1
   return hit / tokens.size
 }
 
-function pickPlanDir(cwd, preferredSlug, boardItems) {
+/** IDF 加权打分：score = Σ(w·hit)/Σw（只统计至少在一份计划里出现过的 token）。 */
+function scorePlanCandidates(list, tokens) {
+  const bodies = list.map((cand) => planBodyOf(cand.dir).toLowerCase())
+  const n = list.length
+  const df = new Map()
+  for (const t of tokens || []) {
+    let count = 0
+    for (const body of bodies) if (body.includes(t)) count += 1
+    if (count > 0) df.set(t, count)
+  }
+  let wsum = 0
+  const weights = []
+  for (const [t, d] of df) {
+    const w = Math.log(1 + n / d)
+    weights.push([t, w])
+    wsum += w
+  }
+  return list.map((cand, i) => {
+    if (wsum <= 0) return { cand, score: 0, hits: 0 }
+    let score = 0
+    let hits = 0
+    for (const [t, w] of weights) {
+      if (!bodies[i].includes(t)) continue
+      score += w
+      hits += 1
+    }
+    return { cand, score: score / wsum, hits }
+  })
+}
+
+// R1 阈值：绝对分 + 领先次名的差值。改完先跑 fixture 看真实值再定（见 test/plan-pick-regression.test.mjs）。
+const PLAN_PICK_MIN_SCORE = 0.45
+const PLAN_PICK_MIN_LEAD = 0.15
+
+function pickPlanDir(cwd, preferredSlug, boardItems, extraText) {
   const list = planDirCandidates(cwd)
-  if (!list.length) return null
+  if (!list.length) return { kind: 'none', candidates: [] }
   const want = String(preferredSlug || '').trim()
   if (want) {
     const hit = list.find((x) => x.slug === want)
-    if (hit) return hit
-    return null // 显式绑了但目录没了：宁可不喂，也不悄悄换成别的计划
+    // 显式绑了但目录没了：宁可不喂，也不悄悄换成别的计划
+    return hit ? { kind: 'hit', hit, bound: true, candidates: [] } : { kind: 'none', bound: true, candidates: [] }
   }
-  const tokens = boardTokens(boardItems)
-  if (tokens.size) {
-    let best = null
-    let bestScore = 0
-    for (const cand of list) {
-      const score = planDirScore(cand.dir, tokens)
-      if (score > bestScore) { bestScore = score; best = cand }
-    }
-    // 只有明显胜出（且不是零星撞词）才改写 mtime 默认：阈值 0.25 且严格大于次名
-    if (best && bestScore >= 0.25) {
-      const others = list.filter((x) => x !== best).map((x) => planDirScore(x.dir, tokens))
-      if (bestScore > Math.max(0, ...others)) return best
-    }
+  // 只有一个候选时不存在选错的可能：命中它，不为了打分把唯一计划也丢掉。
+  if (list.length === 1) return { kind: 'hit', hit: list[0], candidates: [] }
+  const tokens = boardTokens(boardItems, extraText)
+  const scored = scorePlanCandidates(list, tokens).sort((a, b) => b.score - a.score)
+  const top = scored[0]
+  const runner = scored[1]
+  const topScore = top ? top.score : 0
+  const lead = topScore - (runner ? runner.score : 0)
+  const candidates = scored
+    .filter((x) => x.score > 0)
+    .slice(0, 5)
+    .map((x) => ({ slug: x.cand.slug, score: Math.round(x.score * 1000) / 1000 }))
+  if (top && topScore >= PLAN_PICK_MIN_SCORE && lead >= PLAN_PICK_MIN_LEAD) {
+    return { kind: 'hit', hit: top.cand, candidates }
   }
-  return list[0]
+  return {
+    kind: 'ambiguous',
+    candidates: candidates.length ? candidates : list.slice(0, 5).map((x) => ({ slug: x.slug, score: 0 })),
+  }
 }
 
 function readCapped(file, maxBytes) {
@@ -1768,7 +2011,18 @@ const DEFAULT_CONFIG = {
     maxTasks: 40,
     rescanMs: 5000,
     echoBack: true,
+    // 0.12.0 R1/R5
+    autoBind: true,
+    boardProject: 'suggest', // off | suggest | auto
+    taskGate: true,
   },
+  // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
+  goalAuto: 'suggest', // off | suggest | arm
+  goalAutoOps: 120,
+  goalAutoMinItems: 3,
+  segmentOps: 90,
+  wrapUpCompact: 'off', // off | on
+  diagLog: 'on',
   // v0.6.0：会话归档。archiveRoot / archivePruneMs 是测试与运维 seam（不进设置卡）。
   archiveEnabled: true,
   archiveKeepVersions: 10,
@@ -1815,6 +2069,8 @@ const DEFAULT_CONFIG = {
     maxCallsPerTurn: 1,
     maxSlotChanges: 8, // 助手单次可改槽位数上限（护栏）
     autoApply: true,
+    // registered 模式的有序回退链（主路由之后的降级行）；direct/'' 不参与。
+    fallbacks: [],
   },
 }
 
@@ -1834,6 +2090,9 @@ function readVolatile(value, fallback) {
 
 export async function apply(ctx, config) {
   const cfg = Object.assign({}, DEFAULT_CONFIG, config && typeof config === 'object' ? config : {})
+  // plan 节是嵌套对象：宿主/设置页给的是整节，但单测与 cordis.patch 常常只给一两个
+  // 叶子。深一层的合并避免「只配 boardProject 就把 maxBytes 等默认值抹掉」。
+  if (isObject(cfg.plan)) cfg.plan = { ...DEFAULT_CONFIG.plan, ...cfg.plan }
   // observer 的每个叶子都是 volatile（设置页可改）：统一每次读取时解包。
   const observerRaw = config && typeof config === 'object' ? config.observer : undefined
   function observerNow() {
@@ -1955,6 +2214,8 @@ export async function apply(ctx, config) {
   const lastKickoffAt = new Map()
   const taskMap = new Map() // sessionId -> 时间引擎派生态
   const userTextMap = new Map()
+  // 0.12.0 R1：最近一条用户原话（不随 turn/start 清空）——计划打分要拿它当信号。
+  const lastPromptBySession = new Map()
   let doneList = []
   const live = { status: 'idle', steps: 0, startAt: 0, lastActivityAt: 0 }
   let unit
@@ -2082,6 +2343,11 @@ export async function apply(ctx, config) {
   }
 
   function persist(sessionId) {
+    const current = states.get(sessionId)
+    // 0.12.0 R2：所有写板路径都从这里落地，目标完成不变量挂在这一处才不会漏面。
+    if (current) {
+      try { enforceGoalComplete(current) } catch (_err) {}
+    }
     if (!unit) return writeChain
     const snapshot = clone(states.get(sessionId))
     writeChain = writeChain
@@ -2228,7 +2494,7 @@ export async function apply(ctx, config) {
       o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
     ]
     try {
-      const raw = await callAssistant({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a, sessionId: sid })
+      const { raw } = await callAssistantChain({ system: TODO_RECONCILE_SYSTEM, user: lines.join('\n'), a, sessionId: sid, phase: 'todo-reconcile' })
       const decision = parseReconcile(raw)
       if (!decision) throw new Error('reconcile-unparsable')
       if (decision.resolution === 'adopt-todo') {
@@ -2243,14 +2509,24 @@ export async function apply(ctx, config) {
       o.assistantError = ''
     } catch (err) {
       // 失败/超时/坏 JSON：两侧均不改，只记错误；观察块给漂移行。
-      o.assistantError = err instanceof Error ? err.message : String(err)
+      o.assistantError = err instanceof Error && err.code === 'all-unregistered'
+        ? 'provider-not-registered'
+        : (err instanceof Error ? err.message : String(err))
     }
   }
 
   // 通用助手传输：registered 走 llm.stream，direct 走 fetch；两条链路共用。
-  async function callAssistant({ system, user, a, sessionId }) {
+  // 0.12.1：任何失败（超时/abort/空响应/finish 非 stop/HTTP 错/解析抛错）都落一条
+  // 诊断日志——没有这层，调用方只能看到「调用失败（assistant-empty）」。
+  async function callAssistant({ system, user, a, sessionId, phase }) {
+    const startedAt = now()
+    const timeoutMs = Math.max(2000, Number(a.timeoutMs) || 20000)
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), Math.max(2000, Number(a.timeoutMs) || 20000))
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let raw = ''
+    let finishReason = ''
+    let httpStatus = 0
+    let httpBody = ''
     try {
       if (a.mode === 'registered') {
         // system 必须走 options.system；content 必须是 ContentBlock[]（0.1.7 契约回归）。
@@ -2262,14 +2538,18 @@ export async function apply(ctx, config) {
           signal: controller.signal,
           ...(sessionId ? { sessionId } : {}),
         })
-        let raw = ''
         for await (const chunk of stream) {
           if (controller.signal.aborted) break
           if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') raw += chunk.text
-          else if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind !== 'stop' && chunk.reason.kind !== 'max-tokens') {
-            throw new Error(`assistant finish: ${chunk.reason.kind}`)
+          else if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind) {
+            finishReason = String(chunk.reason.kind)
+            if (finishReason !== 'stop' && finishReason !== 'max-tokens') {
+              throw new Error(`assistant finish: ${finishReason}`)
+            }
           }
         }
+        // 超时先到：abort 会把 stream 打断，别把「没收到内容」误报成空响应。
+        if (controller.signal.aborted) throw new Error(`assistant-timeout: ${timeoutMs}ms 内未完成`)
         if (raw.trim() === '') throw new Error('assistant-empty')
         return raw
       }
@@ -2288,12 +2568,111 @@ export async function apply(ctx, config) {
         }),
         signal: controller.signal,
       })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
-      const body = await response.json()
-      return String(body?.choices?.[0]?.message?.content ?? '')
+      httpStatus = Number(response.status) || 0
+      if (!response.ok) {
+        try { httpBody = await response.text() } catch (_err) {}
+        throw new Error(`HTTP ${response.status}`)
+      }
+      let body = null
+      try {
+        body = await response.json()
+      } catch (err) {
+        try { httpBody = await response.clone().text() } catch (_err) {}
+        throw new Error(`assistant-bad-json: ${err instanceof Error ? err.message : String(err)}`)
+      }
+      raw = String(body?.choices?.[0]?.message?.content ?? '')
+      if (raw.trim() === '') throw new Error('assistant-empty')
+      return raw
+    } catch (err) {
+      writeDiag('assistant', {
+        phase: String(phase || 'assistant'),
+        sessionId: String(sessionId || ''),
+        route: diagRoute(a),
+        elapsedMs: Math.max(0, now() - startedAt),
+        aborted: controller.signal.aborted,
+        error: diagError(err),
+        httpStatus,
+        finishReason,
+        request: {
+          systemChars: String(system || '').length,
+          userChars: String(user || '').length,
+          userHead: diagClip(user, 800),
+        },
+        response: {
+          chars: raw.length,
+          head: diagClip(raw, 1200),
+          httpBody: diagClip(httpBody, 1200),
+        },
+      })
+      throw err
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /**
+   * 0.12.0：按链逐条尝试（每条各享全额 assistant.timeoutMs —— 超时计时器在
+   * callAssistant 内部，链层不再套第二个 deadline）。
+   * 目录可读时跳过未注册路由（省掉一次注定失败的等待）；全链都解析不到 →
+   * code='all-unregistered'，调用侧沿用既有的 'provider-not-registered' 文案。
+   * 全链传输失败 → code='chain-exhausted'，并落一条 assistant-chain 诊断。
+   * **格式解析失败不在这里切路由**：解析在调用侧，坏 JSON 照旧记 assistantError。
+   */
+  async function callAssistantChain({ system, user, a, sessionId, phase }) {
+    const chain = buildAssistantChain(a)
+    if (chain.length === 0) {
+      const error = new Error('assistant-unconfigured')
+      error.code = 'chain-empty'
+      throw error
+    }
+    const failures = []
+    const attempts = []
+    let skipped = 0
+    for (let i = 0; i < chain.length; i += 1) {
+      const route = chain[i]
+      const registration = route.direct === true
+        ? 'known'
+        : await assistantRegistration({ ...a, mode: 'registered', provider: route.provider, model: route.model })
+      if (registration === 'unknown') {
+        skipped += 1
+        failures.push(`${route.provider}/${route.model}：未在 Settings → 模型 注册（已跳过）`)
+        attempts.push({ index: i, provider: route.provider, model: route.model, skipped: true })
+        continue
+      }
+      const args = route.direct === true
+        ? { ...a, mode: 'direct', provider: '', model: route.model, baseUrl: route.baseUrl, apiKey: route.apiKey }
+        : { ...a, mode: 'registered', provider: route.provider, model: route.model }
+      try {
+        const raw = await callAssistant({ system, user, a: args, sessionId, phase })
+        return { raw, route, index: i, attempts }
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err)
+        failures.push(`${route.provider || '(direct)'}/${route.model}：${message}`)
+        attempts.push({ index: i, provider: route.provider, model: route.model, transport: message })
+      }
+    }
+    if (skipped === chain.length) {
+      const error = new Error(`assistant 路由链上没有一条已注册：${failures.join(' ｜ ')}`)
+      error.code = 'all-unregistered'
+      error.failures = failures
+      throw error
+    }
+    const diagFile = writeDiag('assistant-chain', {
+      phase: String(phase || 'assistant'),
+      sessionId: String(sessionId || ''),
+      chain: chain.map((r) => ({ provider: r.provider, model: r.model })),
+      attempts: attempts.slice(0, 12),
+      failures: failures.slice(0, 12),
+      request: {
+        systemChars: String(system || '').length,
+        userChars: String(user || '').length,
+      },
+    })
+    const where = diagFile ? `（诊断已写入 ${diagFile}）` : ''
+    const error = new Error(`assistant 路由链上没有一条给出响应：${failures.join(' ｜ ')}${where}`)
+    error.code = 'chain-exhausted'
+    error.failures = failures
+    throw error
   }
 
   function publicSnapshot(state) {
@@ -2335,9 +2714,13 @@ export async function apply(ctx, config) {
           baseUrl: String(a.baseUrl || ''),
           model: String(a.model || ''),
           hasApiKey: String(a.apiKey || '') !== '',
+          // 0.12.0 R6：目录可读时解析不到 provider/model → 'provider-not-registered'。
+          error: obsErrorOfLive() || null,
           authority: a.authority || 'both',
           minIntervalMs: Number(a.minIntervalMs) || 0,
           autoApply: a.autoApply !== false,
+          // 0.12.0：回退链条数（只追加；旧客户端忽略）。0 表示只有主路由。
+          fallbacks: (Array.isArray(a.fallbacks) ? a.fallbacks : []).length,
         }
       })(),
       serverTime: now(),
@@ -2571,9 +2954,13 @@ export async function apply(ctx, config) {
       }
     }
 
+    const wasGoalComplete = Boolean(working.goal && working.goal.phase === 'complete')
+    let goalReopened = false
     if (revisionChanged || (origin === 'agent' && ackUserRevision !== undefined)) {
       states.set(sessionId, working)
       await persist(sessionId)
+      // 0.12.0 R2：persist 里的 enforceGoalComplete 可能把 complete 回退成 active。
+      goalReopened = wasGoalComplete && Boolean(working.goal && working.goal.phase === 'active' && working.goal.reopenReason)
       // 锚点订阅：持久化后按 revision 去重推送（同一 revision 不重复）。
       if (revisionChanged) notifyAnchor(sessionId, working.revision)
       // 唯一写板入口：持久化之后调度 todo 镜像（200ms 去抖，off 时直接返回）。
@@ -2603,7 +2990,7 @@ export async function apply(ctx, config) {
         fields: record.fields.map((field) => field.field),
       }
     })
-    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified: notice === 'sent', noticeMerged: notice === 'merged' }
+    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified: notice === 'sent', noticeMerged: notice === 'merged', goalReopened }
   }
 
   // ==========================================================================
@@ -2633,8 +3020,48 @@ export async function apply(ctx, config) {
   }
 
   // 板是否全部完成（>0 项且全 done）——"检查"的真相源，避免猜消息身份。
+  // 0.12.0 R5：plan.taskGate（默认 on）——仅当本会话已绑定计划时，还要求 tasks.md
+  // 的未勾项为 0；不允许用「板全 done」掩盖 tasks 里的余项。未勾项若在板上是
+  // blocked 且 note 非空（明确放弃）也放行。spec.md 不参与判定。
   function goalBoardComplete(state) {
-    return state.items.length > 0 && state.items.every((item) => item.status === 'done')
+    if (state.items.length === 0) return false
+    const gateOn = cfg.plan.taskGate !== false && Boolean(state.planSlug)
+    // 板级终态：done；开了 task 门且有计划时，blocked + note 视为「明确放弃」也算终态
+    // （否则「余项全部 blocked 且有理由 → 放行」这条路永远走不通：blocked 会让板不全 done）。
+    const terminal = (item) => item.status === 'done' ||
+      (gateOn && item.status === 'blocked' && String(item.note || '').trim() !== '')
+    if (!state.items.every(terminal)) return false
+    if (!gateOn) return true
+    const plan = scanPlan(String(state.sessionId || ''))
+    if (!plan || !plan.counts || plan.counts.total === 0) return true
+    const unchecked = []
+    for (const phase of plan.phases) {
+      for (const task of phase.tasks) if (!task.checked) unchecked.push(task)
+    }
+    if (unchecked.length === 0) return true
+    return unchecked.every((task) => state.items.some((item) => {
+      if (item.status !== 'blocked') return false
+      if (!String(item.note || '').trim()) return false
+      return taskMatchesItem(task, item)
+    }))
+  }
+
+  /**
+   * 0.12.0 R2：目标完成不变量。goal=complete 之后板又被改出未完成项时，把目标回退
+   * 到 active/disarmed（不再自动续轮，但要能让用户看到「目标被板重新打开」）。
+   * 在唯一板持久化入口 persist() 里调用，覆盖 progress_update / HTTP / 侧边栏三面。
+   */
+  function enforceGoalComplete(state) {
+    if (!state || !isObject(state.goal)) return false
+    const g = state.goal
+    if (g.phase !== 'complete') return false
+    if (goalBoardComplete(state)) return false
+    g.phase = 'active'
+    g.activation = 'disarmed'
+    g.currentRound = 0
+    g.reopenReason = `board-reopened-at-${Math.trunc(Number(state.revision) || 0)}`
+    g.reopenedAt = now()
+    return true
   }
 
   async function saveGoal(sessionId) {
@@ -2759,7 +3186,20 @@ export async function apply(ctx, config) {
     if (status === 'complete') {
       const evidence = Array.isArray(report.evidence) ? report.evidence.filter((e) => typeof e === 'string' && e.trim()) : []
       if (evidence.length === 0) throw new Error('complete 必须提供至少一条证据 evidence')
-      if (!goalBoardComplete(state)) throw new Error('complete 被拒：进度板尚未全部完成（先更新板再报完成）')
+      if (!goalBoardComplete(state)) {
+        // 0.12.0 R5：区分「板没做完」与「板做完了但 tasks.md 还有余项」——后者才是
+        // 「计划面以 task 表为主导」要挡的假完成。
+        const boardAllDone = state.items.length > 0 && state.items.every((item) => item.status === 'done')
+        if (boardAllDone && state.planSlug) {
+          let pending = 0
+          try {
+            const plan = scanPlan(String(state.sessionId || ''))
+            pending = plan && plan.counts ? Number(plan.counts.pending) || 0 : 0
+          } catch (_err) {}
+          throw new Error(`complete 被拒：tasks.md 还有 ${pending} 项未勾（先将板项与 tasks 对齐，或把放弃的项标 blocked 并写 note）`)
+        }
+        throw new Error('complete 被拒：进度板尚未全部完成（先更新板再报完成）')
+      }
       g.phase = 'complete'
       g.activation = 'disarmed'
       g.currentRound = 0
@@ -2787,6 +3227,36 @@ export async function apply(ctx, config) {
     g.blockedReason = null
     await saveGoal(sessionId)
     return goalView(sessionId)
+  }
+
+  /**
+   * 0.12.0 R4：收段动作。顺序固定：
+   *   ① 落一版 reason='segment' 的归档（handoff 带 segmentSummary + segment 段序）；
+   *   ② wrapUpCompact=on 时调宿主 compaction.compactNow —— CCI 挂载时由它装配 digest，
+   *      未挂载/未暴露只记 'unavailable'，绝不阻塞（收段成功与否不取决于记忆整理）。
+   */
+  async function performWrapUp(sessionId, agent, segmentSummary) {
+    const o = obsOf(sessionId)
+    const summary = text(segmentSummary, 800) || ''
+    let archive = null
+    try {
+      archive = captureArchive(sessionId, 'segment', { segmentSummary: summary, ops: Number(o.turnCalls) || 0 })
+    } catch (_err) {}
+    let compaction = 'off'
+    if (String(cfg.wrapUpCompact || 'off') === 'on') {
+      compaction = 'unavailable'
+      try {
+        const svc = ctx.get('compaction')
+        if (svc && typeof svc.compactNow === 'function') {
+          const signal = typeof AbortController === 'function' ? new AbortController().signal : undefined
+          await svc.compactNow(agent, signal)
+          compaction = 'ok'
+        }
+      } catch (err) {
+        compaction = `error: ${err instanceof Error ? err.message : String(err)}`
+      }
+    }
+    return { archiveSeq: archive ? Math.trunc(Number(archive.seq) || 0) : 0, compaction, segmentSummary: summary }
   }
 
   function renderGoalViewText(view) {
@@ -2839,6 +3309,13 @@ export async function apply(ctx, config) {
       '</progress-board-snapshot>',
     ]
     if (oRoundDraftOf(sessionId)) parts.push('', `助手建议：${oRoundDraftOf(sessionId)}`)
+    // 0.12.0 R3：开轮先清段 + 段预算。两条都是硬规则，写在「继续推进」之前——
+    // 旧提示只要求「继续 + 全完成才 complete」，没有收口出口，长目标会无限堆任务。
+    parts.push('', '【开轮先清段】与 objective 无关、或连续 3 轮未更新、或已完成但未验证的板项，先标 blocked（current 写「移到下一段」）或移除；不许把上一段的旧任务带进新轮。')
+    const segmentOps = Math.trunc(Number(cfg.segmentOps) || 0)
+    if (segmentOps > 0) {
+      parts.push(`【段预算】本回合工具调用达到 ${segmentOps} 次就停止开新方向：把已推进项标 done 并写证据，写 3 行段摘要，然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'}) 收段。`)
+    }
     parts.push(
       '',
       '继续在**同一会话**朝目标推进：以当前工作区、工具结果与持久化状态为准，先核对进度板再行动；做出实质进展并验证。',
@@ -3063,11 +3540,45 @@ ${lines.join('\n')}
 </progress-board-user-edits>`
   }
 
+  /**
+   * 0.12.0 R5：plan.boardProject='auto' 时按未勾 task 直接建板（确定性投影）。
+   * 只在「命中计划 + 板为空」时动手；建完仍由 progress_update 增量维护。
+   * 返回 { created, total, truncated } 或 null。
+   */
+  function projectPlanBoard(sessionId, plan) {
+    const state = states.get(sessionId)
+    if (!state || state.items.length > 0 || !plan) return null
+    const pending = []
+    for (const phase of plan.phases || []) {
+      for (const task of phase.tasks || []) if (!task.checked) pending.push(task)
+    }
+    if (!pending.length) return null
+    const picked = pending.slice(0, MAX_CHANGES)
+    const changes = picked.map((task, index) => ({
+      title: `${task.id || task.key} ${task.text}`.trim().slice(0, MAX_TITLE),
+      status: index === 0 ? 'doing' : 'todo',
+      current: index === 0 ? '按 tasks.md 逐条展开，正在做第一项' : '',
+    }))
+    // applyChanges 在第一个 await 之前就把 states 写好了，所以这里不 await 也能保证
+    // 本次请求的 kickoff 文案与下一次看板一致；失败静默（下回合还有机会）。
+    void applyChanges({ sessionId, changes, origin: 'plan' }).catch(() => {})
+    return { created: changes.length, total: pending.length, truncated: pending.length > changes.length }
+  }
+
   function kickoffContext(sessionId) {
     // 走 ensureState 而不是 states.get：模型请求可能早于面板轮询，冷启动回灌必须在这里也能发生，
     // 否则重启后第一轮模型看到的是「板为空」——正是 0.6.2 要修的那个假象。
     const state = ensureState(sessionId)
     if (state.enabled !== true) return ''
+    const o = obsOf(sessionId)
+    // 0.12.0 R3：超长回合的一次性 goal 建议（计数触发，注入后清掉，不重复）。
+    if (o.goalSuggest) {
+      const suggest = o.goalSuggest
+      o.goalSuggest = null
+      return `<progress-board-kickoff>
+⚠ 本回合已 ${suggest.calls} 次工具调用（≥${cfg.goalAutoOps} 阈值），板上有 ${suggest.items} 项在推。建议用 /progress-goal <objective> 改成目标驱动续轮：先把当前段收口（已推进项标 done + 证据，无关项标 blocked），再开下一轮。若任务本来就快结束，忽略本条即可。
+</progress-board-kickoff>`
+    }
     // v0.6.2：接续板优先于「当前为空」——冷启动回灌过的板必须先对账，绝不从 0 重建。
     const restored = state && isObject(state.restoredFrom) ? state.restoredFrom : null
     if (restored && state.items.length > 0 && !restoredNudged.has(sessionId)) {
@@ -3079,9 +3590,58 @@ ${lines.join('\n')}
 </progress-board-kickoff>`
     }
     if (!state || state.items.length === 0) {
-      return `<progress-board-kickoff>
-进度板已启用但当前为空。本回合的第一个工具调用必须是 progress_update：先建立 2–5 个扁平任务（第一项设为 doing，current 写正在做什么），然后再调用其他工具或开始实现。
+      // 0.12.0 R1/R5：空板的三路文案——命中计划就要求「读 tasks.md 逐条搬家」，
+      // 歧义就给候选并要求显式绑定，都没有才退回旧的「2–5 条扁平任务」。
+      const plan = scanPlan(sessionId)
+      const hint = planHintOf(sessionId)
+      if (plan && plan.counts.pending > 0 && cfg.plan.boardProject !== 'off') {
+        const drifted = cfg.plan.boardProject !== 'off'
+        if (drifted && cfg.plan.boardProject === 'auto') {
+          const projected = projectPlanBoard(sessionId, plan)
+          if (projected) {
+            return `<progress-board-kickoff>
+进度板为空，已按 .agents/plans/${plan.slug}/tasks.md 的未勾 task 预建 ${projected.created} 项（共 ${projected.total} 项未完${projected.truncated ? `，超出单次上限只建前 ${projected.created} 项` : ''}，标题保留 task 编号，首项 doing）。先读一次板面快照确认，再增量维护；不要从 0 重建、不要改写 task 标题，spec.md 只作背景。
 </progress-board-kickoff>`
+          }
+        }
+        return `<progress-board-kickoff>
+进度板当前为空。本回合第一个工具调用仍是 progress_update，但内容必须来自 .agents/plans/${plan.slug}/tasks.md：逐个未勾 task 原样搬成板项（标题保留 task 编号，按 Phase 顺序，共 ${plan.counts.pending} 项），不新增、不合并、不改写；spec.md 只作背景。
+</progress-board-kickoff>`
+      }
+      const candidates = hint && hint.kind === 'ambiguous' && hint.candidates.length
+        ? `检测到 ${hint.candidates.length} 份候选计划（${hint.candidates.slice(0, 5).map((x) => x.slug).join('、')}），但从本条消息分辨不出属于哪份——先不要按计划展开；需要时用 /progress plan <slug> 显式绑定。`
+        : ''
+      return `<progress-board-kickoff>
+进度板已启用但当前为空。本回合的第一个工具调用必须是 progress_update：先建立 2–5 个扁平任务（第一项设为 doing，current 写正在做什么），然后再调用其他工具或开始实现。${candidates ? '\n' + candidates : ''}
+</progress-board-kickoff>`
+    }
+    // 0.12.0 R2：非 goal 会话的收尾核对——上一回合 completed 但板还有余项时，
+    // 下一回合请求先要一次裁决（blocked + 理由 / 先标 done），每回合至多一次。
+    const end = o.lastTurnEnd
+    if (end && state.goal.phase === 'idle' && end.pending > 0 && end.nudgedTurn !== end.turn) {
+      end.nudgedTurn = end.turn
+      const doing = Array.isArray(end.doingTitles) && end.doingTitles.length ? `（doing：${end.doingTitles.join('、')}）` : ''
+      return `<progress-board-kickoff>
+上一回合结束时板还有 ${end.pending} 项未完成${doing}。若已放弃请标 blocked 并写理由；若已完成请先标 done 再结束。
+</progress-board-kickoff>`
+    }
+    // 0.12.0 R5：非空板的漂移提示（每 60s 至多一次；off 时不提示）。
+    if (cfg.plan.boardProject !== 'off') {
+      const drift = planDriftOf(sessionId)
+      if (drift && !drift.aligned) {
+        const at = now()
+        const last = lastKickoffAt.get(sessionId) ?? 0
+        if (at - last >= KICKOFF_COOLDOWN_MS) {
+          lastKickoffAt.set(sessionId, at)
+          const bits = []
+          if (drift.missing.length) bits.push(`缺 ${drift.missing.length} 项（${drift.missing.slice(0, 5).join('、')}）`)
+          if (drift.extra.length) bits.push(`多 ${drift.extra.length} 项`)
+          if (drift.doneMismatch.length) bits.push(`完成态不符 ${drift.doneMismatch.length} 项（${drift.doneMismatch.slice(0, 5).join('、')}）`)
+          return `<progress-board-kickoff>
+板与 tasks.md 未对齐：${bits.join('、')}。先补齐/移除再继续；不要用新任务掩盖缺口。
+</progress-board-kickoff>`
+        }
+      }
     }
     // 板走完计划是更新静默停下的地方：空板之外，全完成或超 10 分钟没更新都再推一次。
     const allDone = state.items.every((item) => item.status === 'done')
@@ -3120,6 +3680,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         // v0.7.0 R4：重大变更提醒的去重位。turnSeq 每个用户回合 +1，noticeTurn 记
         // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
         turnSeq: 0, noticeTurn: -1, noticeRev: 0, lastNoticeAt: 0, noticeTier: '',
+        // 0.12.0 R3/R2：本回合工具调用计数、上一回合收尾事实、一次性 goal 建议。
+        turnCalls: 0, lastTurnCalls: 0, lastTurnEnd: null, goalSuggest: null,
         // v0.7.0 R1/R2：下载事实态。都是单值（非环）：长会话下 observers 不随事件数增长。
         lastDownload: null, lastResult: null, downloadGuess: null }
       observers.set(sid, o)
@@ -3165,11 +3727,43 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return head + (gloss ? ' ' + gloss : '') + tail
   }
 
+  /**
+   * 0.12.0 R3：回合操作量触达阈值时给一次 goal 建议（或 arm 直接开插件目标）。
+   * 触发条件：goalAuto≠off、本回合调用数正好等于阈值（只触发一次）、无目标、
+   * 板上至少有 goalAutoMinItems 项（一两个小任务不值得开续轮）。
+   */
+  function maybeSuggestGoal(sid, o) {
+    const mode = String(cfg.goalAuto || 'off')
+    if (mode === 'off') return
+    const threshold = Math.trunc(Number(cfg.goalAutoOps) || 0)
+    if (threshold <= 0 || Number(o.turnCalls) !== threshold) return
+    const state = states.get(sid)
+    if (!state || state.goal.phase !== 'idle') return
+    if (state.items.length < Math.max(1, Number(cfg.goalAutoMinItems) || 3)) return
+    // arm 也让路官方 goal：官方目标 active 时不抢续轮。
+    try {
+      const agent = agentOfSession.get(sid)
+      const official = agent ? ctx.get('goals')?.get?.(agent) : null
+      if (official && official.phase === 'active') return
+    } catch (_err) {}
+    if (mode === 'arm') {
+      const seed = state.items.find((item) => item.status === 'doing') || state.items[0]
+      const objective = String((seed && seed.title) || state.taskTitle || '').slice(0, 600) || '推进当前任务'
+      void createGoal(sid, objective).catch(() => {})
+      return
+    }
+    o.goalSuggest = { calls: o.turnCalls, items: state.items.length, at: now() }
+  }
+
   function recordTool(sid, data) {
     const d = data || {}
     if (typeof d.name !== 'string' || !d.name) return
     const o = obsOf(sid)
     const at = now()
+    // 0.12.0 R3：本回合工具调用计数（tool/call 与 PTC 终态 dispatch 各算一次）——
+    // 「回合操作量」是 goal 建议与段预算的唯一触发面。
+    o.turnCalls = (Number(o.turnCalls) || 0) + 1
+    maybeSuggestGoal(sid, o)
     const brief = briefArgs(d.arguments)
     // R5 层 1：规则表出人话（开关关掉时完全不算，o.tools 里就不会出现 gloss）。
     const gloss = cfg.toolGloss.enabled ? describeToolStep(d.name, d.arguments, cfg.toolGloss.maxLen) : ''
@@ -3369,6 +3963,41 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return false
   }
 
+  /**
+   * 0.12.0 R6：registered 模式下「看着配好、实际调不通」的前移校验。
+   * 返回 'skipped'（非 registered/空值）、'known'、'unknown'（目录里解析不到）、
+   * 'unknown-dir'（宿主没给目录/目录为空 → 不判死，避免误杀第三方适配器）。
+   * 只在目录可读时下结论，与设置面「目录不可用不判未注册」同一口径。
+   */
+  async function assistantRegistration(a) {
+    if (!a || a.mode !== 'registered') return 'skipped'
+    const provider = String(a.provider || '').trim()
+    const model = String(a.model || '').trim()
+    if (!provider || !model) return 'skipped'
+    if (!llm || typeof llm.listProviders !== 'function') return 'unknown-dir'
+    let providers = []
+    try {
+      providers = await catalogProviders()
+    } catch (_err) {
+      return 'unknown-dir'
+    }
+    if (!Array.isArray(providers) || providers.length === 0) return 'unknown-dir'
+    if (!providers.some((p) => p.id === provider)) return 'unknown'
+    const entry = await catalogModels(provider)
+    // 该家不供清单（第三方适配器常见）：只能校验 provider，别把 model 判死。
+    if (!entry || !entry.available || !Array.isArray(entry.models) || entry.models.length === 0) return 'known'
+    return entry.models.some((m) => m.id === model) ? 'known' : 'unknown'
+  }
+
+  /** 快照里的助手块：把「注册校验失败」作为独立字段回显（只追加，旧客户端忽略）。 */
+  function obsErrorOfLive() {
+    // 任一在场会话记下的 provider-not-registered 都值得回显（单值足够，避免扫全表）。
+    for (const o of observers.values()) {
+      if (o && o.assistantError === 'provider-not-registered') return o.assistantError
+    }
+    return ''
+  }
+
   // 从模型回复里抠出唯一 JSON 对象（容忍 ```json 围栏与前后废话）。
   function parseProposal(raw) {
     const text = String(raw || '').trim().replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()
@@ -3444,6 +4073,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const a = liveAssistant()
     if (!assistantReady() || !boardHasWork(sid)) return
     const o = obsOf(sid)
+    // 0.12.0：注册校验下沉到链层（buildAssistantChain + callAssistantChain 逐条判），
+    // 这里不再单独早退——否则配了回退链也永远走不到第二条。
     if (!modelIsLate(sid, at) && o.stepsSinceBoard < cfg.observer.maxIdleSteps) return
     if (at - o.lastAssistantAt < Number(a.minIntervalMs || 0)) return
     if (o.assistantCalls >= Number(a.maxCallsPerTurn || 1)) return
@@ -3464,7 +4095,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // plan 文档是**助手细化板的主原料**：用户明确要求让任务管理 LLM 读 spec/tasks/checklist。
     if (planText) lines.push(planText)
     try {
-      const raw = await callAssistant({ system: ASSISTANT_SYSTEM, user: lines.join('\n'), a, sessionId: sid })
+      const { raw } = await callAssistantChain({ system: ASSISTANT_SYSTEM, user: lines.join('\n'), a, sessionId: sid, phase: 'assistant-review' })
       const proposal = parseProposal(raw)
       if (!proposal) throw new Error('proposal-unparsable')
       o.assistantError = ''
@@ -3477,7 +4108,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         if (g.count > 0) await applyChanges({ sessionId: sid, changes: g.changes, origin: 'assistant', ackUserRevision: g.ackUserRevision })
       }
     } catch (err) {
-      o.assistantError = err instanceof Error ? err.message : String(err)
+      // 全链都解析不到 → 沿用既有的「未注册」点名；其余（含 chain-exhausted 的逐条
+      // 原因汇总）按原样进 assistantError。坏 JSON 不走这里，仍记 proposal-unparsable。
+      o.assistantError = err instanceof Error && err.code === 'all-unregistered'
+        ? 'provider-not-registered'
+        : (err instanceof Error ? err.message : String(err))
     }
   }
 
@@ -3917,9 +4552,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // 耗尽也切下一条。全链失败才 502，并把每条路由的失败原因汇总回去——
     // 「哪条路由为什么不行」是用户唯一能据此改配置的信号。
     const basePrompt = lines.join('\n')
+    const opsStartedAt = now()
     let proposal = null
     let served = null
     const failures = []
+    const attemptsLog = []
     for (let i = choice.index; i < choice.chain.length; i += 1) {
       const route = choice.chain[i]
       const a = { ...choice.args, provider: route.provider, model: route.model }
@@ -3930,7 +4567,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         attempts += 1
         let raw
         try {
-          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a, sessionId })
+          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a, sessionId, phase: `ops-${op}` })
         } catch (err) {
           transport = err instanceof Error ? err.message : String(err)
           break
@@ -3947,9 +4584,35 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }
       if (proposal) break
       failures.push(`${route.provider}/${route.model}：${transport ? `调用失败（${transport}）` : (reject || []).join('；')}`)
+      attemptsLog.push({
+        index: i,
+        provider: route.provider,
+        model: route.model,
+        attempts,
+        transport: transport || '',
+        reject: Array.isArray(reject) ? reject.slice(0, 6) : [],
+      })
     }
     if (!proposal) {
-      const error = new Error(`ops 路由链上没有一条给出可用输出：${failures.join(' ｜ ')}`)
+      // 0.12.1：整条链全挂时把「哪条路由、第几次、什么错、原始请求」一次写清，
+      // 单条 callAssistant 的 assistant-*.jsonl 只有传输层现场，这里是链级现场。
+      const diagFile = writeDiag('ops-chain', {
+        sessionId,
+        op,
+        elapsedMs: Math.max(0, now() - opsStartedAt),
+        chain: choice.chain.map((r) => ({ provider: r.provider, model: r.model })),
+        fromIndex: choice.index,
+        attempts: attemptsLog,
+        failures: failures.slice(0, 12),
+        request: {
+          systemChars: String(system || '').length,
+          userChars: String(basePrompt || '').length,
+          userHead: diagClip(basePrompt, 1200),
+        },
+      })
+      // 错误文案直接带上日志路径：用户下次贴「调用失败」时就能把现场一起带回来。
+      const where = diagFile ? `（诊断已写入 ${diagFile}）` : ''
+      const error = new Error(`ops 路由链上没有一条给出可用输出：${failures.join(' ｜ ')}${where}`)
       error.statusCode = 502
       throw error
     }
@@ -3993,9 +4656,16 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   // ==========================================================================
 
   const planCache = new Map() // sessionId → { stamp, slug, at, data }
+  // 0.12.0 R1：计划选择的三态结果（hit/ambiguous/none）。歧义时 kickoff / 观察块
+  // 要能说出「候选是哪几份」，所以命中与未命中都记一笔（单值，不随事件增长）。
+  const planHintBySession = new Map() // sessionId → { at, kind, slug, candidates }
   // session/event 里拿到的 cwd 缓存：事件流的 session 对象一定带顶层 cwd，比
   // agent.session 可靠（后者在测试基座/旧宿主上可能没有 cwd，甚至拿不到 agent）。
   const cwdBySession = new Map()
+
+  function planHintOf(sid) {
+    return planHintBySession.get(sid) || null
+  }
 
   /** 扫描并缓存当前会话的 plan 文档。cwd 拿不到时返回 null（不猜 process.cwd()）。 */
   function scanPlan(sid, preferredOverride) {
@@ -4009,10 +4679,19 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!cwd) return null
     const state = states.get(sid)
     const preferred = String(preferredOverride || '') || (state ? String(state.planSlug || '') : '')
-    const hit = pickPlanDir(cwd, preferred, state ? state.items : null)
-    if (!hit) {
+    // 用户原话也是「这板属于哪份计划」的强信号（findings §2.3：会话简直是计划名的原文）。
+    const picked = pickPlanDir(cwd, preferred, state ? state.items : null, lastPromptBySession.get(sid) || '')
+    if (picked.kind !== 'hit') {
       planCache.delete(sid)
+      planHintBySession.set(sid, { at: now(), kind: picked.kind, slug: '', candidates: picked.candidates || [] })
       return null
+    }
+    const hit = picked.hit
+    planHintBySession.set(sid, { at: now(), kind: 'hit', slug: hit.slug, candidates: picked.candidates || [] })
+    // 自动绑定：命中且板为空、且此前没有显式绑定 → 写一次 planSlug，后续回合走 preferred。
+    if (!preferred && state && cfg.plan.autoBind !== false && !state.planSlug && state.items.length === 0) {
+      state.planSlug = hit.slug
+      void persist(sid)
     }
     const at = now()
     const cached = planCache.get(sid)
@@ -4020,15 +4699,17 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (cached && cached.stamp === hit.stamp && cached.slug === hit.slug && at - cached.at < rescanMs) return cached.data
 
     const maxBytes = Math.max(4096, Number(cfg.plan.maxBytes) || 48 * 1024)
-    const checkFile = PLAN_CHECK_FILES.find((f) => planFileStamp(path.join(hit.dir, f)))
-    const markdown = checkFile ? readCapped(path.join(hit.dir, checkFile), maxBytes) : ''
+    // 单源：tasks.md 存在就只读它；checklist.md 只在没有 tasks.md 时兜底。
+    const check = planCheckFileOf(hit.dir)
+    const markdown = check ? readCapped(path.join(hit.dir, check.file), maxBytes) : ''
     const parsed = parseChecklistMarkdown(markdown)
     const specRaw = readCapped(path.join(hit.dir, 'spec.md'), maxBytes)
     const data = {
       slug: hit.slug,
       dir: hit.dir,
-      file: checkFile || '',
-      truncated: Boolean(checkFile) && markdown.length >= maxBytes,
+      file: check ? check.file : '',
+      source: check ? check.source : '',
+      truncated: Boolean(check) && markdown.length >= maxBytes,
       phases: parsed.phases.filter((p) => p.title || p.tasks.length),
       counts: parsed.counts,
       spec: parseSpecOutline(specRaw),
@@ -4037,12 +4718,29 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return data
   }
 
+  /** 板 ↔ tasks.md 漂移（planSync≠off 且计划已命中时才算；否则 null）。 */
+  function planDriftOf(sid) {
+    const state = states.get(sid)
+    const plan = scanPlan(sid)
+    if (!state || !plan || plan.counts.total === 0) return null
+    return buildPlanDrift(state, plan)
+  }
+
   /** 助手输入里的 <plan> 段：勾选计数 + 各 Phase 进度 + 未完项 + spec 大纲。 */
   function planBrief(sid) {
     const p = scanPlan(sid)
-    if (!p || p.counts.total === 0) return ''
-    const lines = [`<plan slug="${p.slug}" file="${p.file}">`]
+    if (!p || p.counts.total === 0) {
+      // 0.12.0：歧义时如实说「没喂」和候选，助手不会误以为「没有计划」。
+      const hint = planHintOf(sid)
+      if (hint && hint.kind === 'ambiguous' && hint.candidates.length) {
+        return `<plan source="ambiguous">未喂计划：有 ${hint.candidates.length} 份候选但任务表述分辨不出（${hint.candidates.map((x) => x.slug).join(' / ')}）。用 /progress plan <slug> 显式绑定。</plan>`
+      }
+      return ''
+    }
+    const drift = buildPlanDrift(states.get(sid), p)
+    const lines = [`<plan slug="${p.slug}" file="${p.file}" source="${p.source || 'plan'}">`]
     lines.push(`勾选：${p.counts.done}/${p.counts.total}（${p.counts.pending} 未完成）${p.truncated ? '（文件已截断，仅前 48KB）' : ''}`)
+    if (!drift.aligned) lines.push(`板漂移：缺 ${drift.missing.length} / 多 ${drift.extra.length} / 完成态不符 ${drift.doneMismatch.length}`)
     for (const phase of p.phases.slice(0, 8)) {
       if (!phase.title) continue
       const total = phase.tasks.length
@@ -4068,10 +4766,19 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   /** 观察块的一行摘要（给主模型看，不占助手配额）。 */
   function planLine(sid) {
     const p = scanPlan(sid)
-    if (!p || p.counts.total === 0) return ''
+    if (!p || p.counts.total === 0) {
+      // 歧义不是静默：把候选压成一行，避免模型以为「这仓没有计划」。
+      const hint = planHintOf(sid)
+      if (hint && hint.kind === 'ambiguous' && hint.candidates.length) {
+        return `[plan] 未绑定：${hint.candidates.slice(0, 3).map((x) => x.slug).join(' / ')}（候选过多，未猜）`
+      }
+      return ''
+    }
     const doing = p.phases.find((ph) => ph.tasks.some((t) => !t.checked))
     const phase = doing && doing.title ? `，当前 ${doing.title}` : ''
-    return `[plan] ${p.slug}：勾选 ${p.counts.done}/${p.counts.total}${phase}${p.truncated ? '（已截断）' : ''}`
+    const drift = buildPlanDrift(states.get(sid), p)
+    const driftText = drift.aligned ? '' : ` · 缺${drift.missing.length}/多${drift.extra.length}`
+    return `[plan] ${p.slug}：勾选 ${p.counts.done}/${p.counts.total}${phase}${driftText}${p.truncated ? '（已截断）' : ''}`
   }
 
   /**
@@ -4089,7 +4796,21 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!data || !data.counts || data.counts.total === 0) {
       // 原因分开报：计划面被关掉与点名落空是两件不同的事，文案不能混为一谈。
       const gated = String(cfg.planSync || 'off') === 'off'
-      return { block: '', meta: asked ? { asked, ok: false, reason: gated ? 'disabled' : 'not-found' } : null }
+      const hint = planHintOf(sid)
+      const ambiguous = Boolean(hint && hint.kind === 'ambiguous')
+      return {
+        block: '',
+        // 没有点名、也没有歧义时保持旧行为（meta=null），别给客户端加无意义的对象。
+        meta: asked || ambiguous
+          ? {
+            asked,
+            ok: false,
+            reason: gated ? 'disabled' : (ambiguous ? 'ambiguous' : 'not-found'),
+            ambiguous,
+            candidates: hint && Array.isArray(hint.candidates) ? hint.candidates.slice(0, 5) : [],
+          }
+          : null,
+      }
     }
     const lines = [`<plan slug="${data.slug}" file="${data.file}">`]
     lines.push(`勾选：${data.counts.done}/${data.counts.total}（${data.counts.pending} 项未完成）${data.truncated ? '（原文超限已截断）' : ''}`)
@@ -4119,6 +4840,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         ok: true,
         slug: data.slug,
         file: data.file,
+        source: data.source || '',
         done: data.counts.done,
         total: data.counts.total,
         pending: data.counts.pending,
@@ -4161,12 +4883,25 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     for (const item of doneItems) {
       const title = String(item.title || '').trim()
       if (!title) continue
-      // 命中规则：行仍未被勾选，且正文包含板项标题。不命中就跳过（不猜 id 前缀）。
+      // 0.12.0 R5：id 优先（板项标题带 task_x.y / t01 时按 id 命中，标题被改写也能回勾），
+      // 其次才退回标题子串。行仍未被勾选是硬前提，用户改过的行绝不动。
+      const normTitle = title.toLowerCase()
       let target = -1
-      for (let i = 0; i < lines.length; i += 1) {
-        const m = lines[i].match(TASK_RE)
-        if (!m || String(m[2]).toLowerCase() === 'x') continue
-        if (String(m[3] || '').includes(title)) { target = i; break }
+      for (const phase of p.phases) {
+        for (const task of phase.tasks) {
+          if (task.checked || !task.id) continue
+          if (!normTitle.includes(task.id.toLowerCase())) continue
+          target = task.line - 1
+          break
+        }
+        if (target >= 0) break
+      }
+      if (target < 0) {
+        for (let i = 0; i < lines.length; i += 1) {
+          const m = lines[i].match(TASK_RE)
+          if (!m || String(m[2]).toLowerCase() === 'x') continue
+          if (String(m[3] || '').includes(title)) { target = i; break }
+        }
       }
       if (target < 0) continue
       const key = `${sid}:${p.slug}:${target}:${title.slice(0, 40)}`
@@ -4229,12 +4964,22 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       lines.push(`[官方todo] 完成 ${t.todoDone}/${t.todoTotal}${titles ? '，未完：' + titles : ''}`)
       // 机械对比（算术，非语义）：两套清单完成数漂移 → 让模型自己核对
       const boardDone = state.items.filter((item) => item.status === 'done').length
+      const mirror = todoMirrorOf(state)
       if (t.todoDone !== boardDone) {
         // 旧对比行保留（既有 observer 用例断言逐字匹配），新漂移行按 spec 追加。
         lines.push(`对比：官方 todo 完成 ${t.todoDone}/${t.todoTotal} · 板完成 ${boardDone}/${state.items.length}（进度不一致，核对后修正一处）`)
-        lines.push(`[todo 漂移] 官方 ${t.todoDone}/${t.todoTotal} · 板 ${boardDone}/${state.items.length}（待裁决）`)
+        // 0.12.0：镜像在途窗口（默认 15s）内不制造假漂移——本会话实测 23:46:35 写板、
+        // 23:46:43 宿主的 todo/write 才回灌；那 8 秒里官方 todo 还是上一次的旧值，
+        // 板与 todo 必然不一致，是时序不是错误。判据：镜像写入晚于最近一次官方 todo
+        // 事件（说明宿主还没把我们的镜像回灌），且仍在 15s 窗口内。
+        const inflightMs = 15000
+        const mirrorInFlight = Boolean(
+          mirror && Number(mirror.at) > 0 &&
+          Number(mirror.at) > Number(t.todoAt || 0) &&
+          now() - Number(mirror.at) < inflightMs,
+        )
+        if (!mirrorInFlight) lines.push(`[todo 漂移] 官方 ${t.todoDone}/${t.todoTotal} · 板 ${boardDone}/${state.items.length}（待裁决）`)
       }
-      const mirror = todoMirrorOf(state)
       if (mirror && !mirror.unsupported) lines.push(`[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count} 条`)
     }
     if (!lean) {
@@ -4261,7 +5006,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }
       if (o.assistantNote) lines.push(`助手审查：${o.assistantNote}`)
       if (o.roundDraft) lines.push(`助手轮次草案（仅供参考）：${o.roundDraft}`)
-      if (o.assistantError) lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
+      if (o.assistantError === 'provider-not-registered') {
+        const la = liveAssistant()
+        lines.push(`助手未生效：${String(la.provider || '')}/${String(la.model || '')} 未在 Settings → 模型 注册（到设置里改一家或换模型；仅影响审查建议，不阻断主流程）`)
+      } else if (o.assistantError) {
+        lines.push(`助手审查失败：${o.assistantError}（仅影响审查建议，不阻断主流程）`)
+      }
       const planRow = planLine(sid)
       if (planRow) lines.push(planRow)
       // R5 层 3：静态叙述纪律（只提一行、不逐条 pre-step 注入，softNarrate:false 可关）。
@@ -4830,6 +5580,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             .filter(Boolean)
             .slice(0, 8)
           tk.lastActivityAt = now()
+          // 0.12.0：镜像在途判定的时间戳（观察块的 [todo 漂移] 15s 窗口用）
+          tk.todoAt = now()
           // 回环识别：自家镜像写入（hash 命中）只更新 ETA 原料，不触发裁决。
           const mirror = todoMirrorOf(states.get(sid))
           const incomingHash = hashTodos(todos)
@@ -4846,6 +5598,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           const t = textOf(d)
           if (t) {
             userTextMap.set(sid, t)
+            lastPromptBySession.set(sid, t.slice(0, 600))
             const task = taskMap.get(sid)
             if (task && task.active) {
               markLineage(task, session)
@@ -4866,6 +5619,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }
       if (type === 'turn/start') {
         reconcileCallsThisTurn.set(sid, 0)
+        // 0.12.0 R3：新回合从 0 计工具调用（上一回合的值留在 lastTurnCalls）。
+        obsOf(sid).turnCalls = 0
         const task = taskOf(sid)
         markLineage(task, session)
         const pendingText = userTextMap.get(sid) || ''
@@ -4923,6 +5678,24 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         return
       }
       if (type === 'turn/end') {
+        // 0.12.0 R2/R3：收尾事实（未完成项 / doing 标题 / 本回合调用数）留给下一次
+        // 模型请求做一次可见核对——插件没有 turn 阻断权，注入是唯一不越权的面。
+        try {
+          const st = states.get(sid)
+          if (st) {
+            const ob = obsOf(sid)
+            const pendingItems = st.items.filter((item) => item.status !== 'done')
+            ob.lastTurnCalls = Number(ob.turnCalls) || 0
+            ob.lastTurnEnd = {
+              turn: Number(ob.turnSeq) || 0,
+              calls: ob.lastTurnCalls,
+              done: st.items.length - pendingItems.length,
+              pending: pendingItems.length,
+              doingTitles: pendingItems.filter((item) => item.status === 'doing').map((item) => String(item.title || '')).slice(0, 3),
+              nudgedTurn: ob.lastTurnEnd ? Number(ob.lastTurnEnd.nudgedTurn) : -1,
+            }
+          }
+        } catch (_err) {}
         const task = taskOf(sid)
         if (task.active) {
           task.open = false
@@ -5000,6 +5773,115 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   function archiveDirOf(sessionId) {
     const home = archiveHomeDir()
     return home ? archiveDir(home, String(sessionId || '')) : null
+  }
+
+  // ==========================================================================
+  // C1b. 0.12.1：辅助/ops LLM 失败诊断日志（JSONL，按天分文件 + 4MB 轮转）
+  //   用户实测：ops 路由链全挂时只剩一句「调用失败（This operation was aborted）｜
+  //   （assistant-empty）」，没有日志就不知道是超时、空响应、还是适配器崩了。
+  //   记录面：路由（provider/model/host，不含 key）、耗时、abort、HTTP 状态、
+  //   finish reason、请求摘要、原始响应头尾（空响应时最关键）。
+  //   测试进程默认不落盘（不污染真实 $DSH_HOME）；用例显式传 config.diagRoot。
+  // ==========================================================================
+  const DIAG_MAX_BYTES = 4 * 1024 * 1024
+  const DIAG_KEEP_FILES = 3
+
+  function diagRootDir() {
+    const raw = config && typeof config === 'object' ? config.diagRoot : undefined
+    if (typeof raw === 'string' && raw.trim()) return raw.trim()
+    if (process.env.NODE_TEST_CONTEXT) return null
+    return process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
+  }
+
+  function diagDirOf() {
+    const home = diagRootDir()
+    return home ? path.join(home, 'progress-union-diag') : null
+  }
+
+  function rotateDiagFile(file) {
+    try {
+      const st = fs.statSync(file)
+      if (!st.isFile() || st.size < DIAG_MAX_BYTES) return
+      for (let i = DIAG_KEEP_FILES - 1; i >= 1; i -= 1) {
+        const from = `${file}.${i}`
+        if (fs.existsSync(from)) fs.renameSync(from, `${file}.${i + 1}`)
+      }
+      fs.renameSync(file, `${file}.1`)
+    } catch (_err) {}
+  }
+
+  /** 截断成日志里可读的摘要（保留头尾，长度差写进括号，避免静默丢失）。 */
+  function diagClip(value, max) {
+    const raw = typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))
+    if (raw.length <= max) return raw
+    const head = Math.max(1, Math.floor(max * 0.6))
+    const tail = Math.max(1, max - head)
+    return `${raw.slice(0, head)}…(+${raw.length - max})…${raw.slice(-tail)}`
+  }
+
+  function diagError(err) {
+    if (err instanceof Error) {
+      return { name: err.name, message: err.message, stack: String(err.stack || '').split('\n').slice(0, 5).join('\n') }
+    }
+    return { name: 'Error', message: String(err), stack: '' }
+  }
+
+  /** 路由摘要：**绝不写 apiKey**，baseUrl 只留 host（路径/密钥查询在旁路）。 */
+  function diagRoute(a) {
+    let host = ''
+    try {
+      if (a && a.baseUrl) host = new URL(String(a.baseUrl)).host
+    } catch (_err) {}
+    return {
+      mode: String((a && a.mode) || ''),
+      provider: String((a && a.provider) || ''),
+      model: String((a && a.model) || ''),
+      baseUrlHost: host,
+      timeoutMs: Number((a && a.timeoutMs) || 0) || 0,
+      hasApiKey: Boolean(a && String(a.apiKey || '') !== ''),
+    }
+  }
+
+  /** 写一条诊断记录。失败静默（日志本身绝不影响主流程）。返回落盘路径。 */
+  function writeDiag(kind, record) {
+    if (cfg.diagLog === 'off') return ''
+    const dir = diagDirOf()
+    if (!dir) return ''
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      const day = new Date().toISOString().slice(0, 10)
+      const file = path.join(dir, `${kind}-${day}.jsonl`)
+      rotateDiagFile(file)
+      const line = `${JSON.stringify({ at: new Date().toISOString(), pid: process.pid, ...record })}\n`
+      fs.appendFileSync(file, line, 'utf8')
+      return file
+    } catch (_err) {
+      return ''
+    }
+  }
+
+  /** 最近若干条诊断记录（/progress diag 用；只读、按文件倒序）。 */
+  function readDiagRecent(limit = 10) {
+    const dir = diagDirOf()
+    if (!dir) return { dir: '', entries: [] }
+    let names = []
+    try {
+      names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort().reverse()
+    } catch (_err) {
+      return { dir, entries: [] }
+    }
+    const entries = []
+    for (const name of names) {
+      if (entries.length >= limit) break
+      try {
+        const lines = fs.readFileSync(path.join(dir, name), 'utf8').split(/\r?\n/).filter(Boolean)
+        for (const line of lines.reverse()) {
+          if (entries.length >= limit) break
+          try { entries.push(JSON.parse(line)) } catch (_err) {}
+        }
+      } catch (_err) {}
+    }
+    return { dir, entries }
   }
 
   function archiveMemoOf(sessionId) {
@@ -5168,9 +6050,20 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
-  function buildArchiveEntry(sessionId, state, reason) {
+  function buildArchiveEntry(sessionId, state, reason, extra) {
     const items = state.items.slice().sort((a, b) => a.order - b.order)
     const handoff = buildHandoff(state, sessionId)
+    // 0.12.0 R4：收段归档把段摘要与段序写进 handoff（CCI forward view 直接可读）。
+    const add = isObject(extra) ? extra : {}
+    if (typeof add.segmentSummary === 'string' && add.segmentSummary.trim()) {
+      handoff.segmentSummary = add.segmentSummary.trim().slice(0, 800)
+    }
+    handoff.segment = {
+      index: Math.trunc(Number((state.goal && state.goal.roundsStarted) || 0)),
+      ops: Math.trunc(Number(add.ops) || 0),
+      objective: String((state.goal && state.goal.objective) || '').slice(0, 300),
+      at: now(),
+    }
     const goal = isObject(state.goal) ? state.goal : {}
     const entry = {
       version: ARCHIVE_VERSION,
@@ -5211,7 +6104,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /** 归档一版。失败只写 state.archiveError 回显（R9：绝不阻断板、绝不抛到宿主）。 */
-  function captureArchive(sessionId, reason) {
+  function captureArchive(sessionId, reason, extra) {
     if (cfg.archiveEnabled === false) return null
     const sid = String(sessionId || '')
     if (!sid) return null
@@ -5220,7 +6113,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       if (!state || state.enabled !== true) return null
       const dir = archiveDirOf(sid)
       if (!dir) return null
-      const entry = buildArchiveEntry(sid, state, reason)
+      const entry = buildArchiveEntry(sid, state, reason, extra)
       const result = writeArchiveVersion(dir, entry)
       state.archiveSeq = result.seq
       state.archiveError = ''
@@ -5428,6 +6321,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         summary,
         inFlight,
         pendingUserChanges: pendingChanges.length,
+        // 0.12.0 R4：段信息（只追加字段）。CCI 的 forward view 直接读 handoff/board，
+        // 老 consumer 忽略未知键即可——ANCHOR_VERSION 保持 1。
+        segment: {
+          index: state && state.goal ? Math.trunc(Number(state.goal.roundsStarted) || 0) : 0,
+          ops: Number((observers.get(String(sessionId || '')) || {}).turnCalls) || 0,
+          objective: String((state && state.goal && state.goal.objective) || '').slice(0, 300),
+          at: state ? Math.trunc(Number(state.updatedAt) || 0) : 0,
+        },
       },
       time,
       userEdits,
@@ -5992,6 +6893,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               summary: { type: 'object', additionalProperties: true },
               changed: { type: 'array', items: { type: 'object', additionalProperties: true } },
               warnings: { type: 'array', items: { type: 'string' } },
+              // 0.12.0：完成度自检与 goal 回退回声（均可缺省）。
+              completion: { type: 'object', additionalProperties: true },
+              goalReopened: { type: 'boolean' },
             },
           },
           render(_args, value) {
@@ -6012,6 +6916,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           })
           // 拉通道：把"观察"塞进模型本来就必调的那一次调用——inFlight 明细 + 时间面
           const anchor = buildAnchor(agent.session.id, now())
+          // 0.12.0 R2/R5：每次写板都能自检完成度与板↔tasks 漂移（字段可缺省，旧客户端不受影响）。
+          const sid = String(agent.session.id)
+          const snap = result.snapshot
+          const boardDone = snap.items.filter((item) => item.status === 'done').length
+          const planData = scanPlan(sid)
+          const drift = planData ? buildPlanDrift(states.get(sid), planData) : null
+          const hint = planHintOf(sid)
           return {
             ok: true,
             revision: result.snapshot.revision,
@@ -6021,6 +6932,26 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             changed: result.changed,
             // PTC 通道绕过 schema，坏词表/坏字段在这里回声，模型下一轮能自己修。
             warnings: result.warnings,
+            goalReopened: result.goalReopened === true || undefined,
+            completion: {
+              boardDone,
+              boardTotal: snap.items.length,
+              pending: snap.items.length - boardDone,
+              goalPhase: snap.goal ? snap.goal.phase : 'idle',
+              plan: planData
+                ? {
+                  hit: true,
+                  slug: planData.slug,
+                  source: planData.source,
+                  bound: Boolean((states.get(sid) || {}).planSlug),
+                  missing: drift.missing.length,
+                  extra: drift.extra.length,
+                  doneMismatch: drift.doneMismatch.length,
+                }
+                : (hint && hint.kind === 'ambiguous'
+                  ? { hit: false, ambiguous: true, candidates: hint.candidates.slice(0, 5).map((x) => x.slug) }
+                  : null),
+            },
             inFlight: anchor.board.inFlight.slice(0, 6),
             time: {
               steps: anchor.time.steps,
@@ -6040,12 +6971,30 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       () =>
         commands.register({
           name: 'progress',
-          description: '启用/关闭进度板工具；`plan <slug>` 绑定 plan 文档，`plan off` 解绑',
-          input: { hint: '[on|off|plan <slug>|plan off]' },
+          description: '启用/关闭进度板工具；`plan <slug>` 绑定 plan 文档，`plan off` 解绑；`diag [n]` 看最近 n 条失败诊断',
+          input: { hint: '[on|off|plan <slug>|plan off|diag [n]]' },
           handler: ({ agent, rawInput }) => {
             const sessionId = sessionOfAgent(agent)
             const raw = String(rawInput || '').trim()
             const mode = raw.toLowerCase()
+            // /progress diag [n] —— 辅助/ops LLM 失败诊断记录（0.12.1）
+            if (mode === 'diag' || mode.startsWith('diag ')) {
+              const want = Math.trunc(Number(raw.slice(4).trim())) || 5
+              const limit = Math.max(1, Math.min(20, want))
+              const recent = readDiagRecent(limit)
+              if (!recent.dir) {
+                return { kind: 'error', text: '诊断日志未启用（设置里 diagLog=off，或测试进程不落盘）。' }
+              }
+              if (recent.entries.length === 0) {
+                return { kind: 'success', text: `诊断目录：${recent.dir}\n暂无失败记录。` }
+              }
+              const lines = recent.entries.map((e) => {
+                const route = e.route ? `${e.route.provider}/${e.route.model}` : (Array.isArray(e.chain) ? e.chain.map((r) => `${r.provider}/${r.model}`).join(' → ') : '')
+                const err = e.error ? `${e.error.name}: ${e.error.message}` : (Array.isArray(e.failures) ? e.failures[0] : '')
+                return `${String(e.at || '').slice(11, 19)} ${String(e.phase || '') || 'ops-chain'} ${route} ${e.elapsedMs || 0}ms${e.aborted ? ' [aborted]' : ''} · ${String(err || '').slice(0, 160)}`
+              })
+              return { kind: 'success', text: `诊断目录：${recent.dir}\n${lines.join('\n')}` }
+            }
             // /progress plan <slug> | /progress plan off —— plan 文档显式绑定
             if (mode === 'plan' || mode.startsWith('plan ')) {
               const state = ensureState(sessionId)
@@ -6054,7 +7003,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 state.planSlug = ''
                 void persist(sessionId)
                 planCache.delete(sessionId)
-                return { kind: 'success', text: 'plan 文档已解绑；恢复按 mtime 自动选最新计划目录。' }
+                return { kind: 'success', text: 'plan 文档已解绑；恢复按板标题与用户原话自动选计划目录（歧义时不喂，可用 /progress plan <slug> 显式绑定）。' }
               }
               const cwd = sessionCwd(agent && agent.session)
               if (!cwd) {
@@ -6130,7 +7079,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       tools.register({
         name: 'progress_goal_report',
         description:
-          '在 /progress-goal 续轮里报告本轮状态。complete 需 evidence 且进度板已全部完成；blocked 需 blocker（连续 3 轮同因才落 blocked）；continue 表示仍在推进。',
+          '在 /progress-goal 续轮里报告本轮状态。complete 需 evidence 且进度板已全部完成；blocked 需 blocker（连续 3 轮同因才落 blocked）；continue 表示仍在推进。wrapUp=true 时先收段：落一版 segment 归档（segmentSummary 写 3 行段摘要），wrapUpCompact=on 时再触发一次宿主上下文整理。',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -6140,11 +7089,24 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             evidence: { type: 'array', items: { type: 'string' } },
             nextSteps: { type: 'array', items: { type: 'string' } },
             blocker: { type: 'string' },
+            // 0.12.0 R4：收段。
+            wrapUp: { type: 'boolean' },
+            segmentSummary: { type: 'string' },
           },
           required: ['status'],
         },
         output: {
-          schema: { type: 'object', additionalProperties: true, properties: { ok: { type: 'boolean' }, goal: { type: 'object', additionalProperties: true } } },
+          schema: {
+            type: 'object',
+            additionalProperties: true,
+            properties: {
+              ok: { type: 'boolean' },
+              goal: { type: 'object', additionalProperties: true },
+              wrappedUp: { type: 'boolean' },
+              archiveSeq: { type: 'number' },
+              compaction: { type: 'string' },
+            },
+          },
           render(_args, value) {
             return [{ type: 'text', text: JSON.stringify(value, null, 2) }]
           },
@@ -6153,8 +7115,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           const agent = exec.agent
           if (!agent) throw new Error('progress_goal_report 只能在 Agent 会话中调用')
           if (!isObject(args)) throw new Error('参数必须是对象')
-          const view = await applyGoalReport(String(agent.session?.id ?? agent.id), args)
-          return { ok: true, goal: view }
+          const sessionId = String(agent.session?.id ?? agent.id)
+          const view = await applyGoalReport(sessionId, args)
+          if (args.wrapUp !== true) return { ok: true, goal: view }
+          const wrapped = await performWrapUp(sessionId, agent, args.segmentSummary || args.summary || '')
+          return { ok: true, goal: view, wrappedUp: true, archiveSeq: wrapped.archiveSeq, compaction: wrapped.compaction, segmentSummary: wrapped.segmentSummary }
         },
       }, { when: ({ agent }) => isEnabled(sessionOfAgent(agent)) }),
     'progress-union: progress_goal_report tool',

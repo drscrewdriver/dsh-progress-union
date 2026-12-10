@@ -218,7 +218,7 @@ function mkPlan(cwd, slug, files) {
   return dir
 }
 
-test('planDirCandidates / pickPlanDir：mtime 最新优先；无任务文件的目录被跳过', () => {
+test('planDirCandidates / pickPlanDir：单候选必中；多候选只按标题打分，歧义不猜 mtime', () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'union-plan-dir-'))
   const older = mkPlan(cwd, 'old-plan', { 'tasks.md': '## A\n- [ ] t01 x\n' })
   const newer = mkPlan(cwd, 'new-plan', { 'tasks.md': '## B\n- [ ] t02 y\n' })
@@ -228,14 +228,39 @@ test('planDirCandidates / pickPlanDir：mtime 最新优先；无任务文件的�
   fs.utimesSync(path.join(older, 'tasks.md'), new Date(past), new Date(past))
   const list = planDirCandidates(cwd)
   assert.deepEqual(list.map((x) => x.slug), ['new-plan', 'old-plan'])
-  assert.equal(pickPlanDir(cwd).slug, 'new-plan')
-  assert.equal(pickPlanDir(cwd, 'old-plan').slug, 'old-plan')
-  // 显式绑了一个不存在的 slug：返回 null，不悄悄换成别的计划
-  assert.equal(pickPlanDir(cwd, 'ghost-plan'), null)
-  // cwd 为空/不存在：null，不抛
-  assert.equal(pickPlanDir(''), null)
-  assert.equal(pickPlanDir(path.join(cwd, 'nope')), null)
+  assert.equal(list[0].source, 'tasks', '候选带任务事实源口径')
+  // 0.12.0：多候选且没有任何标题信号 → ambiguous（旧版会退回 mtime 最新，即「随机一份」）
+  const blind = pickPlanDir(cwd)
+  assert.equal(blind.kind, 'ambiguous')
+  assert.ok(blind.candidates.length >= 2)
+  // 板项标题能对上哪份就选哪份
+  const byBoard = pickPlanDir(cwd, '', [{ title: 't02 y' }])
+  assert.equal(byBoard.kind, 'hit')
+  assert.equal(byBoard.hit.slug, 'new-plan')
+  // 显式绑定优先
+  const bound = pickPlanDir(cwd, 'old-plan')
+  assert.equal(bound.kind, 'hit')
+  assert.equal(bound.hit.slug, 'old-plan')
+  // 显式绑了一个不存在的 slug：none，不悄悄换成别的计划
+  assert.equal(pickPlanDir(cwd, 'ghost-plan').kind, 'none')
+  // cwd 为空/不存在：none，不抛
+  assert.equal(pickPlanDir('').kind, 'none')
+  assert.equal(pickPlanDir(path.join(cwd, 'nope')).kind, 'none')
   void newer
+})
+
+test('pickPlanDir：两份中文计划分数接近时判 ambiguous，不落 mtime（R1 歧义不猜）', () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'union-plan-amb-'))
+  // 两份计划共享同一批中文词，任何「逐字切分」的旧打分都会给两份都接近满分
+  mkPlan(cwd, 'plan-a', { 'tasks.md': '## Phase\n- [ ] task_0.1 读取计划文档并核对任务表\n- [ ] task_0.2 更新进度板并回勾\n' })
+  mkPlan(cwd, 'plan-b', { 'tasks.md': '## Phase\n- [ ] task_0.1 读取计划文档并核对任务清单\n- [ ] task_0.2 更新进度板并核对\n' })
+  const picked = pickPlanDir(cwd, '', [{ title: '读取计划文档' }])
+  assert.equal(picked.kind, 'ambiguous', '分差不足 0.15 时不得猜')
+  assert.equal(picked.hit, undefined)
+  // 唯一候选仍然必中：没有「选错」的可能，不该因为打分低就丢掉
+  const solo = fs.mkdtempSync(path.join(os.tmpdir(), 'union-plan-solo-'))
+  mkPlan(solo, 'only-plan', { 'tasks.md': '## A\n- [ ] t01 x\n' })
+  assert.equal(pickPlanDir(solo, '', [{ title: '完全无关的标题' }]).kind, 'hit')
 })
 
 test('sync 回勾：板项 done 且正文命中 → tasks.md 从 [ ] 变 [x] 并追加 ✅ 证据', async () => {

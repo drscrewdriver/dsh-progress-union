@@ -437,7 +437,7 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   assert.match(block, /unconf\b[\s\S]{0,160}\? h\('div', \{ className: 'pb-ops-note' \}, t\('opsUnconfigured'\)\)/, '未钉定时给引导行而不是空下拉')
   assert.equal(block.includes("h('option', { value: '' }, t('opsProviderNone'))"), false, '白名单下不再有「沿用设置页」这个误导选项')
   assert.match(block, /opsModelLabel\(t, p\)/, 'provider 候选带本地/云端标记')
-  assert.match(block, /opsIdOf\(m\), opsModelLabel\(t, m\)/, 'model 候选带本地/云端标记')
+  assert.match(block, /label: opsModelLabel\(t, m\)/, 'model 候选带本地/云端标记')
 })
 
 test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
