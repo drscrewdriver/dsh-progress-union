@@ -2,6 +2,17 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0-rc.3 (2026-12-12)
+
+**refactor(config)：`goalAutoOps` / `segmentOps` 也改成 step 计数（PTC 中性）。**
+
+- 上一版只把 goal 检查点改成步数，`goalAutoOps`（超长回合建议）与 `segmentOps`（段预算）仍在按 `tool/call` 计。PTC（`run_code` 内派发）一步常派发 2–4 条工具，实测长回合 ops/step ≈ 3.1，所以同一个「120」在 PTC 会话里约等于 40 步、在非 PTC 会话里接近 120 步——阈值语义随调用方式漂移，这才是中段以后提醒「过早/过晚」的根因。
+- 配置键随之更名并改默认值：`goalAutoOps=120` → `goalAutoSteps=40`，`segmentOps=90` → `segmentSteps=30`（都按 ops/step≈3 折算，保持原触发时机，但单位不再随模式漂移）。旧键不再读取。
+- 触发点从 `recordTool`（`tool/call`）搬到 `step/start` 的 `turnSteps` 自增处，与检查点共用同一条时间轴；`maybeSuggestGoal` 只读 `o.turnSteps`，建议文案改成「本回合已 N 步（≥M 步阈值，一步 = 一次模型步）」。
+- 锚点 `board.segment` 追加 `steps`（模型步），`ops` 保留给老 consumer（它是调用数，PTC 会话里比步数大几倍，不可当阈值单位）；`ANCHOR_VERSION` 仍为 1。
+- 两个键都进设置卡（`goalAutoSteps` / `segmentSteps`，单位「步」），默认值在 `DEFAULT_CONFIG` 与 schema 逐一对齐。
+- 断言：goalAuto 按步触发且第二次不重复；**PTC 一步派发 5 条工具 × 4 步 = 20 次调用但只有 4 步时不触发 5 步阈值**（改回按调用数计则第 5 次调用就催，此条转红）；`goalAuto=off` 零注入；`arm` 达步数直接开目标且只开一次；段预算文案为「步数达到 30 步」、`segmentSteps:0` 无段预算；锚点 `board.segment` 键集合含 `steps`。破坏自证：把 `turnSteps` 换回 `turnCalls` → 3 条转红，还原复绿。全量 381 passed / 0 failed。
+
 ## 0.13.0-rc.2 (2026-12-12)
 
 **fix(tool)：新增时自带的 id 被丢弃，导致下一步更新整批失败。**

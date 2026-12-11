@@ -61,7 +61,8 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'goalCheckpointSteps',
     'goalCheckpointMode',
     'goalCheckpointHistoryGate',
-    'segmentOps',
+    'goalAutoSteps',
+    'segmentSteps',
     'staleMs',
     'idleEndMs',
     'fileStaleMs',
@@ -130,7 +131,8 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
     "commit('notifyMajorChanges', v)",
     // goal 轮检查点三键：只有 schema 没有表单 = 用户永远改不到。
     "topNumberInput('goalCheckpointSteps'",
-    "topNumberInput('segmentOps'",
+    "topNumberInput('goalAutoSteps'",
+    "topNumberInput('segmentSteps'",
     "commit('goalCheckpointMode', v)",
     "commit('goalCheckpointHistoryGate', v)",
   ]) {

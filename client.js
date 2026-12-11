@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.13.0-rc.2"; /* ladder:ver */
+  var STAR_VERSION = "0.13.0-rc.3"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -501,8 +501,10 @@ window.__ModuleLoader__.load({
       setGoalCheckpointRequire: '要求',
       setGoalCheckpointHistoryGate: '按历史有用度判定',
       setGoalCheckpointHistoryGateHint: '开（默认）：本回合工作集换过才算收段信号——说明历史原文在后续步骤里大概不再被引用。关：退回严格口径，只有板项完成/计划勾选增加或跑满 2× 步数才提示。',
-      setSegmentOps: '段预算步数',
-      setSegmentOpsHint: '开轮提示里写死的静态预算说明（默认 90，0=不写）。与收段检查点的分工：这个只是写在开轮文案里，那个是真到点才响的提醒。',
+      setSegmentSteps: '段预算步数',
+      setSegmentStepsHint: '开轮提示里写死的静态预算说明（默认 30 步，0=不写）。单位是模型步而不是工具调用数：PTC 一步可能派发几十条工具，按调用数计同一阈值在两种模式下代表的工作量不同。',
+      setGoalAutoSteps: '超长回合建议步数',
+      setGoalAutoStepsHint: '单回合步数达到该值（默认 40 步，一步 = 一次模型步）且板上有 ≥N 项在推、无目标时，注入一次 /progress-goal 建议。按调用数计会让 PTC 会话早到 3 倍以上。',
       setAutoApply: '自动落地槽位',
       setObserverEnabled: '启用观察者',
       setObserverDetail: '观察块详略',
@@ -790,8 +792,10 @@ window.__ModuleLoader__.load({
       setGoalCheckpointRequire: 'Require',
       setGoalCheckpointHistoryGate: 'Judge by history usefulness',
       setGoalCheckpointHistoryGateHint: 'On (default): only a changed working set counts as a wrap-up signal, i.e. the historical original text is probably no longer referenced by later steps. Off: strict mode — only board/plan completion or 2x the step count prompts.',
-      setSegmentOps: 'Segment budget (steps)',
-      setSegmentOpsHint: 'Static budget sentence written into the round kickoff (default 90, 0 = omit). Unlike the checkpoint, which only fires when the threshold is actually reached.',
+      setSegmentSteps: 'Segment budget (steps)',
+      setSegmentStepsHint: 'Static budget sentence written into the round kickoff (default 30 steps, 0 = omit). Steps are model steps, not tool calls: one PTC step may dispatch dozens of tools, so a call-based threshold means different work in the two modes.',
+      setGoalAutoSteps: 'Long-turn suggestion (steps)',
+      setGoalAutoStepsHint: 'Once a single turn reaches this many steps (default 40; one step = one model step) with no goal and at least N board items in flight, inject one /progress-goal suggestion. A call-based threshold would fire 3x earlier in PTC sessions.',
       setAutoApply: 'Auto-apply slot changes',
       setObserverEnabled: 'Enable observer',
       setObserverDetail: 'Observer detail',
@@ -3319,7 +3323,7 @@ window.__ModuleLoader__.load({
         })
 
       const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges') ||
-        ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'segmentOps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
+        ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'goalAutoSteps', 'segmentSteps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
@@ -3499,7 +3503,8 @@ window.__ModuleLoader__.load({
               disabled: !writable || busy,
               onChange: (v) => { setDraft((prev) => ({ ...prev, goalCheckpointHistoryGate: v })); void commit('goalCheckpointHistoryGate', v) },
             })),
-          h(SettingsRow, { label: t('setSegmentOps'), hint: t('setSegmentOpsHint') }, topNumberInput('segmentOps', 90, 1, '步')),
+          h(SettingsRow, { label: t('setGoalAutoSteps'), hint: t('setGoalAutoStepsHint') }, topNumberInput('goalAutoSteps', 40, 1, '步')),
+          h(SettingsRow, { label: t('setSegmentSteps'), hint: t('setSegmentStepsHint') }, topNumberInput('segmentSteps', 30, 1, '步')),
         ),
         h(
           SettingsCard,

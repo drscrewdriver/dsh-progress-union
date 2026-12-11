@@ -144,47 +144,60 @@ async function addTwo(h) {
   await update(h, { changes: [{ title: '甲', status: 'doing' }, { title: '乙' }] })
 }
 
-test('goalAuto=suggest：第 5 次工具调用触发一次建议；第二次不重复', async () => {
-  const h = await boot({ config: { goalAuto: 'suggest', goalAutoOps: 5, goalAutoMinItems: 2 } })
+test('goalAuto=suggest：第 5 步触发一次建议；第二次不重复', async () => {
+  const h = await boot({ config: { goalAuto: 'suggest', goalAutoSteps: 5, goalAutoMinItems: 2 } })
   await addTwo(h)
-  for (let i = 0; i < 5; i++) h.emit('tool/call', { name: 'Bash', arguments: '{}' })
+  for (let i = 0; i < 5; i++) h.emit('step/start', {})
   const text = kickoff(h)
-  assert.match(text, /本回合已 5 次工具调用/)
+  assert.match(text, /本回合已 5 步/)
   assert.match(text, /\/progress-goal/)
-  assert.doesNotMatch(kickoff(h), /次工具调用/)
+  assert.doesNotMatch(kickoff(h), /步阈值/)
+})
+
+test('goalAuto 阈值按步数而不是工具调用数：PTC 一步派发多条工具不提前触发', async () => {
+  const h = await boot({ config: { goalAuto: 'suggest', goalAutoSteps: 5, goalAutoMinItems: 2 } })
+  await addTwo(h)
+  // 4 步 × 每步 5 条工具 = 20 次调用，但只有 4 步：按调用数计会在第 5 次调用就催。
+  for (let s = 0; s < 4; s++) {
+    h.emit('step/start', {})
+    for (let i = 0; i < 5; i++) h.emit('tool/call', { name: 'Bash', arguments: '{}' })
+  }
+  assert.doesNotMatch(kickoff(h), /步阈值/, '4 步（20 次调用）不应触发 5 步阈值')
+  h.emit('step/start', {})
+  assert.match(kickoff(h), /本回合已 5 步/)
 })
 
 test('goalAuto=off：零注入（逐字退回 0.11.x 行为）', async () => {
-  const h = await boot({ config: { goalAuto: 'off', goalAutoOps: 5 } })
+  const h = await boot({ config: { goalAuto: 'off', goalAutoSteps: 5 } })
   await addTwo(h)
-  for (let i = 0; i < 8; i++) h.emit('tool/call', { name: 'Bash', arguments: '{}' })
-  assert.doesNotMatch(kickoff(h), /工具调用/)
+  for (let i = 0; i < 8; i++) h.emit('step/start', {})
+  assert.doesNotMatch(kickoff(h), /步阈值/)
 })
 
 test('goalAuto=arm：达阈值直接开插件目标（只开一次）', async () => {
-  const h = await boot({ config: { goalAuto: 'arm', goalAutoOps: 4, goalAutoMinItems: 2 } })
+  const h = await boot({ config: { goalAuto: 'arm', goalAutoSteps: 4, goalAutoMinItems: 2 } })
   await addTwo(h)
-  for (let i = 0; i < 4; i++) h.emit('tool/call', { name: 'Bash', arguments: '{}' })
+  for (let i = 0; i < 4; i++) h.emit('step/start', {})
   await flush(10)
   const goal = await goalOf(h)
   assert.equal(goal.phase, 'active')
   assert.match(goal.objective, /甲/)
   // 再跑一轮也不重复建目标（phase 已非 idle）
-  for (let i = 0; i < 4; i++) h.emit('tool/call', { name: 'Bash', arguments: '{}' })
+  for (let i = 0; i < 4; i++) h.emit('step/start', {})
   assert.equal(h.followups.length <= 2, true, '不因重复触发派发第二组轮次')
 })
 
 // ── R3/R4：段预算与收段 ──────────────────────────────────────────────
 
-test('goal 轮内容含「开轮先清段 + 段预算」；segmentOps=0 时无段预算', async () => {
-  const h = await boot({ config: { segmentOps: 90 } })
+test('goal 轮内容含「开轮先清段 + 段预算」；segmentSteps=0 时无段预算', async () => {
+  const h = await boot({ config: { segmentSteps: 30 } })
   await addTwo(h)
   await command(h, 'progress-goal', '推进')
   const text = h.followups[0].content[0].text
   assert.match(text, /开轮先清段/)
-  assert.match(text, /段预算】本回合工具调用达到 90 次/)
+  assert.match(text, /段预算】本回合步数达到 30 步/)
 
-  const h2 = await boot({ config: { segmentOps: 0 } })
+  const h2 = await boot({ config: { segmentSteps: 0 } })
   await addTwo(h2)
   await command(h2, 'progress-goal', '推进')
   const text2 = h2.followups[0].content[0].text

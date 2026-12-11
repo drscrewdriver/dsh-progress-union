@@ -316,13 +316,13 @@ assistant:
 
 - **目标完成守恒**：`goal=complete` 之后板再被改出未完成项，插件在唯一持久化入口把目标回退为 `active/disarmed`（不自动续轮），`progress_update` 回执带 `goalReopened:true`。
 - **非 goal 收尾核对**：`turn/end` 时板还有余项，则下一次模型请求注入一次「上一回合结束时板还有 N 项未完成（doing：…）。若已放弃请标 blocked 并写理由；若已完成请先标 done 再结束。」每回合至多一次。
-- **超长回合建议**：单回合工具调用达到 `goalAutoOps`（默认 120）且无目标、板上 ≥`goalAutoMinItems` 项时，注入一次 `/progress-goal` 建议；`goalAuto=arm` 则直接开插件目标（仍让路官方 goal）；`off` 零注入。
-- **goal 轮内收段**：每轮提示先给「开轮先清段」（无关/3 轮未更新/未验证项标 blocked 或移除），再给「段预算」：本回合调用达到 `segmentOps`（默认 90，0=关）就停止开新方向、标 done + 证据、写 3 行段摘要并 `progress_goal_report({status:'continue', wrapUp:true, summary})`。
+- **超长回合建议**：单回合**步数**达到 `goalAutoSteps`（默认 40，单位是模型步不是工具调用数）且无目标、板上 ≥`goalAutoMinItems` 项时，注入一次 `/progress-goal` 建议；`goalAuto=arm` 则直接开插件目标（仍让路官方 goal）；`off` 零注入。
+- **goal 轮内收段**：每轮提示先给「开轮先清段」（无关/3 轮未更新/未验证项标 blocked 或移除），再给「段预算」：本回合步数达到 `segmentSteps`（默认 30，0=关，单位同为模型步）就停止开新方向、标 done + 证据、写 3 行段摘要并 `progress_goal_report({status:'continue', wrapUp:true, summary})`。
 - **goal 轮检查点**：`/progress-goal` 续轮里，本回合跑满 `goalCheckpointSteps` 步（默认 30，单位是**模型步**不是工具调用数；0=关）**且本轮出现收段信号**时，注入 `progress-union-goal-checkpoint` 小块：标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向。
   - **收段从不强制**：`goalCheckpointMode`（默认 `suggest`）只说「可以考虑先收段（还在用同一批上下文就继续做）」；`require` 才改成「先收段再开新方向」；`off` 等价于 `goalCheckpointSteps:0`。插件没有 turn 阻断权，措辞是唯一着力点。
   - **收段信号**：板项 done 增加、tasks.md 勾选增加（绑定计划时）、整个 phase 完成，以及 **本回合工作集换过**（`goalCheckpointHistoryGate`，默认开）。工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对——换过说明这几十步已从旧料挪到新料，历史原文在后续步骤里大概不再被引用；没换过就是还在啃同一批料，1× 阈值不催、只等 `2×goalCheckpointSteps` 兜底轻提示。关掉该门即退回严格口径（只有完成事实或 2× 兜底）。
-  - 每轮只发一次，新轮派发或收段后复位。与 `segmentOps` 的分工：后者是开轮提示里写死的静态预算说明，前者是真到点才响的提醒。
-- **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
+  - 每轮只发一次，新轮派发或收段后复位。与 `segmentSteps` 的分工：后者是开轮提示里写死的静态预算说明，前者是真到点才响的提醒。
+- **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,steps,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
 
 ## 失败诊断日志（v0.12.1）
 

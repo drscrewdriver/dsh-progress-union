@@ -48,8 +48,9 @@ test('schema 全集：version=1 字段齐、类型对、slotTrail 预留为 null
   assert.equal(typeof anchor.revision, 'number')
   assert.equal(typeof anchor.updatedAt, 'number')
   assert.deepEqual(Object.keys(anchor.board).sort(), ['enabled', 'inFlight', 'pendingUserChanges', 'segment', 'summary'])
-  // 0.12.0 R4：段信息（index/ops/objective/at），老字段不动。
-  assert.deepEqual(Object.keys(anchor.board.segment).sort(), ['at', 'index', 'objective', 'ops'])
+  // 0.12.0 R4：段信息（index/ops/objective/at），老字段不动；
+  // 0.13.0 追加 steps（模型步，阈值单位），ops 保留给老 consumer。
+  assert.deepEqual(Object.keys(anchor.board.segment).sort(), ['at', 'index', 'objective', 'ops', 'steps'])
   assert.deepEqual(Object.keys(anchor.board.summary).sort(), ['blocked', 'doing', 'done', 'percent', 'todo', 'total'])
   assert.deepEqual(Object.keys(anchor.board.inFlight[0]).sort(), ['current', 'id', 'next', 'percent', 'status', 'title'])
   assert.deepEqual(Object.keys(anchor.time).sort(), ['elapsedSec', 'etaBasis', 'etaMin', 'etaP75Min', 'overMin', 'staleMin', 'startedAt', 'steps', 'todoDone', 'todoTotal'])

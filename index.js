@@ -132,13 +132,16 @@ export const Config = z.object({
   // 0.12.0 R3/R4：超长回合的 goal 建议与段预算。
   //   goalAuto=off 时零注入（逐字退回 0.11.x）；suggest 只建议；arm 直接开插件目标。
   goalAuto: z.union(['off', 'suggest', 'arm']).default('suggest').volatile(),
-  goalAutoOps: z.number().step(1).min(1).default(120).volatile(),
+  // 单位是 **step**（模型步），不是工具调用数：PTC 一步可能派发几十条工具，
+  // 按调用数计会把「120 次调用」压成「约 40 步」，且同一阈值在 PTC/非 PTC 会话里
+  // 代表的工作量完全不同。步数是两种模式共有的时间轴（非 PTC 一步≈一两次调用）。
+  goalAutoSteps: z.number().step(1).min(1).default(40).volatile(),
   goalAutoMinItems: z.number().step(1).min(1).default(3).volatile(),
-  // goal 轮内单回合操作预算：达到后要求停止开新方向并 wrapUp（0=关闭）。
-  segmentOps: z.number().step(1).min(0).default(90).volatile(),
-  // goal 轮内检查点：本回合工具调用达到该值、且本轮出现完成信号（板项 done 增加，
+  // goal 轮内单回合操作预算：达到后要求停止开新方向并 wrapUp（0=关闭）。单位同为 step。
+  segmentSteps: z.number().step(1).min(0).default(30).volatile(),
+  // goal 轮内检查点：本回合步数达到该值、且本轮出现完成信号（板项 done 增加，
   // 或 tasks.md 勾选增加 / 整个 phase 完成）时，注入一小块提示先收段总结；0=关闭。
-  // 与 segmentOps 互补：segmentOps 是开轮时写死的静态预算说明，这里是真到点的提醒。
+  // 与 segmentSteps 互补：segmentSteps 是开轮时写死的静态预算说明，这里是真到点的提醒。
   // 单位是 **step**（一次模型步），不是工具调用数：实测长回合 ops/step ≈ 3.1，
   // 按调用数计 30 会在第 10 步就催，等于把「30 步」压成了「10 步」。
   goalCheckpointSteps: z.number().step(1).min(0).default(30).volatile(),
@@ -2087,9 +2090,9 @@ const DEFAULT_CONFIG = {
   },
   // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
   goalAuto: 'suggest', // off | suggest | arm
-  goalAutoOps: 120,
+  goalAutoSteps: 40,
   goalAutoMinItems: 3,
-  segmentOps: 90,
+  segmentSteps: 30,
   goalCheckpointSteps: 30,
   goalCheckpointMode: 'suggest', // off | suggest | require
   goalCheckpointHistoryGate: true,
@@ -3451,9 +3454,9 @@ export async function apply(ctx, config) {
     // 0.12.0 R3：开轮先清段 + 段预算。两条都是硬规则，写在「继续推进」之前——
     // 旧提示只要求「继续 + 全完成才 complete」，没有收口出口，长目标会无限堆任务。
     parts.push('', '【开轮先清段】与 objective 无关、或连续 3 轮未更新、或已完成但未验证的板项，先标 blocked（current 写「移到下一段」）或移除；不许把上一段的旧任务带进新轮。')
-    const segmentOps = Math.trunc(Number(cfg.segmentOps) || 0)
-    if (segmentOps > 0) {
-      parts.push(`【段预算】本回合工具调用达到 ${segmentOps} 次就停止开新方向：把已推进项标 done 并写证据，写 3 行段摘要，然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'}) 收段。`)
+    const segmentSteps = Math.trunc(Number(cfg.segmentSteps) || 0)
+    if (segmentSteps > 0) {
+      parts.push(`【段预算】本回合步数达到 ${segmentSteps} 步（一步 = 一次模型步，不是工具调用数）就停止开新方向：把已推进项标 done 并写证据，写 3 行段摘要，然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'}) 收段。`)
     }
     parts.push(
       '',
@@ -3727,7 +3730,7 @@ ${lines.join('\n')}
       const suggest = o.goalSuggest
       o.goalSuggest = null
       return `<progress-board-kickoff>
-⚠ 本回合已 ${suggest.calls} 次工具调用（≥${cfg.goalAutoOps} 阈值），板上有 ${suggest.items} 项在推。建议用 /progress-goal <objective> 改成目标驱动续轮：先把当前段收口（已推进项标 done + 证据，无关项标 blocked），再开下一轮。若任务本来就快结束，忽略本条即可。
+⚠ 本回合已 ${suggest.steps} 步（≥${cfg.goalAutoSteps} 步阈值，一步 = 一次模型步），板上有 ${suggest.items} 项在推。建议用 /progress-goal <objective> 改成目标驱动续轮：先把当前段收口（已推进项标 done + 证据，无关项标 blocked），再开下一轮。若任务本来就快结束，忽略本条即可。
 </progress-board-kickoff>`
     }
     // v0.6.2：接续板优先于「当前为空」——冷启动回灌过的板必须先对账，绝不从 0 重建。
@@ -3885,15 +3888,19 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /**
-   * 0.12.0 R3：回合操作量触达阈值时给一次 goal 建议（或 arm 直接开插件目标）。
-   * 触发条件：goalAuto≠off、本回合调用数正好等于阈值（只触发一次）、无目标、
+   * 0.12.0 R3：回合步数触达阈值时给一次 goal 建议（或 arm 直接开插件目标）。
+   * 触发条件：goalAuto≠off、本回合**步数**正好等于阈值（只触发一次）、无目标、
    * 板上至少有 goalAutoMinItems 项（一两个小任务不值得开续轮）。
+   *
+   * 单位必须是 step 而不是工具调用数：PTC 一步可派发几十条工具，按调用数计会让
+   * 同一阈值在 PTC 会话里早到 3 倍以上，两种模式的语义无法对齐。计数器在
+   * `step/start` 里自增（见 turnSteps），这里只读。
    */
   function maybeSuggestGoal(sid, o) {
     const mode = String(cfg.goalAuto || 'off')
     if (mode === 'off') return
-    const threshold = Math.trunc(Number(cfg.goalAutoOps) || 0)
-    if (threshold <= 0 || Number(o.turnCalls) !== threshold) return
+    const threshold = Math.trunc(Number(cfg.goalAutoSteps) || 0)
+    if (threshold <= 0 || Number(o.turnSteps) !== threshold) return
     const state = states.get(sid)
     if (!state || state.goal.phase !== 'idle') return
     if (state.items.length < Math.max(1, Number(cfg.goalAutoMinItems) || 3)) return
@@ -3909,7 +3916,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       void createGoal(sid, objective).catch(() => {})
       return
     }
-    o.goalSuggest = { calls: o.turnCalls, items: state.items.length, at: now() }
+    o.goalSuggest = { steps: o.turnSteps, calls: o.turnCalls, items: state.items.length, at: now() }
   }
 
   function recordTool(sid, data) {
@@ -3920,7 +3927,6 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // 0.12.0 R3：本回合工具调用计数（tool/call 与 PTC 终态 dispatch 各算一次）——
     // 「回合操作量」是 goal 建议与段预算的唯一触发面。
     o.turnCalls = (Number(o.turnCalls) || 0) + 1
-    maybeSuggestGoal(sid, o)
     const brief = briefArgs(d.arguments)
     // R5 层 1：规则表出人话（开关关掉时完全不算，o.tools 里就不会出现 gloss）。
     const gloss = cfg.toolGloss.enabled ? describeToolStep(d.name, d.arguments, cfg.toolGloss.maxLen) : ''
@@ -6004,6 +6010,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         // goal 轮检查点的真实单位是 step（模型步），不是工具调用数：PTC 一步可能派发
         // 几十条工具，按调用数计会把「30 步」压成「10 步」（实测 ops/step≈3.1）。
         o.turnSteps = (Number(o.turnSteps) || 0) + 1
+        maybeSuggestGoal(sid, o)
         maybeAutoSync(sid, now())
         void maybeAskAssistant(sid, now())
         const task = taskMap.get(sid)
@@ -6668,6 +6675,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         segment: {
           index: state && state.goal ? Math.trunc(Number(state.goal.roundsStarted) || 0) : 0,
           ops: Number((observers.get(String(sessionId || '')) || {}).turnCalls) || 0,
+          // 0.13.0：步数（模型步）——阈值全部按步计，消费方应优先读这个；ops 保留给
+          // 老 consumer（它是工具调用数，PTC 会话里比步数大好几倍，不可当阈值单位）。
+          steps: Number((observers.get(String(sessionId || '')) || {}).turnSteps) || 0,
           objective: String((state && state.goal && state.goal.objective) || '').slice(0, 300),
           at: state ? Math.trunc(Number(state.updatedAt) || 0) : 0,
         },
