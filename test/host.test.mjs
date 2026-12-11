@@ -106,6 +106,53 @@ test('批量全成全败：坏条目不得让前半批落盘', async () => {
   assert.equal(snapshot.board.summary.total, 1, '失败批次不得留下半应用条目')
 })
 
+test('新增时自带 id 被收下：下一步用同一个 id 更新不会撞「新增缺 title」', async () => {
+  const harness = await booted()
+  // 实测会话 22590b8b turn 10：模型先 {id:'verify-theory', title:...} 新增，
+  // 再 {id:'verify-theory', percent:60, status:'doing'} 更新 → 旧实现 id 未命中
+  // 就当新增缺 title 抛错，整批丢失。
+  const added = await execUpdate(harness, {
+    changes: [{ id: 'verify-theory', title: '核验理论效果', status: 'doing', percent: 5 }],
+  })
+  assert.equal(added.changed[0].id, 'verify-theory', '新增必须收下调用方给的 id')
+  assert.deepEqual(added.warnings, [])
+
+  const edited = await execUpdate(harness, {
+    changes: [{ id: 'verify-theory', percent: 60, status: 'doing', current: '实测已跑' }],
+  })
+  assert.equal(edited.changed[0].change, 'edit', '同一 id 的第二次调用必须是编辑')
+  assert.equal(edited.changed[0].id, 'verify-theory')
+  assert.equal(edited.summary.total, 1, '不得因为 id 未命中又新增一条')
+  assert.equal(edited.summary.percent, 60)
+})
+
+test('id 未命中但 title 命中：按 title 兜底编辑，不报「新增缺 title」', async () => {
+  const harness = await booted()
+  await execUpdate(harness, { changes: [{ title: '唯一名' }] })
+  const res = await execUpdate(harness, { changes: [{ id: '不存在的id', title: '唯一名', status: 'done' }] })
+  assert.equal(res.changed[0].change, 'edit')
+  assert.equal(res.summary.total, 1)
+})
+
+test('id 未命中且无 title：报错必须点明「找不到这个 id」，不再误导成新增', async () => {
+  const harness = await booted()
+  await execUpdate(harness, { changes: [{ title: '已有任务' }] })
+  await assert.rejects(
+    () => execUpdate(harness, { changes: [{ id: 'ghost', percent: 50 }] }),
+    /找不到 id 为「ghost」的任务/,
+  )
+})
+
+test('重复 id 走编辑而不是新增：不会覆盖/复制出第二条', async () => {
+  const harness = await booted()
+  const first = await execUpdate(harness, { changes: [{ id: 'dup', title: '第一个' }] })
+  assert.equal(first.changed[0].id, 'dup')
+  // 同一 id 再来一次：按 id 命中 → 编辑该条（title 一并更新），总数不变。
+  const second = await execUpdate(harness, { changes: [{ id: 'dup', title: '第一个改名' }] })
+  assert.equal(second.changed[0].change, 'edit')
+  assert.equal(second.summary.total, 1, '重复 id 不得新增第二条')
+})
+
 test('PTC 容错：官方 todo 词表别名归一，不再整批抛错', async () => {
   const harness = await booted()
   // PTC 通道（run_code 内 tools.progress_update）绕过工具 JSON Schema，

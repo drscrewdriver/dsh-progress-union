@@ -2861,9 +2861,14 @@ export async function apply(ctx, config) {
   }
 
   function findItem(state, change) {
+    // id 命中即返回；id 给了但板上没有时**继续用 title 兜底**——模型常常在新增时
+    // 自己编一个语义 id（如 "verify-theory"），下一步又拿它更新。旧实现 id 未命中就
+    // 直接 return undefined，于是下一步被当成"新增却缺 title"而整批抛错（实测会话
+    // 22590b8b turn 10 第 24 步）。兜底后同批带 title 的更新仍能落到正确的条目上。
     if (typeof change.id === 'string' && change.id.trim()) {
       const id = change.id.trim()
-      return state.items.find((item) => item.id === id)
+      const byId = state.items.find((item) => item.id === id)
+      if (byId) return byId
     }
     if (typeof change.title === 'string' && change.title.trim()) {
       const title = change.title.trim()
@@ -2874,6 +2879,15 @@ export async function apply(ctx, config) {
       return matches[0]
     }
     return undefined
+  }
+
+  /**
+   * 新增时把调用方自带的 id 收下（清洗后使用），这样"下一步用同一个 id 更新"能命中。
+   * 不做占用检查：findItem 按 id 命中就走编辑分支，重复 id 根本到不了这里。
+   */
+  function adoptRequestedId(change) {
+    if (typeof change.id !== 'string' || !change.id.trim()) return newItemId()
+    return change.id.trim().slice(0, 120) || newItemId()
   }
 
   function applyOneChange(state, change, origin, at, records, warnings) {
@@ -2890,7 +2904,12 @@ export async function apply(ctx, config) {
 
     const hasTitle = typeof change.title === 'string' && change.title.trim()
     if (!existing && !hasTitle) {
-      throw new Error('新增任务必须提供 title；更新任务必须提供 id 或精确 title')
+      const wanted = typeof change.id === 'string' && change.id.trim() ? change.id.trim() : ''
+      throw new Error(
+        wanted
+          ? `找不到 id 为「${wanted}」的任务；若要新增请同时提供 title（新增时 id 可省略，或与 title 一起传以固定 id）`
+          : '新增任务必须提供 title；更新任务必须提供 id 或精确 title',
+      )
     }
 
     if (!existing) {
@@ -2906,7 +2925,7 @@ export async function apply(ctx, config) {
       const status = statusRaw ?? 'todo'
       const percent = status === 'done' ? 100 : Math.max(0, Math.min(100, Math.round(finiteNumber(change.percent) ?? 0)))
       const item = {
-        id: newItemId(),
+        id: adoptRequestedId(change),
         title,
         status,
         percent,
@@ -7185,7 +7204,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             changes: {
               type: 'array',
               maxItems: MAX_CHANGES,
-              description: '增量补丁；新增不传 id，更新传 id 或精确 title。',
+              description: '增量补丁；新增给 title（id 可省，也可自带以固定后续引用），更新传 id 或精确 title。',
               items: {
                 type: 'object',
                 additionalProperties: false,
