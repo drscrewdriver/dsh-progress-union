@@ -42,16 +42,29 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'assistant.apiKey',
     'assistant.authority',
     'assistant.minIntervalMs',
+    // 0.13.0：超时可配 + 大幅不符升级 + 停滞阈值配置化（漏一个就设置页无字段）。
+    'assistant.timeoutMs',
     'assistant.autoApply',
     'observer.enabled',
     'observer.detail',
     'observer.maxIdleSteps',
     'observer.maxIdleMs',
     'observer.autoSyncCurrent',
+    'observer.heartbeatMaxMs',
+    'observer.heartbeatSteps',
     'observer.autoSyncThrottleMs',
     'observer.maxItems',
     'observer.refreshMs',
     'observer.emitSalience',
+    'observer.escalateMismatchCount',
+    // goal 轮检查点三键：漏一个设置页就没有入口。
+    'goalCheckpointOps',
+    'goalCheckpointMode',
+    'goalCheckpointHistoryGate',
+    'segmentOps',
+    'staleMs',
+    'idleEndMs',
+    'fileStaleMs',
     'todoSync',
     'todo.maxReconcileIntervalMs',
     'todo.mirrorThrottleMs',
@@ -115,6 +128,11 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
     "switchInput('ops', ops, 'enabled'",
     "segmentInput('observer', observer, 'detail'",
     "commit('notifyMajorChanges', v)",
+    // goal 轮检查点三键：只有 schema 没有表单 = 用户永远改不到。
+    "topNumberInput('goalCheckpointOps'",
+    "topNumberInput('segmentOps'",
+    "commit('goalCheckpointMode', v)",
+    "commit('goalCheckpointHistoryGate', v)",
   ]) {
     assert.ok(src.includes(call), `设置卡缺少表单接线：${call}`)
   }

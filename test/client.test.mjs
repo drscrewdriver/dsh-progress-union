@@ -526,3 +526,18 @@ test('v0.9.2：观察块刷新窗文案 zh/en 成对且设置卡有输入位', (
   }
   assert.match(src, /numberInput\('observer', 'refreshMs'/, '观察者卡必须有刷新窗输入位（只存 schema 没表单是 v0.7.5 的老坑）')
 })
+
+// 0.14.0：心跳两个叶必须同时有 schema 叶子、设置行、中英文案——漏一个设置页就改不了。
+test('0.14.0：心跳上限/步数无一漏（zh/en 成对 + 表单输入位 + schema 默认值）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  for (const k of ['setHeartbeatMaxMs', 'setHeartbeatMaxMsHint', 'setHeartbeatSteps', 'setHeartbeatStepsHint']) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+  assert.match(src, /numberInput\('observer', 'heartbeatMaxMs', 100000, 10000, 'ms'\)/, '心跳时间上限必须有输入位')
+  assert.match(src, /numberInput\('observer', 'heartbeatSteps', 3, 1, '步'\)/, '心跳步数下限必须有输入位')
+  assert.match(index, /heartbeatMaxMs: z\.number\(\)[^\n]*default\(100000\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
+  assert.match(index, /heartbeatSteps: z\.number\(\)[^\n]*default\(3\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
+  assert.match(index, /heartbeatMaxMs: 100 \* 1000,/, 'DEFAULT_CONFIG 必须与 schema 一致')
+})

@@ -49,6 +49,10 @@ export const Config = z.object({
     apiKey: z.string().role('secret').default('').volatile(),
     authority: z.union(['slots', 'rounds', 'both']).default('both').volatile(),
     minIntervalMs: z.number().step(1000).min(0).default(90000).volatile(),
+    // 0.13.0：单条路由的超时预算（原来只在代码里写死 20000，UI 改不了）。
+    // 默认 0 = 按 provider 分档自动取值（本地路由 90000 / 远端 30000），
+    // 显式配置永远优先；下限 2000 由 callAssistant 兜底。
+    timeoutMs: z.number().step(1000).min(0).default(0).volatile(),
     autoApply: z.boolean().default(true).volatile(),
     // 0.12.0：registered 模式的有序回退链（与 ops.fallbacks 同构、同合法性依据）。
     // 主路由传输失败才切下一条，每条各享全额 assistant.timeoutMs；顺序即用户意图，
@@ -59,6 +63,14 @@ export const Config = z.object({
       model: z.string().default(''),
     })).default([]).volatile(),
   }).default({}),
+  // 0.13.0：停滞判定阈值（原硬编码常量）。与观察节流（refreshMs/autoSyncThrottleMs/
+  // maxIdleMs）严格区分——后者只决定「多久重发一次文本/多久催办」，不判定停滞。
+  //   staleMs     = 板整体多久没更新 → kickoff 再推一次（原 STALE_MS）
+  //   idleEndMs   = turn 打开但多久无活动 → 兜底结束（原 IDLE_END_MS）
+  //   fileStaleMs = 上报/板数据多久未更新 → 显示为陈旧（原 FILE_STALE_MS）
+  staleMs: z.number().step(1000).min(1000).default(600000).volatile(),
+  idleEndMs: z.number().step(1000).min(1000).default(600000).volatile(),
+  fileStaleMs: z.number().step(1000).min(1000).default(120000).volatile(),
   observer: z.object({
     enabled: z.boolean().default(true).volatile(),
     // 0.11.0：观察块详略。lean（默认）= 只注入清单 + 权威 todo 一行 + 极简滞后提示，
@@ -69,14 +81,26 @@ export const Config = z.object({
     maxIdleSteps: z.number().step(1).min(1).default(6).volatile(),
     maxIdleMs: z.number().step(1000).min(1000).default(180000).volatile(),
     autoSyncCurrent: z.boolean().default(true).volatile(),
-    // 0.10.0：60s→170s。auto-sync 写 current 会 bump rev，节流必须 ≥ refreshMs 才不击穿显著性门。
-    autoSyncThrottleMs: z.number().step(1000).min(0).default(170000).volatile(),
+    // 0.14.0 心跳双触发：自补检查的「最慢」与「最快」两条边界。
+    //   heartbeatMaxMs = 板静默多久必查（时间上限，默认 100s；旧行为由 maxIdleMs=180s 兜出来，实测 171–239s）
+    //   heartbeatSteps = 距上次写板多少步必查（步数下限，默认 3）
+    // 两者任一命中即检查一次；真正的写板仍受下面 autoSyncThrottleMs 限速（防快步骤连发刷屏）。
+    heartbeatMaxMs: z.number().step(1000).min(10000).default(100000).volatile(),
+    heartbeatSteps: z.number().step(1).min(1).default(3).volatile(),
+    // 0.10.0：60s→170s，≥ refreshMs 防自补 rev bump 击穿显著性门；0.14.0 起心跳由
+    // heartbeatMaxMs/heartbeatSteps 决定，这里只留「两次自补的最小间隔」防抖，降到 20s。
+    autoSyncThrottleMs: z.number().step(1000).min(0).default(20000).volatile(),
     maxItems: z.number().step(1).min(1).default(12).volatile(),
     // 观察块防抖窗口：≥0.2 宿主把 runtime-context 每次文本变化落一条快照消息进历史，
     // 板版本与同步档位不变时窗口内复用上次文本，快照条数从「每步一条」降到每窗口至多一条。
     refreshMs: z.number().step(1000).min(5000).default(100000).volatile(),
     // 0.10.0 显著性门：超窗后仅当 salienceOf ≥ 此值才发新快照；0=关闭门（退回每窗重渲染）。
     emitSalience: z.number().step(0.05).min(0).max(1).default(0.8).volatile(),
+    // 0.13.0：大幅不符的升级阈值。buildPlanDrift 的 missing 或 doneMismatch 达到这个
+    // 数量即视为「观察到的现实与计划表大幅对不上」→ 观察块切 full 完整清单，并在
+    // 助手输入里注入 PLAN-DRIFT 结构化事实，要求它产出真实 board.changes 改板。
+    // 0 = 关闭升级（退回 0.12.x：只喂增量、不改板）。
+    escalateMismatchCount: z.number().step(1).min(0).default(3).volatile(),
   }).default({}),
   todoSync: z.union(['off', 'mirror', 'reconcile']).default('reconcile').volatile(),
   todo: z.object({
@@ -112,6 +136,18 @@ export const Config = z.object({
   goalAutoMinItems: z.number().step(1).min(1).default(3).volatile(),
   // goal 轮内单回合操作预算：达到后要求停止开新方向并 wrapUp（0=关闭）。
   segmentOps: z.number().step(1).min(0).default(90).volatile(),
+  // goal 轮内检查点：本回合工具调用达到该值、且本轮出现完成信号（板项 done 增加，
+  // 或 tasks.md 勾选增加 / 整个 phase 完成）时，注入一小块提示先收段总结；0=关闭。
+  // 与 segmentOps 互补：segmentOps 是开轮时写死的静态预算说明，这里是真到点的提醒。
+  goalCheckpointOps: z.number().step(1).min(0).default(30).volatile(),
+  // 检查点是「建议」还是「要求」。suggest（默认）= 提示可以收段，模型可自行判断
+  // 继续；require = 措辞改为「先收段再开新方向」；off 等价于 goalCheckpointOps=0。
+  // 收段从来不是强制的：插件没有 turn 阻断权，只能提示。
+  goalCheckpointMode: z.union(['off', 'suggest', 'require']).default('suggest').volatile(),
+  // 历史有用度门：本回合的工作集与轮次起点相比没换过（同一批未完成项、无新增、
+  // 无完成）时，说明这 30 步一直在啃同一块料——此时收段会把仍在用的历史原文挤掉，
+  // 所以只按 2× 阈值兜底轻提示，不在 1× 阈值就催。
+  goalCheckpointHistoryGate: z.boolean().default(true).volatile(),
   // 收段时是否顺带调宿主 compaction（CCI 挂载时由其装配 digest）。
   wrapUpCompact: z.union(['off', 'on']).default('off').volatile(),
   // 0.12.1：辅助 LLM / ops 路由链失败诊断日志。失败时必须留下可分析的详细记录
@@ -181,6 +217,10 @@ const MAX_APPROACH = 2000
 const MAX_NOTE = 1600
 const MAX_GROUP = 80
 const STALE_MS = 10 * 60 * 1000
+// 0.13.0：辅助 LLM 的超时预算分档默认值（未显式配置 assistant.timeoutMs 时使用）。
+// 本地路由的 35B 级模型一次 review 远超 20s，远端 API 通常 30s 内可完成。
+const ASSISTANT_TIMEOUT_LOCAL_MS = 90_000
+const ASSISTANT_TIMEOUT_REMOTE_MS = 30_000
 const KICKOFF_COOLDOWN_MS = 60 * 1000
 const STATUSES = new Set(BOARD_STATUSES)
 
@@ -922,6 +962,26 @@ function withOpsFeedback(prompt, errors) {
 const LOCAL_NAME_RE = /(local|ollama|lm-?studio|llama\.cpp|vllm|gguf|npu|self[-_]?host|desktop)/i
 const QUANT_RE = /(?:[:_-]|^)(?:iq[0-9][a-z0-9_]*|q[0-9](?:_[0-9])?(?:_[a-z0-9]+)?|awq|bnb|[48]bit)(?:[:_-]|$)/i
 
+/**
+ * 0.13.0：单条路由的超时预算（纯决策）。
+ *   显式配置（>0）永远优先；未配时按 provider 名字分档：本地 90s / 远端 30s。
+ *   下限 2000ms——再低等于必失败。callAssistant 与断言共用这一份口径。
+ */
+function assistantTimeoutPlan(a) {
+  const src = a && typeof a === 'object' ? a : {}
+  const explicit = Math.max(0, Number(src.timeoutMs) || 0)
+  const route = isLocalRouteName(src.provider, src.model) ? ASSISTANT_TIMEOUT_LOCAL_MS : ASSISTANT_TIMEOUT_REMOTE_MS
+  return Math.max(2000, explicit > 0 ? explicit : route)
+}
+
+/** 0.13.0：超时错误（带 code，链层据此做 timeout-skipped 降级而不是逐条重试）。 */
+function assistantTimeoutError(timeoutMs) {
+  const error = new Error(`assistant-timeout: ${timeoutMs}ms 内未完成`)
+  error.code = 'assistant-timeout'
+  error.timeoutMs = timeoutMs
+  return error
+}
+
 /** 该 provider/model 看上去是不是本地档（名字判定，不作裁决）。 */
 function isLocalRouteName(provider, model) {
   return LOCAL_NAME_RE.test(String(provider || '')) || QUANT_RE.test(String(model || ''))
@@ -1044,7 +1104,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText }
+export { parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText, assistantTimeoutPlan, DEFAULT_CONFIG }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1984,18 +2044,25 @@ const DEFAULT_CONFIG = {
   doneKeepMs: 120000,
   maxTasks: 64,
   // 观察者（给主工作模型看"最近输出+清单"，板滞后就及时补/催）
+  // 0.13.0：停滞阈值（默认值与旧硬编码常量逐一等价）。
+  staleMs: STALE_MS,
+  idleEndMs: IDLE_END_MS,
+  fileStaleMs: FILE_STALE_MS,
   observer: {
     enabled: true,
     detail: 'lean', // lean（默认）= 清单 + 权威 todo 一行 + 极简滞后提示；full = 0.10.x 完整块
     maxIdleSteps: 6, // 模型超过 N 步未写板 → 观察块升级为催办
     maxIdleMs: 3 * 60 * 1000, // 或超过 N 毫秒未写板
     autoSyncCurrent: true, // 观察者本人用事实性最近动作自动刷 doing 项的 current
-    autoSyncThrottleMs: 170 * 1000, // 0.10.0：60s→170s，≥ refreshMs 防自补 rev bump 击穿显著性门
+    heartbeatMaxMs: 100 * 1000, // 0.14.0：板静默 ≥100s 必查一次（时间上限）
+    heartbeatSteps: 3, // 0.14.0：距上次写板 ≥3 步必查一次（步数下限）
+    autoSyncThrottleMs: 20 * 1000, // 0.14.0：两次自补的最小间隔，防快步骤连发刷屏（心跳边界见上）
     maxOutputs: 2,
     maxTools: 3,
     maxItems: 12,
     refreshMs: 100 * 1000, // 0.10.0：90s→100s，观察块文本防抖窗口（板 rev 与同步档位不变时窗口内零快照新增）
     emitSalience: 0.8, // 0.10.0：显著性门阈值（0..1）；0=关闭门退回每窗重渲染
+    escalateMismatchCount: 3, // 0.13.0：大幅不符升级阈值（0=关闭升级）
   },
   // v0.3.0：板 → 官方 todo 镜像与冲突裁决。默认 reconcile；不想要行为变更可在设置页关。
   todoSync: 'reconcile', // off | mirror | reconcile
@@ -2021,6 +2088,9 @@ const DEFAULT_CONFIG = {
   goalAutoOps: 120,
   goalAutoMinItems: 3,
   segmentOps: 90,
+  goalCheckpointOps: 30,
+  goalCheckpointMode: 'suggest', // off | suggest | require
+  goalCheckpointHistoryGate: true,
   wrapUpCompact: 'off', // off | on
   diagLog: 'on',
   // v0.6.0：会话归档。archiveRoot / archivePruneMs 是测试与运维 seam（不进设置卡）。
@@ -2064,7 +2134,7 @@ const DEFAULT_CONFIG = {
     baseUrl: '', // direct
     apiKey: '', // direct
     authority: 'both', // slots | rounds | both
-    timeoutMs: 20_000,
+    timeoutMs: 0, // 0 = 按 provider 分档（本地 90s / 远端 30s）；显式配置优先
     minIntervalMs: 90_000,
     maxCallsPerTurn: 1,
     maxSlotChanges: 8, // 助手单次可改槽位数上限（护栏）
@@ -2203,6 +2273,15 @@ export async function apply(ctx, config) {
   Object.defineProperty(cfg, 'download', { get: flatSection('download', DEFAULT_CONFIG.download), configurable: true, enumerable: true })
   Object.defineProperty(cfg, 'toolGloss', { get: flatSection('toolGloss', DEFAULT_CONFIG.toolGloss), configurable: true, enumerable: true })
   Object.defineProperty(cfg, 'ops', { get: flatSection('ops', DEFAULT_CONFIG.ops), configurable: true, enumerable: true })
+  // 0.13.0：停滞阈值逐叶子解包（设置页改完立即生效）。
+  for (const key of ['staleMs', 'idleEndMs', 'fileStaleMs']) {
+    const raw = config && typeof config === 'object' ? config[key] : undefined
+    Object.defineProperty(cfg, key, {
+      get: () => readVolatile(raw, DEFAULT_CONFIG[key]),
+      configurable: true,
+      enumerable: true,
+    })
+  }
   const majorRaw = config && typeof config === 'object' ? config.notifyMajorChanges : undefined
   Object.defineProperty(cfg, 'notifyMajorChanges', {
     get: () => readVolatile(majorRaw, DEFAULT_CONFIG.notifyMajorChanges),
@@ -2520,7 +2599,11 @@ export async function apply(ctx, config) {
   // 诊断日志——没有这层，调用方只能看到「调用失败（assistant-empty）」。
   async function callAssistant({ system, user, a, sessionId, phase }) {
     const startedAt = now()
-    const timeoutMs = Math.max(2000, Number(a.timeoutMs) || 20000)
+    // 0.13.0：超时按 provider 分档。本地 35B 一次 review 远超 20s，写死 20000 等于
+    // 「注定超时」；显式配置（>0）永远优先，未配时才按 isLocalRouteName 分档。
+    // 本地路由默认 90s、远端 30s——**必须**配套链层的 timeout-skipped 降级，
+    // 否则只是把 20s 空耗换成 90s 空耗。
+    const timeoutMs = assistantTimeoutPlan(a)
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     let raw = ''
@@ -2549,7 +2632,7 @@ export async function apply(ctx, config) {
           }
         }
         // 超时先到：abort 会把 stream 打断，别把「没收到内容」误报成空响应。
-        if (controller.signal.aborted) throw new Error(`assistant-timeout: ${timeoutMs}ms 内未完成`)
+        if (controller.signal.aborted) throw assistantTimeoutError(timeoutMs)
         if (raw.trim() === '') throw new Error('assistant-empty')
         return raw
       }
@@ -2584,6 +2667,13 @@ export async function apply(ctx, config) {
       if (raw.trim() === '') throw new Error('assistant-empty')
       return raw
     } catch (err) {
+      // 超时统一打码：AbortController 触发的 fetch abort 是 AbortError，必须一并识别，
+      // 否则 direct 链会把「注定超时」当普通传输失败逐条重试。
+      const timedOut = controller.signal.aborted || (err instanceof Error && err.code === 'assistant-timeout')
+      if (timedOut && err instanceof Error && err.code !== 'assistant-timeout') {
+        err.code = 'assistant-timeout'
+        err.message = `assistant-timeout: ${timeoutMs}ms 内未完成`
+      }
       writeDiag('assistant', {
         phase: String(phase || 'assistant'),
         sessionId: String(sessionId || ''),
@@ -2649,6 +2739,24 @@ export async function apply(ctx, config) {
         const message = err instanceof Error ? err.message : String(err)
         failures.push(`${route.provider || '(direct)'}/${route.model}：${message}`)
         attempts.push({ index: i, provider: route.provider, model: route.model, transport: message })
+        // 0.13.0：超时是本轮「跳过」而不是「传输失败」——对注定超时的路由逐条重试
+        // 只会把 minIntervalMs 的等待期整段耗光。立即停止本轮剩余路由，交回调用侧
+        // 记一次指标，等下一个 minIntervalMs 窗口再试。
+        if (err instanceof Error && err.code === 'assistant-timeout') {
+          writeDiag('assistant-chain', {
+            phase: String(phase || 'assistant'),
+            sessionId: String(sessionId || ''),
+            skipped: 'timeout-skipped',
+            timedOutAt: i,
+            chain: chain.map((r) => ({ provider: r.provider, model: r.model })),
+            attempts: attempts.slice(0, 12),
+            request: { systemChars: String(system || '').length, userChars: String(user || '').length },
+          })
+          const error = new Error(`assistant 本轮跳过（超时）：${failures.join(' ｜ ')}`)
+          error.code = 'timeout-skipped'
+          error.failures = failures
+          throw error
+        }
       }
     }
     if (skipped === chain.length) {
@@ -2721,6 +2829,10 @@ export async function apply(ctx, config) {
           autoApply: a.autoApply !== false,
           // 0.12.0：回退链条数（只追加；旧客户端忽略）。0 表示只有主路由。
           fallbacks: (Array.isArray(a.fallbacks) ? a.fallbacks : []).length,
+          // 0.13.0：超时跳过 / 漂移升级次数（只追加只读字段，旧客户端忽略）。
+          timeoutMs: assistantTimeoutPlan(a),
+          skips: (() => { const o = observers.get(state.sessionId); return o ? Math.trunc(Number(o.assistantSkips) || 0) : 0 })(),
+          escalations: (() => { const o = observers.get(state.sessionId); return o ? Math.trunc(Number(o.assistantEscalations) || 0) : 0 })(),
         }
       })(),
       serverTime: now(),
@@ -2736,6 +2848,9 @@ export async function apply(ctx, config) {
           detail: cfg.observer.detail === 'full' ? 'full' : 'lean',
           refreshMs: Number(cfg.observer.refreshMs) || 0,
           emitSalience: Number(cfg.observer.emitSalience) || 0,
+          // 0.14.0：心跳双边界回声（只追加只读字段，锚点契约不变）
+          heartbeatMaxMs: Number(cfg.observer.heartbeatMaxMs) || 0,
+          heartbeatSteps: Math.max(1, Number(cfg.observer.heartbeatSteps) || 1),
           autoSyncThrottleMs: Number(cfg.observer.autoSyncThrottleMs) || 0,
           lastScore: o ? Number(o.lastScore) || 0 : 0,
         }
@@ -3237,6 +3352,9 @@ export async function apply(ctx, config) {
    */
   async function performWrapUp(sessionId, agent, segmentSummary) {
     const o = obsOf(sessionId)
+    //  收段即本轮的检查点已兑现——同一轮不再重复催总结。
+    const goal = (states.get(sessionId) || {}).goal
+    if (goal) o.checkpointRound = Math.trunc(Number(goal.currentRound) || 0)
     const summary = text(segmentSummary, 800) || ''
     let archive = null
     try {
@@ -3373,6 +3491,18 @@ export async function apply(ctx, config) {
     } catch (_err) {}
     const round = g.roundsStarted + 1
     const revision = current.revision
+    //  记下本轮起点（板完成数 / 计划勾选快照），检查点只认「本轮新增完成」。
+    const checkpointObs = obsOf(sessionId)
+    checkpointObs.goalRoundStart = {
+      round,
+      started: false,
+      done: current.items.filter((item) => item.status === 'done').length,
+      plan: planCheckedStats(sessionId),
+      // 工作集指纹：检查点的历史有用度门靠它判「这 30 步是不是还在啃同一批料」。
+      workSet: workSetOf(current.items),
+    }
+    checkpointObs.checkpointRound = 0
+    checkpointObs.checkpointText = ''
     const content = renderGoalRoundContent(sessionId, round, goalView(sessionId))
     const message = {
       id: `pg-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -3646,7 +3776,7 @@ ${lines.join('\n')}
     // 板走完计划是更新静默停下的地方：空板之外，全完成或超 10 分钟没更新都再推一次。
     const allDone = state.items.every((item) => item.status === 'done')
     const idleMs = now() - (finiteNumber(state.updatedAt) ?? 0)
-    if (!allDone && idleMs < STALE_MS) return ''
+    if (!allDone && idleMs < Number(cfg.staleMs)) return ''
     // 投影每次 model request 重建而非每回合一次：一回合至多推一次，避免每步都邀请 changes=[]。
     const at = now()
     const lastNudge = lastKickoffAt.get(sessionId) ?? 0
@@ -3676,12 +3806,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         // 0.9.2 防抖：观察块上次渲染文本与失效条件（板 rev / 同步档位 / 刷新窗口）。
         obsCache: null,
         lastScore: 0, // 0.10.0 显著性门：上次软路径评估出的 score，供 snapshot/取证观测
-        assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '',
+        assistantCalls: 0, lastAssistantAt: 0, assistantNote: '', assistantError: '', assistantSkips: 0, assistantEscalations: 0,
         // v0.7.0 R4：重大变更提醒的去重位。turnSeq 每个用户回合 +1，noticeTurn 记
         // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
         turnSeq: 0, noticeTurn: -1, noticeRev: 0, lastNoticeAt: 0, noticeTier: '',
         // 0.12.0 R3/R2：本回合工具调用计数、上一回合收尾事实、一次性 goal 建议。
         turnCalls: 0, lastTurnCalls: 0, lastTurnEnd: null, goalSuggest: null,
+        // goal 轮检查点：本轮起点基线、已发检查点的轮次与文本（每轮一次）。
+        goalRoundStart: null, checkpointRound: 0, checkpointText: '',
         // v0.7.0 R1/R2：下载事实态。都是单值（非环）：长会话下 observers 不随事件数增长。
         lastDownload: null, lastResult: null, downloadGuess: null }
       observers.set(sid, o)
@@ -3703,8 +3835,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   function briefArgs(raw) {
+    // P0：PTC 通道（run_code 内 tools.x(...)）传进来的 arguments 已经是**对象**，
+    // 直接 String(raw) 会得到 "[object Object]" 并被写进 current 污染模型看到的文本。
+    // 对象先 stringify 再走同一条解析路径。
+    const source = raw !== null && typeof raw === 'object' ? JSON.stringify(raw) : String(raw || '')
     try {
-      const v = JSON.parse(String(raw || ''))
+      const v = JSON.parse(source)
       if (isObject(v)) {
         for (const key of ['command', 'path', 'file_path', 'pattern', 'query', 'url', 'name', 'title']) {
           if (typeof v[key] === 'string' && v[key].trim()) return `${key}=${v[key].trim().slice(0, 70)}`
@@ -3713,7 +3849,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         return lines.length > 90 ? lines.slice(0, 90) + '…' : lines
       }
     } catch (_err) {}
-    const s = String(raw || '').trim()
+    const s = source.trim()
     return s.length > 90 ? s.slice(0, 90) + '…' : s
   }
 
@@ -3932,11 +4068,17 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   // 观察者自动补 current：只用事实（最近一次工具调用），不动 status/percent。
+  // 0.14.0 心跳：时间上限 heartbeatMaxMs（默认 100s）或步数下限 heartbeatSteps（默认 3 步），
+  // 任一命中即检查；autoSyncThrottleMs 只做两次写入之间的最小间隔（默认 20s）。
   function maybeAutoSync(sid, at) {
     if (!cfg.observer.autoSyncCurrent) return
     if (!cfg.observer.enabled || !boardHasWork(sid)) return
     const o = obsOf(sid)
-    if (o.stepsSinceBoard < cfg.observer.maxIdleSteps && at - o.lastBoardAt < cfg.observer.maxIdleMs) return
+    const hbMaxMs = Number(cfg.observer.heartbeatMaxMs) > 0 ? Number(cfg.observer.heartbeatMaxMs) : 100000
+    const hbSteps = Math.max(1, Number(cfg.observer.heartbeatSteps) || 3)
+    const dueByTime = at - o.lastBoardAt >= hbMaxMs
+    const dueByStep = o.stepsSinceBoard >= hbSteps
+    if (!dueByTime && !dueByStep) return
     if (at - o.lastAutoSyncAt < cfg.observer.autoSyncThrottleMs) return
     const lastTool = o.tools[o.tools.length - 1]
     if (!lastTool || at - lastTool.at > cfg.observer.maxIdleMs) return
@@ -3992,8 +4134,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   /** 快照里的助手块：把「注册校验失败」作为独立字段回显（只追加，旧客户端忽略）。 */
   function obsErrorOfLive() {
     // 任一在场会话记下的 provider-not-registered 都值得回显（单值足够，避免扫全表）。
+    // 0.13.0：timeout-skipped 同样要能读到——否则「超时降级」在界面上等于静默。
     for (const o of observers.values()) {
       if (o && o.assistantError === 'provider-not-registered') return o.assistantError
+    }
+    for (const o of observers.values()) {
+      if (o && o.assistantError === 'timeout-skipped') return o.assistantError
     }
     return ''
   }
@@ -4080,18 +4226,40 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (o.assistantCalls >= Number(a.maxCallsPerTurn || 1)) return
     const state = states.get(sid)
     if (!state) return
+    const sinceAt = o.lastAssistantAt
     o.assistantCalls += 1
     o.lastAssistantAt = at
     const lastOutput = o.outputs[o.outputs.length - 1]
     const files = Array.isArray(o.files) ? o.files.slice(-4).map((f) => f.path) : []
     const planText = planBrief(sid)
+    // 0.13.0：大幅不符 → 升级。判据复用 buildPlanDrift（零重复真相源）：
+    // missing 或 doneMismatch 达到 escalateMismatchCount 即视为「现实与计划表大幅对不上」。
+    // 命中时：① 板面切 full 完整清单（不再只喂增量）；② 注入 PLAN-DRIFT 结构化事实，
+    // 强制助手产出真实 board.changes —— 这就是「LLM 真实改板 reconcile」。
+    const drift = planDriftOf(sid)
+    const escalateThreshold = Number(cfg.observer.escalateMismatchCount) || 0
+    const escalated = Boolean(drift && escalateThreshold > 0 &&
+      (drift.missing.length >= escalateThreshold || drift.doneMismatch.length >= escalateThreshold))
+    if (escalated) o.assistantEscalations += 1
     const lines = [
       `目标：${state.goal && state.goal.phase === 'active' ? JSON.stringify(state.goal.objective) : '(无)'}`,
-      ...renderChecklist(state, cfg.observer.maxItems),
+      // 请求瘦身：未升级时只喂「未关闭项 + 本轮变化项」，不再塞整块板快照
+      // （整板 renderChecklist 是 userChars 1.3~2.1k 的主要来源）。
+      ...(escalated
+        ? renderChecklist(state, cfg.observer.maxItems, false)
+        : renderAssistantWindow(state, sinceAt, cfg.observer.maxItems)),
       lastOutput ? `最近输出：${lastOutput.text}` : '最近输出：—',
       o.tools.length ? `最近动作：${o.tools.slice(-cfg.observer.maxTools).map(toolLabel).join(' → ')}` : '最近动作：—',
       files.length ? `最近改动：${files.join(' · ')}` : '最近改动：—',
     ]
+    if (escalated) {
+      lines.push([
+        'PLAN-DRIFT：板与 tasks.md 大幅不符，必须产出 board.changes 改板（add 缺项 / edit 完成态）。',
+        `缺项 ${drift.missing.length}：${drift.missing.slice(0, 10).join('、') || '—'}`,
+        `完成态不符 ${drift.doneMismatch.length}：${drift.doneMismatch.slice(0, 10).join('、') || '—'}`,
+        `多余项 ${drift.extra.length}：${drift.extra.slice(0, 10).join('、') || '—'}`,
+      ].join('\n'))
+    }
     // plan 文档是**助手细化板的主原料**：用户明确要求让任务管理 LLM 读 spec/tasks/checklist。
     if (planText) lines.push(planText)
     try {
@@ -4110,10 +4278,48 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     } catch (err) {
       // 全链都解析不到 → 沿用既有的「未注册」点名；其余（含 chain-exhausted 的逐条
       // 原因汇总）按原样进 assistantError。坏 JSON 不走这里，仍记 proposal-unparsable。
+      if (err instanceof Error && err.code === 'timeout-skipped') {
+        // 超时不是失败而是「本轮跳过」：只记一次指标，等 minIntervalMs 窗口再试。
+        o.assistantSkips += 1
+        o.assistantError = 'timeout-skipped'
+        return
+      }
       o.assistantError = err instanceof Error && err.code === 'all-unregistered'
         ? 'provider-not-registered'
         : (err instanceof Error ? err.message : String(err))
     }
+  }
+
+  /**
+   * 0.13.0：助手输入的瘦身窗口——只给「未关闭项 + 自上次检查以来变化过的项」。
+   * 与 renderChecklist 的差别：done 项只在刚变化时出现一次，之后不再重复占字节。
+   * 顺序沿用板的 order，保证同一状态两次渲染字节稳定（缓存/回归断言都靠这个）。
+   */
+  function renderAssistantWindow(state, sinceAt, maxItems) {
+    const limit = Math.max(1, Number(maxItems) || 12)
+    const items = state.items.slice().sort((a, b) => a.order - b.order)
+    const changed = []
+    const open = []
+    // sinceAt=0 表示「本会话还没问过」：此时没有「本轮变化」可言，只喂未关闭项，
+    // 否则 updatedAt>0 恒真，整板 done 项又会被塞回来（瘦身形同虚设）。
+    const hasWindow = Number(sinceAt || 0) > 0
+    for (const item of items) {
+      const touched = hasWindow && Number(item.updatedAt) > Number(sinceAt)
+      if (item.status !== 'done') open.push(item)
+      else if (touched) changed.push(item)
+    }
+    const picked = changed.concat(open)
+    if (picked.length === 0) return ['（板无未关闭项，本窗口也无变化）']
+    const marks = { done: '[x]', doing: '[~]', blocked: '[!]', todo: '[ ]' }
+    const rows = picked.slice(0, limit).map((item) => {
+      const bits = [`${marks[item.status] || '[ ]'} ${item.title}（${item.percent}%）`]
+      if (item.status === 'doing' && item.current) bits.push(`当前：${item.current}`)
+      if (item.status === 'doing' && item.next) bits.push(`下一步：${item.next}`)
+      if (item.status === 'blocked') bits.push(`阻塞：${item.note || '等待中'}`)
+      return '- ' + bits.join(' · ')
+    })
+    if (picked.length > limit) rows.push(`- …另有 ${picked.length - limit} 项未列出`)
+    return rows
   }
 
   function renderChecklist(state, maxItems, windowed = false) {
@@ -4131,8 +4337,16 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       return '- ' + bits.join(' · ')
     }
     if (!windowed) {
-      const lines = items.slice(0, maxItems).map(row)
-      if (items.length > maxItems) lines.push(`- …另有 ${items.length - maxItems} 项`)
+      // full 模式（0.13.x）：以 doing 为 0 开窗 [-5, +∞)——doing 前只留最近 5 项做
+      // 上下文，更早的完成项遮蔽；doing 及其后（剩余计划）**全部**列出，不再按
+      // maxItems 截断、也不再另起「另有 N 项」。隐藏项仍用行内 … 标注（不占行数）。
+      const FULL_LOOKBACK = 5
+      let focus = items.findIndex((it) => it.status === 'doing')
+      if (focus < 0) focus = items.findIndex((it) => it.status !== 'done')
+      if (focus < 0) focus = 0
+      const start = Math.max(0, focus - FULL_LOOKBACK)
+      const lines = items.slice(start).map(row)
+      if (start > 0) lines[0] = `- …${lines[0].slice(2)}`
       return lines
     }
     // 0.11.1 lean 窗口：以 doing 为中心上下各留 3 行、总行数 ≤7；隐藏项用行内省略号
@@ -5044,6 +5258,101 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     return text
   }
 
+  // 计划勾选快照：goal 轮检查点用「完成了几个 task / 整个 phase」作完成信号。
+  // 只读已绑定计划（planSlug）；未绑定时返回 null，由板项 done 增量单独判定。
+  function planCheckedStats(sid) {
+    const state = states.get(sid)
+    if (!state || !state.planSlug || String(cfg.planSync || 'off') === 'off') return null
+    const plan = scanPlan(String(sid))
+    if (!plan || !Array.isArray(plan.phases)) return null
+    let checked = 0
+    let total = 0
+    let completedPhases = 0
+    for (const phase of plan.phases) {
+      const tasks = Array.isArray(phase.tasks) ? phase.tasks : []
+      if (tasks.length === 0) continue
+      const done = tasks.filter((task) => task && task.checked).length
+      checked += done
+      total += tasks.length
+      if (done === tasks.length) completedPhases += 1
+    }
+    return total > 0 ? { checked, total, completedPhases } : null
+  }
+
+  /**
+   * 本轮工作集的指纹：未完成项的 title+status 排序后拼串。用来回答「这 30 步是
+   * 不是一直在啃同一块料」——同一批未完成项、没有新增、没有完成，就说明历史原文
+   * 大概还在用，此时催收段会把它挤掉。
+   */
+  function workSetOf(items) {
+    return (Array.isArray(items) ? items : [])
+      .filter((item) => item && item.status !== 'done')
+      .map((item) => `${String(item.status || '')}:${String(item.title || '')}`)
+      .sort()
+      .join('|')
+  }
+
+  /**
+   * goal 轮检查点：长回合跑到 `goalCheckpointOps` 步、且本轮出现完成信号
+   * （板项 done 增加 / tasks.md 勾选增加 / 整个 phase 完成）时，注入一小块
+   * 「可以先收段」的提示。信号全部来自事实（板状态与计划文件勾选），不做语义猜测；
+   * 每轮只发一次，派发新轮或收段时复位。步数没有完成信号时由 2×阈值兜底。
+   *
+   * 三条边界：
+   *   1. 收段从不强制——插件没有 turn 阻断权，`goalCheckpointMode` 只改措辞
+   *      （suggest=「可以先」/ require=「先收段再开」/ off=整块关）。
+   *   2. 历史有用度门（`goalCheckpointHistoryGate`）：工作集自本轮起点没变过时，
+   *      1× 阈值不催，只等 2× 兜底轻提示——那 30 步还在啃同一批料，原文还在用。
+   *   3. 达到阈值但完成信号为空、又没过 2× 阈值：不发。
+   */
+  function goalCheckpointContext(sid) {
+    const mode = String(cfg.goalCheckpointMode || 'suggest')
+    if (mode === 'off') return ''
+    const threshold = Math.trunc(Number(cfg.goalCheckpointOps) || 0)
+    if (threshold <= 0) return ''
+    const state = states.get(sid)
+    if (!state || !isEnabled(sid)) return ''
+    const g = state.goal
+    if (!g || g.phase !== 'active' || g.activation !== 'armed') return ''
+    const round = Math.trunc(Number(g.currentRound) || 0)
+    if (round <= 0) return ''
+    const o = obsOf(sid)
+    if (Math.trunc(Number(o.checkpointRound) || 0) === round) return String(o.checkpointText || '')
+    const start = o.goalRoundStart && Math.trunc(Number(o.goalRoundStart.round) || 0) === round ? o.goalRoundStart : null
+    // 轮次已派发但本轮的 turn 还没打开（回合间隙）：turnCalls 还停在上个回合，不能算进本轮。
+    if (!start || start.started !== true) return ''
+    const ops = Number(o.turnCalls) || 0
+    if (ops < threshold) return ''
+    const done = state.items.filter((item) => item.status === 'done').length
+    const plan = planCheckedStats(sid)
+    const startPlan = start.plan || null
+    const doneDelta = Math.max(0, done - (Number(start.done) || 0))
+    const checkedDelta = plan ? Math.max(0, plan.checked - (startPlan ? Number(startPlan.checked) || 0 : 0)) : 0
+    const phaseDelta = plan ? Math.max(0, plan.completedPhases - (startPlan ? Number(startPlan.completedPhases) || 0 : 0)) : 0
+    const hardCap = ops >= threshold * 2
+    const hasSignal = doneDelta > 0 || checkedDelta > 0 || phaseDelta > 0
+    // 历史有用度门（`goalCheckpointHistoryGate`，默认开）：本回合的工作集（未完成项的
+    // title+status）自轮次起点换过，说明这几十步已经从旧料挪到新料上，历史原文在后续
+    // 步骤里大概不再被引用 —— 这本身就是「可以收段」的证据，不必等板项标 done。
+    // 关掉即退回 0.14.x 的严格口径：只有完成信号（或 2× 兜底）才催。
+    const churned = typeof start.workSet === 'string' && workSetOf(state.items) !== start.workSet
+    const churnCounts = cfg.goalCheckpointHistoryGate === true && churned
+    if (!hasSignal && !churnCounts && !hardCap) return ''
+    const signal = []
+    if (doneDelta > 0) signal.push(`板完成 +${doneDelta} 项`)
+    if (checkedDelta > 0) signal.push(`tasks.md 勾选 +${checkedDelta} 项`)
+    if (phaseDelta > 0) signal.push(`完成 ${phaseDelta} 个 phase`)
+    if (signal.length === 0 && churnCounts) signal.push('本回合工作集已换（旧料大概不再引用）')
+    const why = signal.length ? signal.join('、') : '已跑满步数上限'
+    const soft = mode === 'require'
+      ? '先收段再开新方向'
+      : '可以考虑先收段再开新方向（还在用同一批上下文就继续做）'
+    const text = `<progress-goal-checkpoint>\n本回合已 ${ops} 步工具调用，${why}。${soft}：把已推进项标 done 并写证据，写 3 行段摘要（完成/证据/下一步），然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'})；已全部完成则报 complete。\n</progress-goal-checkpoint>`
+    o.checkpointRound = round
+    o.checkpointText = text
+    return text
+  }
+
   // 鲸程文件上报协议：仅 board 关闭的会话注入（开板会话 progress_update 是唯一写通道）。
   function protocolText(sid) {
     const who = String(sid || '')
@@ -5284,7 +5593,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     else if (t && t.active) ref = Number(t.lastActivityAt) || 0
     if (!ref) return 0
     const gap = atMs - ref
-    return gap > FILE_STALE_MS ? Math.max(1, Math.round(gap / 60000)) : 0
+    return gap > Number(cfg.fileStaleMs) ? Math.max(1, Math.round(gap / 60000)) : 0
   }
 
   // 自动层单任务展示载荷：board 开且有 items 时阶段/百分比取板事实，关板退回鲸程旧行为。
@@ -5621,6 +5930,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         reconcileCallsThisTurn.set(sid, 0)
         // 0.12.0 R3：新回合从 0 计工具调用（上一回合的值留在 lastTurnCalls）。
         obsOf(sid).turnCalls = 0
+        //  goal 轮检查点从本轮 turn 真正打开才开始计步——派发与 turn/start
+        // 之间的间隙里 turnCalls 还停在上个回合，算进来会让新轮一开局就「满步」。
+        {
+          const gs = obsOf(sid).goalRoundStart
+          const gc = (states.get(sid) || {}).goal
+          if (gs && gs.started !== true && gc && Number(gc.currentRound) === Number(gs.round)) gs.started = true
+        }
         const task = taskOf(sid)
         markLineage(task, session)
         const pendingText = userTextMap.get(sid) || ''
@@ -5732,7 +6048,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     try {
       const atMs = now()
       for (const [sid, t] of taskMap) {
-        if (t.active && t.open === true && atMs - t.lastActivityAt > IDLE_END_MS) endTask(sid)
+        if (t.active && t.open === true && atMs - t.lastActivityAt > Number(cfg.idleEndMs)) endTask(sid)
       }
       // v0.6.0：归档保留策略，默认每 24h 扫一遍（archivePruneMs 可调，测试用 0）。
       const rawInterval = Number(cfg.archivePruneMs)
@@ -6932,7 +7248,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             changed: result.changed,
             // PTC 通道绕过 schema，坏词表/坏字段在这里回声，模型下一轮能自己修。
             warnings: result.warnings,
-            goalReopened: result.goalReopened === true || undefined,
+            // P0：必须恒为布尔。`x === true || undefined` 在 false 分支产出
+            // `goalReopened: undefined`，键仍被 Reflect.ownKeys 收集，宿主
+            // snapshotToolValue→walkJsonValue 整树判死（value is not lossless JSON），
+            // 模型会因工具持续报错而不敢再调用。
+            goalReopened: result.goalReopened === true,
             completion: {
               boardDone,
               boardTotal: snap.items.length,
@@ -7215,6 +7535,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           order: 63,
           text: () => observerNudgeContext(sessionId),
         })
+        //  goal 轮检查点——长回合出现完成信号时提示先收段总结。
+        const offGoalCheckpoint = agent.ctx.systemPrompt.context({
+          name: 'progress-union-goal-checkpoint',
+          order: 64,
+          text: () => goalCheckpointContext(sessionId),
+        })
         return () => {
           offPolicy()
           offContext()
@@ -7222,6 +7548,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           offResume()
           offObserver()
           offNudge()
+          offGoalCheckpoint()
         }
       },
       'progress-union: prompt policy, user edits and empty-board kickoff',

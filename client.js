@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.12.0"; /* ladder:ver */
+  var STAR_VERSION = "0.13.0-rc.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -482,6 +482,27 @@ window.__ModuleLoader__.load({
       setAuthorityRounds: '只产轮次草案',
       setInterval: '最小间隔（毫秒）',
       setIntervalHint: '两次审查之间的最小间隔，默认 90000',
+      setTimeoutMs: '单条路由超时',
+      setTimeoutMsHint: '默认 0 = 按 provider 分档（本地 90s / 远端 30s）；填 >0 则显式优先，下限 2000',
+      setEscalateMismatchCount: '大幅不符升级阈值',
+      setEscalateMismatchCountHint: '板与 tasks.md 的缺项/完成态不符达到此数量即升级为真实改板（0=关闭）',
+      setStaleMs: '停滞阈值',
+      setStaleMsHint: '板多久没更新算停滞并再推一次（默认 600000）；与观察节流无关',
+      setIdleEndMs: '空转结束阈值',
+      setIdleEndMsHint: 'turn 打开但多久无活动就兜底结束（默认 600000）',
+      setFileStaleMs: '陈旧显示阈值',
+      setFileStaleMsHint: '上报/板数据多久未更新就显示为陈旧（默认 120000）',
+      setGoalCheckpointOps: '收段检查点步数',
+      setGoalCheckpointOpsHint: '/progress-goal 续轮里本回合工具调用达到这个数、且出现收段信号时提示总结（默认 30，0=关）。信号：板项完成、计划勾选增加、或本回合工作集换过（旧料大概不再引用）。',
+      setGoalCheckpointMode: '检查点措辞',
+      setGoalCheckpointModeHint: 'suggest（默认）= 只是建议「可以考虑收段」，模型可判断继续；require = 「先收段再开新方向」；off = 整块关闭。收段从不强制——插件没有 turn 阻断权。',
+      setGoalCheckpointOff: '关闭',
+      setGoalCheckpointSuggest: '建议',
+      setGoalCheckpointRequire: '要求',
+      setGoalCheckpointHistoryGate: '按历史有用度判定',
+      setGoalCheckpointHistoryGateHint: '开（默认）：本回合工作集换过才算收段信号——说明历史原文在后续步骤里大概不再被引用。关：退回严格口径，只有板项完成/计划勾选增加或跑满 2× 步数才提示。',
+      setSegmentOps: '段预算步数',
+      setSegmentOpsHint: '开轮提示里写死的静态预算说明（默认 90，0=不写）。与收段检查点的分工：这个只是写在开轮文案里，那个是真到点才响的提醒。',
       setAutoApply: '自动落地槽位',
       setObserverEnabled: '启用观察者',
       setObserverDetail: '观察块详略',
@@ -490,8 +511,12 @@ window.__ModuleLoader__.load({
       setObserverDetailFull: '完整',
       setMaxIdleSteps: '滞后步数阈值',
       setMaxIdleMs: '滞后时长阈值（毫秒）',
+      setHeartbeatMaxMs: '心跳时间上限（毫秒）',
+      setHeartbeatMaxMsHint: '板静默超过这个时长，观察者必查一次（默认 100000）。决定最慢多久刷新一次进度：调小更实时，调大更省 token。',
+      setHeartbeatSteps: '心跳步数下限（步）',
+      setHeartbeatStepsHint: '距上次写板超过这么多步，观察者必查一次（默认 3）。快节奏会话靠它兜住，不用干等时间上限。',
       setAutoSyncCurrent: '自动同步 current',
-      setAutoSyncThrottleMs: '自动同步节流（毫秒）',
+      setAutoSyncThrottleMs: '自补最小间隔（毫秒）',
       setMaxItems: '清单条目上限',
       setRefreshMs: '观察块刷新窗（毫秒）',
       setRefreshMsHint: '板版本与同步档位不变时，窗口内观察块文本原样复用：宿主每变一次文本就落一条 runtime-context 快照消息进历史，窗口越小越实时、越大越省 token',
@@ -746,6 +771,27 @@ window.__ModuleLoader__.load({
       setAuthorityRounds: 'Round draft only',
       setInterval: 'Min interval (ms)',
       setIntervalHint: 'Minimum gap between two audits, default 90000',
+      setTimeoutMs: 'Per-route timeout',
+      setTimeoutMsHint: '0 = tiered by provider (local 90s / remote 30s); >0 wins explicitly, floor 2000',
+      setEscalateMismatchCount: 'Drift escalation threshold',
+      setEscalateMismatchCountHint: 'Escalate to a real board reconcile once missing/done-mismatch items reach this count (0 = off)',
+      setStaleMs: 'Stall threshold',
+      setStaleMsHint: 'How long the board may stay untouched before it counts as stalled (default 600000)',
+      setIdleEndMs: 'Idle end threshold',
+      setIdleEndMsHint: 'How long an open turn may stay idle before it is force-ended (default 600000)',
+      setFileStaleMs: 'Stale display threshold',
+      setFileStaleMsHint: 'How long report/board data may stay untouched before showing as stale (default 120000)',
+      setGoalCheckpointOps: 'Checkpoint step count',
+      setGoalCheckpointOpsHint: 'Inside a /progress-goal round, once this many tool calls ran AND a wrap-up signal appeared, prompt for a summary (default 30, 0 = off). Signals: board items done, plan boxes checked, or this round changed its working set (the old material is likely no longer referenced).',
+      setGoalCheckpointMode: 'Checkpoint wording',
+      setGoalCheckpointModeHint: 'suggest (default) = merely offers "you may wrap up"; require = "wrap up before opening new work"; off = disables the block. Wrapping up is never forced — the plugin cannot block a turn.',
+      setGoalCheckpointOff: 'Off',
+      setGoalCheckpointSuggest: 'Suggest',
+      setGoalCheckpointRequire: 'Require',
+      setGoalCheckpointHistoryGate: 'Judge by history usefulness',
+      setGoalCheckpointHistoryGateHint: 'On (default): only a changed working set counts as a wrap-up signal, i.e. the historical original text is probably no longer referenced by later steps. Off: strict mode — only board/plan completion or 2x the step count prompts.',
+      setSegmentOps: 'Segment budget (steps)',
+      setSegmentOpsHint: 'Static budget sentence written into the round kickoff (default 90, 0 = omit). Unlike the checkpoint, which only fires when the threshold is actually reached.',
       setAutoApply: 'Auto-apply slot changes',
       setObserverEnabled: 'Enable observer',
       setObserverDetail: 'Observer detail',
@@ -754,8 +800,12 @@ window.__ModuleLoader__.load({
       setObserverDetailFull: 'Full',
       setMaxIdleSteps: 'Overdue step threshold',
       setMaxIdleMs: 'Overdue time threshold (ms)',
+      setHeartbeatMaxMs: 'Heartbeat time cap (ms)',
+      setHeartbeatMaxMsHint: 'After the board stays silent this long the observer checks in at least once (default 100000). Smaller = fresher, larger = fewer tokens.',
+      setHeartbeatSteps: 'Heartbeat step floor (steps)',
+      setHeartbeatStepsHint: 'The observer checks in after this many steps without a board write (default 3), covering fast sessions before the time cap is reached.',
       setAutoSyncCurrent: 'Auto-sync current',
-      setAutoSyncThrottleMs: 'Auto-sync throttle (ms)',
+      setAutoSyncThrottleMs: 'Auto-sync min gap (ms)',
       setRefreshMs: 'Observer refresh window (ms)',
       setRefreshMsHint: 'While board revision and sync tier stay the same the block text is reused verbatim inside this window: the host appends one runtime-context snapshot message per text change, so smaller = fresher, larger = cheaper tokens',
       setEmitSalience: 'Salience emit threshold (0-1)',
@@ -3228,6 +3278,26 @@ window.__ModuleLoader__.load({
         }),
         unit ? h('span', { key: 'unit', className: 'dsu-unit' }, unit) : null,
       ]
+      // 0.13.0：顶层标量输入（staleMs/idleEndMs/fileStaleMs 不属于任何分组，
+      // 宿主 mutate 的 path 是单段）。改完立即落盘，与 todoSync/notifyMajorChanges 同式。
+      const topNumberInput = (key, fallback, step, unit) => [
+        h('input', {
+          key: 'input',
+          className: 'dsu-input',
+          type: 'number',
+          step,
+          value: String(Object.prototype.hasOwnProperty.call(draft, key)
+            ? draft[key]
+            : (value[key] === undefined || value[key] === null ? fallback : value[key])),
+          disabled: !writable,
+          onChange: (e) => {
+            const next = Number(e.target.value)
+            setDraft((prev) => ({ ...prev, [key]: next }))
+            void commit(key, next)
+          },
+        }),
+        unit ? h('span', { key: 'unit', className: 'dsu-unit' }, unit) : null,
+      ]
       const switchInput = (group, base, key, fallback) =>
         h(SettingsSwitch, {
           checked: readField(group, key, fallback) !== false,
@@ -3248,7 +3318,8 @@ window.__ModuleLoader__.load({
           },
         })
 
-      const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges')
+      const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges') ||
+        ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointOps', 'segmentOps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
@@ -3388,6 +3459,8 @@ window.__ModuleLoader__.load({
             : h(SettingsRow, { label: t('setAuthority') },
                 segmentInput('assistant', assistant, 'authority', 'both', [['both', t('setAuthorityBoth')], ['slots', t('setAuthoritySlots')], ['rounds', t('setAuthorityRounds')]])),
           mode === '' ? null : h(SettingsRow, { label: t('setInterval'), hint: t('setIntervalHint') }, numberInput('assistant', 'minIntervalMs', 90000, 1000, 'ms')),
+          // 0.13.0：单条路由超时预算。0 = 按 provider 分档（本地 90s / 远端 30s）。
+          mode === '' ? null : h(SettingsRow, { label: t('setTimeoutMs'), hint: t('setTimeoutMsHint') }, numberInput('assistant', 'timeoutMs', 0, 1000, 'ms')),
           mode === '' ? null : h(SettingsRow, { label: t('setAutoApply') }, switchInput('assistant', assistant, 'autoApply', true)),
         ),
         h(
@@ -3398,11 +3471,35 @@ window.__ModuleLoader__.load({
             segmentInput('observer', observer, 'detail', 'lean', [[ 'lean', t('setObserverDetailLean') ], [ 'full', t('setObserverDetailFull') ]])),
           h(SettingsRow, { label: t('setMaxIdleSteps') }, numberInput('observer', 'maxIdleSteps', 6, 1, '步')),
           h(SettingsRow, { label: t('setMaxIdleMs') }, numberInput('observer', 'maxIdleMs', 180000, 1000, 'ms')),
+          h(SettingsRow, { label: t('setHeartbeatMaxMs'), hint: t('setHeartbeatMaxMsHint') }, numberInput('observer', 'heartbeatMaxMs', 100000, 10000, 'ms')),
+          h(SettingsRow, { label: t('setHeartbeatSteps'), hint: t('setHeartbeatStepsHint') }, numberInput('observer', 'heartbeatSteps', 3, 1, '步')),
           h(SettingsRow, { label: t('setAutoSyncCurrent') }, switchInput('observer', observer, 'autoSyncCurrent', true)),
-          h(SettingsRow, { label: t('setAutoSyncThrottleMs') }, numberInput('observer', 'autoSyncThrottleMs', 170000, 1000, 'ms')),
+          h(SettingsRow, { label: t('setAutoSyncThrottleMs') }, numberInput('observer', 'autoSyncThrottleMs', 20000, 1000, 'ms')),
           h(SettingsRow, { label: t('setMaxItems') }, numberInput('observer', 'maxItems', 12, 1, '项')),
           h(SettingsRow, { label: t('setRefreshMs'), hint: t('setRefreshMsHint') }, numberInput('observer', 'refreshMs', 100000, 5000, 'ms')),
           h(SettingsRow, { label: t('setEmitSalience'), hint: t('setEmitSalienceHint') }, numberInput('observer', 'emitSalience', 0.8, 0.05, '')),
+          // 0.13.0：大幅不符升级阈值（0=关闭升级，退回 0.12.x 只喂增量不改板）。
+          h(SettingsRow, { label: t('setEscalateMismatchCount'), hint: t('setEscalateMismatchCountHint') }, numberInput('observer', 'escalateMismatchCount', 3, 1, '项')),
+          // 0.13.0：停滞判定阈值（原硬编码常量）。
+          h(SettingsRow, { label: t('setStaleMs'), hint: t('setStaleMsHint') }, topNumberInput('staleMs', 600000, 1000, 'ms')),
+          h(SettingsRow, { label: t('setIdleEndMs'), hint: t('setIdleEndMsHint') }, topNumberInput('idleEndMs', 600000, 1000, 'ms')),
+          h(SettingsRow, { label: t('setFileStaleMs'), hint: t('setFileStaleMsHint') }, topNumberInput('fileStaleMs', 120000, 1000, 'ms')),
+          // goal 轮检查点：跑到步数就提示收段（建议而非强制）。
+          h(SettingsRow, { label: t('setGoalCheckpointOps'), hint: t('setGoalCheckpointOpsHint') }, topNumberInput('goalCheckpointOps', 30, 1, '步')),
+          h(SettingsRow, { label: t('setGoalCheckpointMode'), hint: t('setGoalCheckpointModeHint') },
+            h(SettingsSegment, {
+              value: Object.prototype.hasOwnProperty.call(draft, 'goalCheckpointMode') ? draft.goalCheckpointMode : (value.goalCheckpointMode === undefined ? 'suggest' : value.goalCheckpointMode),
+              disabled: !writable || busy,
+              options: [['off', t('setGoalCheckpointOff')], ['suggest', t('setGoalCheckpointSuggest')], ['require', t('setGoalCheckpointRequire')]],
+              onChange: (v) => { setDraft((prev) => ({ ...prev, goalCheckpointMode: v })); void commit('goalCheckpointMode', v) },
+            })),
+          h(SettingsRow, { label: t('setGoalCheckpointHistoryGate'), hint: t('setGoalCheckpointHistoryGateHint') },
+            h(SettingsSwitch, {
+              checked: Object.prototype.hasOwnProperty.call(draft, 'goalCheckpointHistoryGate') ? draft.goalCheckpointHistoryGate : value.goalCheckpointHistoryGate !== false,
+              disabled: !writable || busy,
+              onChange: (v) => { setDraft((prev) => ({ ...prev, goalCheckpointHistoryGate: v })); void commit('goalCheckpointHistoryGate', v) },
+            })),
+          h(SettingsRow, { label: t('setSegmentOps'), hint: t('setSegmentOpsHint') }, topNumberInput('segmentOps', 90, 1, '步')),
         ),
         h(
           SettingsCard,

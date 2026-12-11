@@ -167,7 +167,9 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 <progress-nudge>⚠ 进度已滞后（≥6 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>
 ```
 
-**0.11.1 起 lean 清单开窗**：板项多于 7 条时，只列以 `doing` 为中心上下各 3 条（总行数 ≤7，贴边时取满 7 行不越界）；被隐藏的项用**行内** `…` 前缀/后缀标注（如 `- …[x] 任务04`、`- [ ] 任务10 …`），不另起占行的「另有 N 项」。这样即便板很长，每次写板注入的观察块也只有 7 行清单。≤7 条的短板不裁剪、无省略号。窗口只作用于 lean 观察块；`full` 模式与其它消费面（todo 镜像/reconcile、助手细化、结构性变更提醒）仍按 `maxItems` 全列。
+**0.11.1 起 lean 清单开窗**：板项多于 7 条时，只列以 `doing` 为中心上下各 3 条（总行数 ≤7，贴边时取满 7 行不越界）；被隐藏的项用**行内** `…` 前缀/后缀标注（如 `- …[x] 任务04`、`- [ ] 任务10 …`），不另起占行的「另有 N 项」。这样即便板很长，每次写板注入的观察块也只有 7 行清单。≤7 条的短板不裁剪、无省略号。
+
+**0.13.x 起 full 清单按 doing 开窗 `[-5, +∞)`**：以标记 `doing` 的项为 0——doing 前只保留最近 5 项做上下文（更早的完成项用首行行内 `…` 遮蔽，如 `- …[x] 任务04`），doing 及其后**全部**列出，不再按 `maxItems` 截断、也不再另起「另有 N 项」。窗口随 doing 下移而平移：中后段剩余计划始终全量可见，续做的项不会因为 12 行上限被截掉尾巴。`full` 模式与其它消费面（todo 镜像/reconcile、助手细化、结构性变更提醒、goal 轮快照）共用这条清单规则；`maxItems` 只约束 lean 窗口与 todo 镜像/输出条数。
 
 `detail: full`（设置页可切）保留 0.10.x 的完整块（`最近改动/输出/动作/失败`、助手草案、`[plan]` 行、叙述纪律、大块催办行）：
 
@@ -193,10 +195,12 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 两层"及时更新"：
 
-1. **观察者自补（事实级）**：模型超过 `maxIdleSteps`（默认 6 步）或 `maxIdleMs`（默认 3 分钟）未写板，且最近 3 分钟内有工具调用——自动把 doing 项的 `current` 刷成 `自动同步：<工具名> · <参数摘要>`（`updatedBy=observer`）。**只动 current，不动 status/percent**（语义判断归模型）。
-2. **催办（语义级）**：同一滞后条件在观察块里升级为直接指令，模型下一次调用 `changes=[]` 确认即视为已同步（重置计时）。
+1. **观察者自补（事实级）**：心跳双触发——板静默 `heartbeatMaxMs`（默认 100s，时间上限）或距上次写板 `heartbeatSteps`（默认 3 步，步数下限）任一命中，且最近 3 分钟内有工具调用——自动把 doing 项的 `current` 刷成 `自动同步：<工具名> · <参数摘要>`（`updatedBy=observer`）；两次自补之间至少隔 `autoSyncThrottleMs`（默认 20s）防快步骤连发。**只动 current，不动 status/percent**（语义判断归模型）。
+2. **催办（语义级）**：同一滞后条件（`maxIdleSteps` 默认 6 步 / `maxIdleMs` 默认 3 分钟）在观察块里升级为直接指令，模型下一次调用 `changes=[]` 确认即视为已同步（重置计时）。
 
 观察者自己的自动写入不抵消催办——`stepsSinceModel` 只在模型（或用户）写板时重置。空板/全完成/关板时观察块为空串，零 token 开销。
+
+**0.14.0 心跳**：旧版没有显式心跳——自补只在 `maxIdleMs`（180s）/ `maxIdleSteps`（6 步）之后才跑，`autoSyncThrottleMs`（170s）只是防自补 rev bump 击穿显著性门的下限，实测历史会话归档 49 版的自补间隔 171–239s（中位 175s）。0.14.0 把两件事拆开：`heartbeatMaxMs`（默认 100s）= 时间上限，`heartbeatSteps`（默认 3）= 步数下限，任一命中即检查（检查挂在 `step/start` 上：单步本身超过 100s 时不会中途打断，下一步立即补）；`autoSyncThrottleMs`（默认 20s）退化为两次写入之间的最小间隔。板越久没写，刷新越接近时间上限；连发快步骤则由步数下限提前触发。
 
 **0.10.0 显著性门（salience gate）**：`revision` 变化、同步档位翻「滞后」（⚠ 行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**（0.11.0 起 `lean` 下同步档位翻转不再算大块的硬触发，只驱动小块催办）。只有「rev + 档位都没变」的软路径才过门：`refreshMs` 窗口内仍逐字复用（0.9.2 行为），超窗后不再无条件重渲染，而是用纯函数 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3）——`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发新快照，否则攒着。`emitSalience=0` 关闭该门、逐字退回 0.9.2。
 
@@ -209,12 +213,24 @@ observer:
   maxIdleSteps: 6
   maxIdleMs: 180000
   autoSyncCurrent: true
-  autoSyncThrottleMs: 170000   # 0.10.0：60s→170s，≥ refreshMs 防自补 rev bump 击穿门
-  maxItems: 12
+  heartbeatMaxMs: 100000   # 0.14.0 心跳时间上限：板静默 ≥100s 必查一次
+  heartbeatSteps: 3        # 0.14.0 心跳步数下限：距上次写板 ≥3 步必查一次
+  autoSyncThrottleMs: 20000   # 0.14.0：只做两次自补的最小间隔（旧 170s 是防击穿显著性门的下限，不是心跳）
+  maxItems: 12       # lean 窗口上限；full 清单改按 doing 的 [-5, +∞) 开窗，不再受此值截断
   maxOutputs: 2
   maxTools: 3
   refreshMs: 100000   # 0.10.0：90s→100s；同 rev 同档位窗口内观察块文本不变 → 零新增快照
   emitSalience: 0.8   # 0.10.0：显著性门阈值（0..1）；超窗后 score<此值则攒住不发，0=关闭门退回 0.9.2
+  escalateMismatchCount: 3   # 0.13.0：板↔tasks.md 大幅不符的升级阈值（0=关闭升级）
+
+# 0.13.0：停滞判定阈值（原硬编码常量，现可调；默认值与旧行为逐一等价）。
+# 与上面的观察节流（refreshMs / heartbeatMaxMs / heartbeatSteps / autoSyncThrottleMs / maxIdleMs）**不是一回事**：
+#   staleMs     = 板整体多久没更新 → kickoff 再推一次（旧 STALE_MS，10 分钟）
+#   idleEndMs   = turn 打开但多久无活动 → 兜底结束（旧 IDLE_END_MS，10 分钟）
+#   fileStaleMs = 上报/板数据多久未更新 → 显示为陈旧（旧 FILE_STALE_MS，2 分钟）
+staleMs: 600000
+idleEndMs: 600000
+fileStaleMs: 120000
 ```
 
 另外 `progress_update` 的返回已补拉通道：`inFlight`（≤6 条 doing/blocked 明细）+ `time`（steps/elapsedSec/etaMin/etaBasis/staleMin）——模型本来就必调的确认调用现在同时就是"观察"。
@@ -234,6 +250,7 @@ assistant:
   apiKey: ''              # direct 专用；快照只回布尔 hasApiKey
   authority: both         # slots | rounds | both
   minIntervalMs: 90000    # 两次审查的最小间隔
+  timeoutMs: 0            # 0.13.0：单条路由超时。0=按 provider 分档（本地 90s / 远端 30s）；>0 显式优先，下限 2000
   autoApply: true         # false = 只记录建议不落地
   fallbacks:              # registered 的有序回退链（设置卡里可增删/上移/下移）
     - { provider: local-35, model: Qwen3.6-35B-A3B }
@@ -243,6 +260,9 @@ assistant:
 - **回退链（0.12.0）**：`registered` 模式下除主路由外可配有序回退链，设置卡「辅助 LLM（监控/审查）」里就是那张多行编辑器（第 1 行主路由，其余可增/删/上移/下移）。**只有传输失败才切下一条**（超时 / abort / HTTP 错 / 空响应 / finish 非 stop），每条各享全额 `assistant.timeoutMs`；**坏 JSON 不切路由**（那是模型质量差异，切了反而掩盖配置问题，照旧记 `assistantError`）。目录可读时链上未注册的路由直接跳过（不浪费一次超时）；全链都解析不到仍回 `provider-not-registered`，观察块文案不变。`direct` 模式不参与回退链。这条链与「LLM 操作与队列提醒」的模型路由链**互相独立**（各存各的键，改一条不影响另一条）；
 - **触发**：板有未完成项，且主模型滞后（`maxIdleSteps`/`maxIdleMs` 超阈值）——与催办/自补同一时机，不额外打扰；
 - **职责**：按 `authority` 可增删改槽位（≤8 条/次，用户未确认改动优先）并产出轮次草案（仅建议，判断权归主模型）；每回合配额 + 最小间隔双节流；失败静默（`assistantError` 入观察块，不阻断板与主流程）；
+- **超时（0.13.0）**：原来写死 20000ms 且 UI 改不了——本地 35B 每次审查 20s 必被掐断，等于辅助 LLM 从不生效。现在按 provider 分档（本地 90000 / 远端 30000），`assistant.timeoutMs>0` 时显式优先。**超时降级为本轮跳过**（`assistantError='timeout-skipped'` + 跳过计数），不再对注定超时的路由逐条重试，等下一个 `minIntervalMs` 窗口再试；
+- **请求瘦身（0.13.0）**：未升级时只喂「未关闭项 + 本窗口变化项」，不再塞整块板快照（原来整板 `renderChecklist` 是 userChars 1.3~2.1k 的主要来源）；
+- **大幅不符升级（0.13.0）**：用现成纯函数 `buildPlanDrift` 判「观察到的现实 vs 计划表」——`missing` 或 `doneMismatch` 达到 `observer.escalateMismatchCount`（默认 3）即升级：板面切 full 完整清单，并在输入里注入 `PLAN-DRIFT` 结构化事实，要求助手产出真实 `board.changes` 并落地（`updatedBy=assistant`）。`0` 关闭升级，退回 0.12.x「只喂增量、不改板」；
 - **产出**：落地项 `updatedBy=assistant`；审查结论一行进观察块：`助手审查：<note>`；
 - **端点建议**：`direct` 优先本地/局域网自建 OpenAI 兼容端点（Ollama、LM Studio、自建 llama.cpp、vLLM、SGLang、Strata、Ninfer 等）；
 - 侧边栏与全展开两个视图的**第一个内容块**只做只读状态展示（未启用/已启用 + 端点 + 频率）并指向设置页，**不再放编辑表单**——配置单挂在宿主设置面，避免两处写同一命名空间。
@@ -298,6 +318,10 @@ assistant:
 - **非 goal 收尾核对**：`turn/end` 时板还有余项，则下一次模型请求注入一次「上一回合结束时板还有 N 项未完成（doing：…）。若已放弃请标 blocked 并写理由；若已完成请先标 done 再结束。」每回合至多一次。
 - **超长回合建议**：单回合工具调用达到 `goalAutoOps`（默认 120）且无目标、板上 ≥`goalAutoMinItems` 项时，注入一次 `/progress-goal` 建议；`goalAuto=arm` 则直接开插件目标（仍让路官方 goal）；`off` 零注入。
 - **goal 轮内收段**：每轮提示先给「开轮先清段」（无关/3 轮未更新/未验证项标 blocked 或移除），再给「段预算」：本回合调用达到 `segmentOps`（默认 90，0=关）就停止开新方向、标 done + 证据、写 3 行段摘要并 `progress_goal_report({status:'continue', wrapUp:true, summary})`。
+- **goal 轮检查点**：`/progress-goal` 续轮里，本回合工具调用达到 `goalCheckpointOps`（默认 30，0=关）**且本轮出现收段信号**时，注入 `progress-union-goal-checkpoint` 小块：标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向。
+  - **收段从不强制**：`goalCheckpointMode`（默认 `suggest`）只说「可以考虑先收段（还在用同一批上下文就继续做）」；`require` 才改成「先收段再开新方向」；`off` 等价于 `goalCheckpointOps:0`。插件没有 turn 阻断权，措辞是唯一着力点。
+  - **收段信号**：板项 done 增加、tasks.md 勾选增加（绑定计划时）、整个 phase 完成，以及 **本回合工作集换过**（`goalCheckpointHistoryGate`，默认开）。工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对——换过说明这几十步已从旧料挪到新料，历史原文在后续步骤里大概不再被引用；没换过就是还在啃同一批料，1× 阈值不催、只等 `2×goalCheckpointOps` 兜底轻提示。关掉该门即退回严格口径（只有完成事实或 2× 兜底）。
+  - 每轮只发一次，新轮派发或收段后复位。与 `segmentOps` 的分工：后者是开轮提示里写死的静态预算说明，前者是真到点才响的提醒。
 - **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
 
 ## 失败诊断日志（v0.12.1）

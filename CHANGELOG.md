@@ -2,6 +2,54 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0-rc.1 (2026-12-11)
+
+> 辅助/观察 LLM 真正介入进度板，并修掉它介入前的两个结构性障碍。所有新配置都有默认值，默认行为与 0.12.x 等价。
+
+**fix(tool)：`progress_update` 返回值违反 plain-JSON 契约（P0）。**
+
+- `execute` 返回的 `goalReopened` 原来是 `result.goalReopened === true || undefined`——false 分支产出 `goalReopened: undefined`，键仍被 `Reflect.ownKeys` 收集，宿主 `snapshotToolValue → walkJsonValue` 整树判死，工具报 `value is not lossless JSON`，模型因此不敢再用这个工具。改为恒布尔。schema 已声明 `boolean`，契约不变。
+- `briefArgs` 对**对象型** `arguments`（PTC 通道 `run_code` 内 `tools.progress_update(...)` 传的就是对象）走 `String(raw)` 得到 `[object Object]`，被写进 `current` 污染模型看到的文本。改为先 `JSON.stringify` 再走同一条解析路径。这是文本污染，不是 lossless 根因。
+
+**feat(assistant)：超时可配 + 分档 + 降级（P1）。**
+
+- 新增 `assistant.timeoutMs`（默认 `0` = 按 provider 分档，本地 90000 / 远端 30000；`>0` 显式优先，下限 2000），进 Config schema / DEFAULT_CONFIG / 设置卡 / README。原来写死 20000 且 UI 改不了，本地 35B 每次审查 20s 必被掐断。
+- 超时降级为本轮跳过：链层识别 `assistant-timeout` 后**立即停止**本轮剩余路由（不再对注定超时的路由逐条重试），记 `assistantError='timeout-skipped'` + 跳过计数，下一个 `minIntervalMs` 窗口再试；`chain-exhausted` 语义不变。
+- 请求瘦身：未升级时只喂「未关闭项 + 本窗口变化项」（新 `renderAssistantWindow`），不再塞整块板快照。
+
+**feat(observer)：大幅不符 → 升级为真实改板 reconcile（P1）。**
+
+- 新增 `observer.escalateMismatchCount`（默认 3，`0`=关闭升级）。用现成纯函数 `buildPlanDrift` 判「现实 vs 计划表」：`missing` 或 `doneMismatch` 达阈值即升级——板面切 full 完整清单 + 输入注入 `PLAN-DRIFT` 结构化事实，要求助手产出真实 `board.changes` 并落地（`updatedBy=assistant`，护栏不变：≤maxSlotChanges、用户改动优先）。
+- 快照新增只读字段 `assistant.timeoutMs / skips / escalations`，超时跳过与升级次数可取证。
+
+**feat(observer)：full 清单改为以 doing 为 0 的 `[-5, +∞)` 开窗。**
+
+- full 渲染面（`detail: full` 观察块 + 助手升级/结构性变更提醒/goal 轮快照/todo reconcile 共用 `renderChecklist`）不再按 `maxItems`（默认 12）截断并追加「另有 N 项」：以标记 `doing` 的项为 0，doing 前只留最近 5 项，更早的完成项用首行行内 `…` 遮蔽；doing 及其后全部列出。中后段剩余计划不再被 12 行上限截掉尾巴；lean 的 ≤7 行窗口不变。
+- 断言：15 项、doing 第 7 项 → full 列 14 行、首行带 `…`、无「另有」、尾部全列；doing 第 13 项 → 窗口贴底列 8 行；`maxItems: 3` 不再影响 full 行数（防回退）。
+
+**feat(config)：停滞阈值配置化（P2）。**
+
+- `STALE_MS` / `IDLE_END_MS` / `FILE_STALE_MS` 三个硬编码常量改为 Config 叶子 `staleMs` / `idleEndMs` / `fileStaleMs`（默认 600000 / 600000 / 120000，与旧常量逐一等价），进 schema / DEFAULT_CONFIG / 设置卡 / README。
+- 边界在注释与 README 固化：`observer.maxIdleSteps/maxIdleMs` = 模型多久没写板 → 催办/问助手；`staleMs` = 板整体停滞 → kickoff；`idleEndMs` = turn 无活动兜底结束；`refreshMs/autoSyncThrottleMs` = 观察节流，**与停滞判定无关**。PTC 的 `tool/ptc-dispatch` 已在终态计入回合动作量，此处无回归。
+
+**test**：新增 `test/llm-intervention.test.mjs`（8 条）——模拟宿主 `walkJsonValue` 的 plain-JSON 扫描、`[object Object]` 文本分支、超时分档/下限、超时跳过不重试、请求瘦身、PLAN-DRIFT 升级真实改板、停滞阈值默认等价与覆盖生效。全量 360 passed / 0 failed。逐项破坏自证（回退改动 → 对应断言转红 → 还原复绿）8/8。
+
+**feat(observer)：心跳双触发——最慢 100s、最快 3 步，170s 不再冒充心跳。**
+
+- 旧行为的“心跳”其实是 `maxIdleMs`（180s）+ `autoSyncThrottleMs`（170s）的副产物：自补只在“板 180s 没写 / 6 步没写”之后才跑，170s 只是防止自补 rev bump 太密击穿显著性门的下限。实测目标会话归档 49 版的自补间隔为 171–239s（中位 175s），从来不是设计值。
+- 新增 `observer.heartbeatMaxMs`（默认 100000）与 `observer.heartbeatSteps`（默认 3）：板静默 ≥ 时间上限，或距上次写板 ≥ 步数下限，任一命中即检查一次；`autoSyncThrottleMs` 降到 20s，只做两次写入之间的最小间隔（防快步骤连发刷屏）。
+- 快照 `observer` 回声新增只读字段 `heartbeatMaxMs` / `heartbeatSteps`；设置卡与 README 同步。
+- 断言：3 步即自补（不必等 6 步 / 180s）、2 步 + 50s 不抢跑、99s 不触发而 >100s 触发、`heartbeatSteps:1` 下 5s 内第二次写入被最小间隔挡住且 20s 后恢复。全量 366 passed / 0 failed。
+
+**feat(goal)：轮内检查点——跑到步数且有收段信号时先收段。**
+- 新增 `goalCheckpointOps`（默认 30，`0`=关）。`/progress-goal` 续轮里本回合工具调用达到该值、**且本轮出现收段信号**时，注入独立小块 `progress-union-goal-checkpoint`（order 64）：把已推进项标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向；已全部完成则报 complete。
+- **收段从不强制**。新增 `goalCheckpointMode`（默认 `suggest`）：`suggest` 只说「可以考虑先收段（还在用同一批上下文就继续做）」，`require` 才改成「先收段再开新方向」，`off` 等价于 `goalCheckpointOps:0`。插件没有 turn 阻断权，措辞是唯一的着力点，默认档必须让模型能判断「这活还没干完，继续」。
+- **历史有用度门**：新增 `goalCheckpointHistoryGate`（默认开）。收段信号除了「板项完成 / 计划勾选增加 / phase 完成」三个完成事实，还包括**本回合工作集换过**——工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对。换过说明这几十步已从旧料挪到新料上，历史原文在后续步骤里大概不再被引用，这才是「可以收段」的真正依据；没换过就是还在啃同一批料，收段会把仍在用的原文挤掉，于是 1× 阈值不催、只等 `2×goalCheckpointOps` 兜底轻提示。关掉即退回严格口径（只有完成事实或 2× 兜底）。
+- 每轮只发一次：派发新轮时写起点基线（含 `workSet` 指纹）并复位，`performWrapUp` 收段后同轮不再催；文本进缓存，窗口内逐字复用，不制造额外 runtime-context 快照。
+- 起点基线在 `turn/start` 才置 `started=true`——派发与回合真正开始之间的间隙里 `turnCalls` 还停在上个回合，算进来会让新轮一开局就「满步」。
+- 三个键全部进设置卡（`goalCheckpointOps` / `goalCheckpointMode` / `goalCheckpointHistoryGate`），顺带补上一直没有表单入口的 `segmentOps`；`DEFAULT_CONFIG` 与 schema 默认值逐一对齐（漏写会让 `cfg` 读到 `undefined`，历史门静默失效——本次实测踩到）。
+- 断言：低于阈值不注入、达阈值但无信号不催、done 增量后注入且同轮只发一次、无信号时 2× 兜底、`goalCheckpointOps:0` 整块关、第 2 轮复位后可再触发、`suggest` 与 `require` 措辞可区分、`mode:off` 整块关、工作集没换过时 1× 不催而 2× 兜底、工作集换过时 1× 即催、关掉历史门退回严格口径（`test/goal-checkpoint.test.mjs`，10 条）。逐项破坏自证：拆掉历史门 → 第 9 条转红；强制措辞 → 第 6 条转红；还原复绿。全量 376 passed / 0 failed。
+
 ## 0.12.0 (2026-12-10)
 
 > 计划面 / goal / 完成一致 / 监控配置面四条线一起收口，另加失败诊断日志。新行为全部有默认值与关闭开关（`plan.boardProject=off`、`plan.taskGate=false`、`goalAuto=off`、`diagLog=off`）可退回旧行为。

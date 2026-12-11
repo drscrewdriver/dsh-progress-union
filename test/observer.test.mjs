@@ -89,6 +89,88 @@ test('观察者自动补 current：事实性最近动作写入 doing 项（updat
   assert.match(observerText(harness), /⚠ 进度已滞后/)
 })
 
+async function currentOf(harness, itemId) {
+  const snap = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
+  return snap.items.find((x) => x.id === itemId)
+}
+
+test('0.14.0 心跳步数下限：距上次写板 3 步即自补，不必等 maxIdleSteps=6', async () => {
+  const harness = await booted()
+  const added = await execUpdate(harness, { changes: [{ title: '造帧', status: 'doing', current: '热身' }] })
+  const itemId = added.changed[0].id
+  harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'render --frames 900' }) })
+  for (let i = 0; i < 3; i++) harness.emit('step/start', {})
+  await flush()
+  const item = await currentOf(harness, itemId)
+  assert.match(item.current, /^自动同步：Bash · command=render --frames 900/, '第 3 步必须已自补（默认 heartbeatSteps=3）')
+  assert.equal(item.updatedBy, 'observer')
+})
+
+test('0.14.0 心跳双边界：2 步 + 50s 不触发，第 3 步才自补', async () => {
+  const clock = withClock()
+  try {
+    const harness = await booted()
+    const added = await execUpdate(harness, { changes: [{ title: '造帧', status: 'doing', current: '热身' }] })
+    const itemId = added.changed[0].id
+    harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'render --frames 900' }) })
+    clock.advance(50000)
+    for (let i = 0; i < 2; i++) harness.emit('step/start', {})
+    await flush()
+    let item = await currentOf(harness, itemId)
+    assert.equal(item.current, '热身', '未到 100s 且未到 3 步：不得抢跑自补')
+    harness.emit('step/start', {})
+    await flush()
+    item = await currentOf(harness, itemId)
+    assert.match(item.current, /^自动同步：Bash/, '第 3 步命中步数下限')
+  } finally { clock.restore() }
+})
+
+test('0.14.0 心跳时间上限：板静默 100s 后下一步即自补（步数还没到）', async () => {
+  const clock = withClock()
+  try {
+    const harness = await booted({ observer: { heartbeatSteps: 99 } })
+    const added = await execUpdate(harness, { changes: [{ title: '造帧', status: 'doing', current: '热身' }] })
+    const itemId = added.changed[0].id
+    harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'render --frames 900' }) })
+    clock.advance(99000)
+    harness.emit('step/start', {})
+    await flush()
+    let item = await currentOf(harness, itemId)
+    assert.equal(item.current, '热身', '99s：时间上限未到，不得自补')
+    clock.advance(1500)
+    harness.emit('step/start', {})
+    await flush()
+    item = await currentOf(harness, itemId)
+    assert.match(item.current, /^自动同步：Bash/, '越过 100s 时间上限必须自补')
+  } finally { clock.restore() }
+})
+
+test('0.14.0 自补最小间隔：连续步触发的第二次写入被 autoSyncThrottleMs 挡住', async () => {
+  const clock = withClock()
+  try {
+    const harness = await booted({ observer: { heartbeatSteps: 1, autoSyncThrottleMs: 20000 } })
+    const added = await execUpdate(harness, { changes: [{ title: '造帧', status: 'doing', current: '热身' }] })
+    const itemId = added.changed[0].id
+    harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: '第一次' }) })
+    harness.emit('step/start', {})
+    await flush()
+    let item = await currentOf(harness, itemId)
+    assert.match(item.current, /第一次/, '首步即自补（heartbeatSteps=1）')
+    clock.advance(5000)
+    harness.emit('tool/call', { name: 'Read', arguments: JSON.stringify({ file_path: 'E:/a/b.ts' }) })
+    harness.emit('step/start', {})
+    await flush()
+    item = await currentOf(harness, itemId)
+    assert.match(item.current, /第一次/, '距上次自补仅 5s：被最小间隔挡住，不刷屏')
+    clock.advance(20000)
+    harness.emit('tool/call', { name: 'Write', arguments: JSON.stringify({ file_path: 'E:/a/c.ts' }) })
+    harness.emit('step/start', {})
+    await flush()
+    item = await currentOf(harness, itemId)
+    assert.match(item.current, /Write/, '越过最小间隔后恢复自补')
+  } finally { clock.restore() }
+})
+
 test('progress_update 拉通道：返回 inFlight 明细 + time 字段', async () => {
   const harness = await booted()
   const r = await execUpdate(harness, {
@@ -279,7 +361,9 @@ test('snapshot 回声 observer 门字段（0.10.0，只读不新建 observer）'
   assert.equal(snap.observer.enabled, true)
   assert.equal(snap.observer.emitSalience, 0.8)
   assert.equal(snap.observer.refreshMs, 100000)
-  assert.equal(snap.observer.autoSyncThrottleMs, 170000)
+  assert.equal(snap.observer.heartbeatMaxMs, 100000)
+  assert.equal(snap.observer.heartbeatSteps, 3)
+  assert.equal(snap.observer.autoSyncThrottleMs, 20000)
   assert.equal(typeof snap.observer.lastScore, 'number')
 })
 
@@ -388,15 +472,32 @@ test('lean 窗口：doing 靠近开头/结尾时贴边取满 7 行，不越界',
   assert.match(first[first.length - 1], /…$/, '下方仍有隐藏项时才带省略号')
 })
 
-test('full 模式清单不受 lean 窗口影响：长板仍按 maxItems 全列', async () => {
-  const harness = createHarness({ config: fullDetail() })
+test('full 模式：[-5, +∞) 相对 doing 开窗，前 5 项 + 后续全列且不受 maxItems 截断', async () => {
+  // maxItems 故意设成 3：full 已不再按它截断，若还生效这里会只剩 3 行。
+  const harness = createHarness({ config: fullDetail({ observer: { maxItems: 3 } }) })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   const changes = Array.from({ length: 15 }, (_, i) => ({ title: `任务${i}`, status: i === 6 ? 'doing' : 'todo' }))
   await execUpdate(harness, { changes })
   const rows = harness.contexts.get('progress-union-observer')().split('\n').filter((l) => l.startsWith('- '))
-  assert.ok(rows.length >= 12, `full 应列满 12 项，实际 ${rows.length}`)
-  assert.match(rows.join('\n'), /另有 3 项/, 'full 超出 maxItems 时仍用「另有 N 项」')
+  assert.equal(rows.length, 14, `doing 在第 7 项、前 5 项可见 → 应列 14 行，实际 ${rows.length}`)
+  assert.match(rows[0], /^- …\[ \] 任务1/, '被遮蔽的更早项用首行行内 … 标注')
+  assert.doesNotMatch(rows.join('\n'), /另有/, '不再另起「另有 N 项」')
+  assert.doesNotMatch(rows.join('\n'), /任务0（/, 'doing 前超过 5 项的更早项不应出现')
+  assert.match(rows[rows.length - 1], /任务14/, 'doing 之后的剩余项应全部列出')
+})
+
+test('full 模式：doing 靠后时窗口贴底，只留 doing 前 5 项', async () => {
+  const harness = createHarness({ config: fullDetail() })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  const changes = Array.from({ length: 15 }, (_, i) => ({ title: `任务${i}`, status: i === 12 ? 'doing' : i < 12 ? 'done' : 'todo' }))
+  await execUpdate(harness, { changes })
+  const rows = harness.contexts.get('progress-union-observer')().split('\n').filter((l) => l.startsWith('- '))
+  assert.equal(rows.length, 8, `doing 在第 13 项 → [-5,+∞) 应列 8 行，实际 ${rows.length}`)
+  assert.match(rows[0], /^- …\[x\] 任务7/, '首行应是 doing 前第 5 项且带省略号')
+  assert.match(rows.join('\n'), /\[~\] 任务12/, 'doing 应在窗口内')
+  assert.match(rows[rows.length - 1], /任务14/, 'doing 之后的 todo 仍全部列出')
 })
 
 test('snapshot 回声 observer.detail：默认 lean，full 显式回显', async () => {
