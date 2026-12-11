@@ -492,8 +492,8 @@ window.__ModuleLoader__.load({
       setIdleEndMsHint: 'turn 打开但多久无活动就兜底结束（默认 600000）',
       setFileStaleMs: '陈旧显示阈值',
       setFileStaleMsHint: '上报/板数据多久未更新就显示为陈旧（默认 120000）',
-      setGoalCheckpointOps: '收段检查点步数',
-      setGoalCheckpointOpsHint: '/progress-goal 续轮里本回合工具调用达到这个数、且出现收段信号时提示总结（默认 30，0=关）。信号：板项完成、计划勾选增加、或本回合工作集换过（旧料大概不再引用）。',
+      setGoalCheckpointSteps: '收段检查点步数',
+      setGoalCheckpointStepsHint: '/progress-goal 续轮里本回合跑满这么多**步**（模型步，不是工具调用数）、且出现收段信号时提示总结（默认 30，0=关）。信号：板项完成、计划勾选增加、或本回合工作集换过（旧料大概不再引用）。',
       setGoalCheckpointMode: '检查点措辞',
       setGoalCheckpointModeHint: 'suggest（默认）= 只是建议「可以考虑收段」，模型可判断继续；require = 「先收段再开新方向」；off = 整块关闭。收段从不强制——插件没有 turn 阻断权。',
       setGoalCheckpointOff: '关闭',
@@ -781,8 +781,8 @@ window.__ModuleLoader__.load({
       setIdleEndMsHint: 'How long an open turn may stay idle before it is force-ended (default 600000)',
       setFileStaleMs: 'Stale display threshold',
       setFileStaleMsHint: 'How long report/board data may stay untouched before showing as stale (default 120000)',
-      setGoalCheckpointOps: 'Checkpoint step count',
-      setGoalCheckpointOpsHint: 'Inside a /progress-goal round, once this many tool calls ran AND a wrap-up signal appeared, prompt for a summary (default 30, 0 = off). Signals: board items done, plan boxes checked, or this round changed its working set (the old material is likely no longer referenced).',
+      setGoalCheckpointSteps: 'Checkpoint step count',
+      setGoalCheckpointStepsHint: 'Inside a /progress-goal round, once this many model steps ran (not tool calls) AND a wrap-up signal appeared, prompt for a summary (default 30, 0 = off). Signals: board items done, plan boxes checked, or this round changed its working set (the old material is likely no longer referenced).',
       setGoalCheckpointMode: 'Checkpoint wording',
       setGoalCheckpointModeHint: 'suggest (default) = merely offers "you may wrap up"; require = "wrap up before opening new work"; off = disables the block. Wrapping up is never forced — the plugin cannot block a turn.',
       setGoalCheckpointOff: 'Off',
@@ -3319,7 +3319,7 @@ window.__ModuleLoader__.load({
         })
 
       const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges') ||
-        ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointOps', 'segmentOps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
+        ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'segmentOps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
       const mode = readField('assistant', 'mode', '')
       const authority = readField('assistant', 'authority', 'both')
 
@@ -3485,7 +3485,7 @@ window.__ModuleLoader__.load({
           h(SettingsRow, { label: t('setIdleEndMs'), hint: t('setIdleEndMsHint') }, topNumberInput('idleEndMs', 600000, 1000, 'ms')),
           h(SettingsRow, { label: t('setFileStaleMs'), hint: t('setFileStaleMsHint') }, topNumberInput('fileStaleMs', 120000, 1000, 'ms')),
           // goal 轮检查点：跑到步数就提示收段（建议而非强制）。
-          h(SettingsRow, { label: t('setGoalCheckpointOps'), hint: t('setGoalCheckpointOpsHint') }, topNumberInput('goalCheckpointOps', 30, 1, '步')),
+          h(SettingsRow, { label: t('setGoalCheckpointSteps'), hint: t('setGoalCheckpointStepsHint') }, topNumberInput('goalCheckpointSteps', 30, 1, '步')),
           h(SettingsRow, { label: t('setGoalCheckpointMode'), hint: t('setGoalCheckpointModeHint') },
             h(SettingsSegment, {
               value: Object.prototype.hasOwnProperty.call(draft, 'goalCheckpointMode') ? draft.goalCheckpointMode : (value.goalCheckpointMode === undefined ? 'suggest' : value.goalCheckpointMode),

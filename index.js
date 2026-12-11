@@ -139,9 +139,11 @@ export const Config = z.object({
   // goal 轮内检查点：本回合工具调用达到该值、且本轮出现完成信号（板项 done 增加，
   // 或 tasks.md 勾选增加 / 整个 phase 完成）时，注入一小块提示先收段总结；0=关闭。
   // 与 segmentOps 互补：segmentOps 是开轮时写死的静态预算说明，这里是真到点的提醒。
-  goalCheckpointOps: z.number().step(1).min(0).default(30).volatile(),
+  // 单位是 **step**（一次模型步），不是工具调用数：实测长回合 ops/step ≈ 3.1，
+  // 按调用数计 30 会在第 10 步就催，等于把「30 步」压成了「10 步」。
+  goalCheckpointSteps: z.number().step(1).min(0).default(30).volatile(),
   // 检查点是「建议」还是「要求」。suggest（默认）= 提示可以收段，模型可自行判断
-  // 继续；require = 措辞改为「先收段再开新方向」；off 等价于 goalCheckpointOps=0。
+  // 继续；require = 措辞改为「先收段再开新方向」；off 等价于 goalCheckpointSteps=0。
   // 收段从来不是强制的：插件没有 turn 阻断权，只能提示。
   goalCheckpointMode: z.union(['off', 'suggest', 'require']).default('suggest').volatile(),
   // 历史有用度门：本回合的工作集与轮次起点相比没换过（同一批未完成项、无新增、
@@ -2088,7 +2090,7 @@ const DEFAULT_CONFIG = {
   goalAutoOps: 120,
   goalAutoMinItems: 3,
   segmentOps: 90,
-  goalCheckpointOps: 30,
+  goalCheckpointSteps: 30,
   goalCheckpointMode: 'suggest', // off | suggest | require
   goalCheckpointHistoryGate: true,
   wrapUpCompact: 'off', // off | on
@@ -3811,7 +3813,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         // 「哪个回合已经提醒过」——同回合再改板只提一次（合并），同 rev 不重投。
         turnSeq: 0, noticeTurn: -1, noticeRev: 0, lastNoticeAt: 0, noticeTier: '',
         // 0.12.0 R3/R2：本回合工具调用计数、上一回合收尾事实、一次性 goal 建议。
-        turnCalls: 0, lastTurnCalls: 0, lastTurnEnd: null, goalSuggest: null,
+        turnCalls: 0, turnSteps: 0, lastTurnCalls: 0, lastTurnEnd: null, goalSuggest: null,
         // goal 轮检查点：本轮起点基线、已发检查点的轮次与文本（每轮一次）。
         goalRoundStart: null, checkpointRound: 0, checkpointText: '',
         // v0.7.0 R1/R2：下载事实态。都是单值（非环）：长会话下 observers 不随事件数增长。
@@ -5293,7 +5295,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   }
 
   /**
-   * goal 轮检查点：长回合跑到 `goalCheckpointOps` 步、且本轮出现完成信号
+   * goal 轮检查点：长回合跑到 `goalCheckpointSteps` 步、且本轮出现完成信号
    * （板项 done 增加 / tasks.md 勾选增加 / 整个 phase 完成）时，注入一小块
    * 「可以先收段」的提示。信号全部来自事实（板状态与计划文件勾选），不做语义猜测；
    * 每轮只发一次，派发新轮或收段时复位。步数没有完成信号时由 2×阈值兜底。
@@ -5308,7 +5310,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   function goalCheckpointContext(sid) {
     const mode = String(cfg.goalCheckpointMode || 'suggest')
     if (mode === 'off') return ''
-    const threshold = Math.trunc(Number(cfg.goalCheckpointOps) || 0)
+    const threshold = Math.trunc(Number(cfg.goalCheckpointSteps) || 0)
     if (threshold <= 0) return ''
     const state = states.get(sid)
     if (!state || !isEnabled(sid)) return ''
@@ -5319,17 +5321,18 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const o = obsOf(sid)
     if (Math.trunc(Number(o.checkpointRound) || 0) === round) return String(o.checkpointText || '')
     const start = o.goalRoundStart && Math.trunc(Number(o.goalRoundStart.round) || 0) === round ? o.goalRoundStart : null
-    // 轮次已派发但本轮的 turn 还没打开（回合间隙）：turnCalls 还停在上个回合，不能算进本轮。
+    // 轮次已派发但本轮的 turn 还没打开（回合间隙）：计数还停在上个回合，不能算进本轮。
     if (!start || start.started !== true) return ''
-    const ops = Number(o.turnCalls) || 0
-    if (ops < threshold) return ''
+    // 单位是 step（模型步）：一步可能派发几十条工具，按调用数计会把「30 步」压成「10 步」。
+    const steps = Number(o.turnSteps) || 0
+    if (steps < threshold) return ''
     const done = state.items.filter((item) => item.status === 'done').length
     const plan = planCheckedStats(sid)
     const startPlan = start.plan || null
     const doneDelta = Math.max(0, done - (Number(start.done) || 0))
     const checkedDelta = plan ? Math.max(0, plan.checked - (startPlan ? Number(startPlan.checked) || 0 : 0)) : 0
     const phaseDelta = plan ? Math.max(0, plan.completedPhases - (startPlan ? Number(startPlan.completedPhases) || 0 : 0)) : 0
-    const hardCap = ops >= threshold * 2
+    const hardCap = steps >= threshold * 2
     const hasSignal = doneDelta > 0 || checkedDelta > 0 || phaseDelta > 0
     // 历史有用度门（`goalCheckpointHistoryGate`，默认开）：本回合的工作集（未完成项的
     // title+status）自轮次起点换过，说明这几十步已经从旧料挪到新料上，历史原文在后续
@@ -5347,7 +5350,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const soft = mode === 'require'
       ? '先收段再开新方向'
       : '可以考虑先收段再开新方向（还在用同一批上下文就继续做）'
-    const text = `<progress-goal-checkpoint>\n本回合已 ${ops} 步工具调用，${why}。${soft}：把已推进项标 done 并写证据，写 3 行段摘要（完成/证据/下一步），然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'})；已全部完成则报 complete。\n</progress-goal-checkpoint>`
+    const text = `<progress-goal-checkpoint>\n本回合已 ${steps} 步（模型步），${why}。${soft}：把已推进项标 done 并写证据，写 3 行段摘要（完成/证据/下一步），然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'})；已全部完成则报 complete。\n</progress-goal-checkpoint>`
     o.checkpointRound = round
     o.checkpointText = text
     return text
@@ -5930,6 +5933,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         reconcileCallsThisTurn.set(sid, 0)
         // 0.12.0 R3：新回合从 0 计工具调用（上一回合的值留在 lastTurnCalls）。
         obsOf(sid).turnCalls = 0
+        obsOf(sid).turnSteps = 0
         //  goal 轮检查点从本轮 turn 真正打开才开始计步——派发与 turn/start
         // 之间的间隙里 turnCalls 还停在上个回合，算进来会让新轮一开局就「满步」。
         {
@@ -5978,6 +5982,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         const o = obsOf(sid)
         o.stepsSinceBoard += 1
         o.stepsSinceModel += 1
+        // goal 轮检查点的真实单位是 step（模型步），不是工具调用数：PTC 一步可能派发
+        // 几十条工具，按调用数计会把「30 步」压成「10 步」（实测 ops/step≈3.1）。
+        o.turnSteps = (Number(o.turnSteps) || 0) + 1
         maybeAutoSync(sid, now())
         void maybeAskAssistant(sid, now())
         const task = taskMap.get(sid)

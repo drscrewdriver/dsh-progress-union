@@ -42,13 +42,14 @@
 - 断言：3 步即自补（不必等 6 步 / 180s）、2 步 + 50s 不抢跑、99s 不触发而 >100s 触发、`heartbeatSteps:1` 下 5s 内第二次写入被最小间隔挡住且 20s 后恢复。全量 366 passed / 0 failed。
 
 **feat(goal)：轮内检查点——跑到步数且有收段信号时先收段。**
-- 新增 `goalCheckpointOps`（默认 30，`0`=关）。`/progress-goal` 续轮里本回合工具调用达到该值、**且本轮出现收段信号**时，注入独立小块 `progress-union-goal-checkpoint`（order 64）：把已推进项标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向；已全部完成则报 complete。
-- **收段从不强制**。新增 `goalCheckpointMode`（默认 `suggest`）：`suggest` 只说「可以考虑先收段（还在用同一批上下文就继续做）」，`require` 才改成「先收段再开新方向」，`off` 等价于 `goalCheckpointOps:0`。插件没有 turn 阻断权，措辞是唯一的着力点，默认档必须让模型能判断「这活还没干完，继续」。
-- **历史有用度门**：新增 `goalCheckpointHistoryGate`（默认开）。收段信号除了「板项完成 / 计划勾选增加 / phase 完成」三个完成事实，还包括**本回合工作集换过**——工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对。换过说明这几十步已从旧料挪到新料上，历史原文在后续步骤里大概不再被引用，这才是「可以收段」的真正依据；没换过就是还在啃同一批料，收段会把仍在用的原文挤掉，于是 1× 阈值不催、只等 `2×goalCheckpointOps` 兜底轻提示。关掉即退回严格口径（只有完成事实或 2× 兜底）。
+- 新增 `goalCheckpointSteps`（默认 30，`0`=关）。`/progress-goal` 续轮里本回合跑满这么多**模型步**、**且本轮出现收段信号**时，注入独立小块 `progress-union-goal-checkpoint`（order 64）：把已推进项标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向；已全部完成则报 complete。
+- **收段从不强制**。新增 `goalCheckpointMode`（默认 `suggest`）：`suggest` 只说「可以考虑先收段（还在用同一批上下文就继续做）」，`require` 才改成「先收段再开新方向」，`off` 等价于 `goalCheckpointSteps:0`。插件没有 turn 阻断权，措辞是唯一的着力点，默认档必须让模型能判断「这活还没干完，继续」。
+- **历史有用度门**：新增 `goalCheckpointHistoryGate`（默认开）。收段信号除了「板项完成 / 计划勾选增加 / phase 完成」三个完成事实，还包括**本回合工作集换过**——工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对。换过说明这几十步已从旧料挪到新料上，历史原文在后续步骤里大概不再被引用，这才是「可以收段」的真正依据；没换过就是还在啃同一批料，收段会把仍在用的原文挤掉，于是 1× 阈值不催、只等 `2×goalCheckpointSteps` 兜底轻提示。关掉即退回严格口径（只有完成事实或 2× 兜底）。
 - 每轮只发一次：派发新轮时写起点基线（含 `workSet` 指纹）并复位，`performWrapUp` 收段后同轮不再催；文本进缓存，窗口内逐字复用，不制造额外 runtime-context 快照。
-- 起点基线在 `turn/start` 才置 `started=true`——派发与回合真正开始之间的间隙里 `turnCalls` 还停在上个回合，算进来会让新轮一开局就「满步」。
-- 三个键全部进设置卡（`goalCheckpointOps` / `goalCheckpointMode` / `goalCheckpointHistoryGate`），顺带补上一直没有表单入口的 `segmentOps`；`DEFAULT_CONFIG` 与 schema 默认值逐一对齐（漏写会让 `cfg` 读到 `undefined`，历史门静默失效——本次实测踩到）。
-- 断言：低于阈值不注入、达阈值但无信号不催、done 增量后注入且同轮只发一次、无信号时 2× 兜底、`goalCheckpointOps:0` 整块关、第 2 轮复位后可再触发、`suggest` 与 `require` 措辞可区分、`mode:off` 整块关、工作集没换过时 1× 不催而 2× 兜底、工作集换过时 1× 即催、关掉历史门退回严格口径（`test/goal-checkpoint.test.mjs`，10 条）。逐项破坏自证：拆掉历史门 → 第 9 条转红；强制措辞 → 第 6 条转红；还原复绿。全量 376 passed / 0 failed。
+- 起点基线在 `turn/start` 才置 `started=true`——派发与回合真正开始之间的间隙里计数还停在上个回合，算进来会让新轮一开局就「满步」。
+- 三个键全部进设置卡（`goalCheckpointSteps` / `goalCheckpointMode` / `goalCheckpointHistoryGate`），顺带补上一直没有表单入口的 `segmentOps`；`DEFAULT_CONFIG` 与 schema 默认值逐一对齐（漏写会让 `cfg` 读到 `undefined`，历史门静默失效——本次实测踩到）。
+- **单位修正（本条首发即修）**：阈值原本按 `turnCalls`（工具调用数）计，但实测长回合 ops/step ≈ 3.1——PTC 一步常派发 2–4 条工具，30 调用数只在第 10 步就到，等于把「30 步」压成了「10 步」，检查点会过早催收段。现在改为真 step 计数（`step/start` 自增的 `turnSteps`），配置键随之更名 `goalCheckpointOps` → `goalCheckpointSteps`，措辞里也写明「步（模型步）」。断言改为每步塞 3 条工具调用：若实现退回按调用数计，第 1/2/8/9/10 条立即转红（实测 5 条红）。
+- 断言：低于阈值不注入、达阈值但无信号不催、done 增量后注入且同轮只发一次、无信号时 2× 兜底、`goalCheckpointSteps:0` 整块关、第 2 轮复位后可再触发、`suggest` 与 `require` 措辞可区分、`mode:off` 整块关、工作集没换过时 1× 不催而 2× 兜底、工作集换过时 1× 即催、关掉历史门退回严格口径（`test/goal-checkpoint.test.mjs`，10 条）。逐项破坏自证：拆掉历史门 → 第 9 条转红；强制措辞 → 第 6 条转红；还原复绿。全量 376 passed / 0 failed。
 
 ## 0.12.0 (2026-12-10)
 

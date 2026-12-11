@@ -1,6 +1,6 @@
 /**
  * goal 轮检查点：`/progress-goal` 续轮里，本回合工具调用达到
- * `goalCheckpointOps`（默认 30）且本轮出现完成信号（板项 done 增加 / tasks.md
+ * `goalCheckpointSteps`（默认 30 步）且本轮出现完成信号（板项 done 增加 / tasks.md
  * 勾选增加 / 整个 phase 完成）时，注入一小块「先收段总结」的提示。
  *
  * 断言面是 systemPrompt.context 的渲染结果（progress-union-goal-checkpoint），
@@ -58,8 +58,18 @@ async function startRound(harness) {
   await preStep(harness, message)
 }
 
-function calls(harness, n) {
-  for (let i = 0; i < n; i += 1) harness.emit('tool/call', { name: 'shell', arguments: { command: 'true' } })
+/**
+ * 推进 n 个**模型步**。检查点阈值单位是 step，不是工具调用数：一步里可能派发几十
+ * 条工具（实测 ops/step≈3.1），用 tool/call 计数会把「30 步」压成「10 步」。
+ * 每个 step 里再塞几条工具调用，确保实现退回到按调用数计时测试会转红。
+ */
+function steps(harness, n) {
+  for (let i = 0; i < n; i += 1) {
+    harness.emit('step/start', { turn: 1, step: i + 1 })
+    harness.emit('tool/call', { name: 'shell', arguments: { command: 'true' } })
+    harness.emit('tool/call', { name: 'shell', arguments: { command: 'true' } })
+    harness.emit('tool/call', { name: 'shell', arguments: { command: 'true' } })
+  }
 }
 
 function checkpoint(harness) {
@@ -69,20 +79,20 @@ function checkpoint(harness) {
 }
 
 test('低于步数阈值时不注入', async () => {
-  const h = await booted({ goalCheckpointOps: 5 })
+  const h = await booted({ goalCheckpointSteps: 5 })
   await update(h, [{ title: 't1', status: 'doing', percent: 20 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 4)
+  steps(h, 4)
   assert.equal(checkpoint(h), '')
 })
 
 test('达到步数且板有完成增量时注入收段提示（只发一次）', async () => {
-  const h = await booted({ goalCheckpointOps: 5 })
+  const h = await booted({ goalCheckpointSteps: 5 })
   await update(h, [{ title: 't1', status: 'doing', percent: 20 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 5)
+  steps(h, 5)
   // 完成信号还没出现：低于 2× 阈值时先不催。
   assert.equal(checkpoint(h), '')
   await update(h, [{ title: 't1', status: 'done', percent: 100 }])
@@ -91,36 +101,36 @@ test('达到步数且板有完成增量时注入收段提示（只发一次）',
   assert.match(text, /板完成 \+1 项/)
   assert.match(text, /wrapUp:true/)
   // 同一轮再跑更多步：文本保持第一次的（不刷快照）。
-  calls(h, 5)
+  steps(h, 5)
   assert.equal(checkpoint(h), text)
 })
 
 test('没有完成信号时，跑到 2× 阈值兜底注入', async () => {
-  const h = await booted({ goalCheckpointOps: 3 })
+  const h = await booted({ goalCheckpointSteps: 3 })
   await update(h, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 6)
+  steps(h, 6)
   const text = checkpoint(h)
   assert.match(text, /已跑满步数上限/)
 })
 
-test('goalCheckpointOps=0 时整块关闭', async () => {
-  const h = await booted({ goalCheckpointOps: 0 })
+test('goalCheckpointSteps=0 时整块关闭', async () => {
+  const h = await booted({ goalCheckpointSteps: 0 })
   await update(h, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 50)
+  steps(h, 50)
   await update(h, [{ title: 't1', status: 'done', percent: 100 }])
   assert.equal(checkpoint(h), '')
 })
 
 test('新轮派发后检查点复位（第 2 轮可再次触发）', async () => {
-  const h = await booted({ goalCheckpointOps: 3 })
+  const h = await booted({ goalCheckpointSteps: 3 })
   await update(h, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 6)
+  steps(h, 6)
   assert.match(checkpoint(h), /^<progress-goal-checkpoint>/)
   // 回合收尾 → idle 边沿派发第 2 轮。
   await idle(h)
@@ -131,36 +141,36 @@ test('新轮派发后检查点复位（第 2 轮可再次触发）', async () =>
   h.claim(second)
   h.emit('turn/start', { turn: 2 })
   await preStep(h, second)
-  calls(h, 3)
+  steps(h, 3)
   await update(h, [{ title: 't1', status: 'done', percent: 100 }])
   assert.match(checkpoint(h), /^<progress-goal-checkpoint>/)
 })
 
 test('goalCheckpointMode=suggest 是建议不是强制，require 才改措辞', async () => {
-  const soft = await booted({ goalCheckpointOps: 3 })
+  const soft = await booted({ goalCheckpointSteps: 3 })
   await update(soft, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(soft, '把活干完')
   await startRound(soft)
-  calls(soft, 6)
+  steps(soft, 6)
   const softText = checkpoint(soft)
   assert.match(softText, /可以考虑先收段/)
   // 强措辞（直接命令收段）不得出现在建议档里。
   assert.doesNotMatch(softText, /。先收段再开新方向/)
 
-  const hard = await booted({ goalCheckpointOps: 3, goalCheckpointMode: 'require' })
+  const hard = await booted({ goalCheckpointSteps: 3, goalCheckpointMode: 'require' })
   await update(hard, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(hard, '把活干完')
   await startRound(hard)
-  calls(hard, 6)
+  steps(hard, 6)
   assert.match(checkpoint(hard), /先收段再开新方向/)
 })
 
-test('goalCheckpointMode=off 与 goalCheckpointOps=0 等价（整块关）', async () => {
-  const h = await booted({ goalCheckpointOps: 3, goalCheckpointMode: 'off' })
+test('goalCheckpointMode=off 与 goalCheckpointSteps=0 等价（整块关）', async () => {
+  const h = await booted({ goalCheckpointSteps: 3, goalCheckpointMode: 'off' })
   await update(h, [{ title: 't1', status: 'doing', percent: 10 }])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 20)
+  steps(h, 20)
   await update(h, [{ title: 't1', status: 'done', percent: 100 }])
   assert.equal(checkpoint(h), '')
 })
@@ -171,7 +181,7 @@ test('goalCheckpointMode=off 与 goalCheckpointOps=0 等价（整块关）', asy
  * 工作集换过则本身就是「旧料不再引用」的证据，1× 阈值即可催。
  */
 test('工作集没换过时 1× 阈值不催，2× 阈值才兜底', async () => {
-  const h = await booted({ goalCheckpointOps: 3 })
+  const h = await booted({ goalCheckpointSteps: 3 })
   await update(h, [
     { title: 't1', status: 'doing', percent: 10 },
     { title: 't2', status: 'todo', percent: 0 },
@@ -179,25 +189,25 @@ test('工作集没换过时 1× 阈值不催，2× 阈值才兜底', async () =>
   await goalCmd(h, '把活干完')
   await startRound(h)
   // 3 步到阈值，但工作集与轮次起点一致（t1 仍 doing、t2 仍 todo）：不催。
-  calls(h, 3)
+  steps(h, 3)
   assert.equal(checkpoint(h), '')
   // 5 步仍没换工作集，也没到 2×（6）：还是不催。
-  calls(h, 2)
+  steps(h, 2)
   assert.equal(checkpoint(h), '')
   // 到 2× 兜底：轻提示出现。
-  calls(h, 1)
+  steps(h, 1)
   assert.match(checkpoint(h), /已跑满步数上限/)
 })
 
 test('工作集换过时 1× 阈值即催，文案点明旧料不再引用', async () => {
-  const h = await booted({ goalCheckpointOps: 3 })
+  const h = await booted({ goalCheckpointSteps: 3 })
   await update(h, [
     { title: 't1', status: 'doing', percent: 10 },
     { title: 't2', status: 'todo', percent: 0 },
   ])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 3)
+  steps(h, 3)
   assert.equal(checkpoint(h), '')
   // 换料：t2 开工（t1 仍 doing，没有任何项标 done）。
   await update(h, [{ title: 't2', status: 'doing', percent: 5 }])
@@ -207,17 +217,17 @@ test('工作集换过时 1× 阈值即催，文案点明旧料不再引用', asy
 })
 
 test('关掉历史门后，工作集换过也不算信号（退回严格口径）', async () => {
-  const h = await booted({ goalCheckpointOps: 3, goalCheckpointHistoryGate: false })
+  const h = await booted({ goalCheckpointSteps: 3, goalCheckpointHistoryGate: false })
   await update(h, [
     { title: 't1', status: 'doing', percent: 10 },
     { title: 't2', status: 'todo', percent: 0 },
   ])
   await goalCmd(h, '把活干完')
   await startRound(h)
-  calls(h, 3)
+  steps(h, 3)
   await update(h, [{ title: 't2', status: 'doing', percent: 5 }])
   // 没有完成信号、又没过 2×：关掉历史门就不催。
   assert.equal(checkpoint(h), '')
-  calls(h, 3)
+  steps(h, 3)
   assert.match(checkpoint(h), /已跑满步数上限/)
 })
