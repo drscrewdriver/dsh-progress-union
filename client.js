@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.13.0-rc.3"; /* ladder:ver */
+  var STAR_VERSION = "0.13.0-rc.4"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -495,7 +495,7 @@ window.__ModuleLoader__.load({
       setGoalCheckpointSteps: '收段检查点步数',
       setGoalCheckpointStepsHint: '/progress-goal 续轮里本回合跑满这么多**步**（模型步，不是工具调用数）、且出现收段信号时提示总结（默认 30，0=关）。信号：板项完成、计划勾选增加、或本回合工作集换过（旧料大概不再引用）。',
       setGoalCheckpointMode: '检查点措辞',
-      setGoalCheckpointModeHint: 'suggest（默认）= 只是建议「可以考虑收段」，模型可判断继续；require = 「先收段再开新方向」；off = 整块关闭。收段从不强制——插件没有 turn 阻断权。',
+      setGoalCheckpointModeHint: 'suggest（默认）= 只是建议「可以考虑收段」，模型可判断继续；require = 「先收段再开新方向」；off = 整块关闭。宿主有 turn 阻断缝，本插件故意不用；预算提示只是把收口选择权交回模型。',
       setGoalCheckpointOff: '关闭',
       setGoalCheckpointSuggest: '建议',
       setGoalCheckpointRequire: '要求',
@@ -532,6 +532,10 @@ window.__ModuleLoader__.load({
       setTodoReconcile: '镜像 + 裁决',
       setTodoReconcileMs: '裁决最小间隔（毫秒）',
       setTodoThrottleMs: '镜像去抖（毫秒）',
+      setMaxMirrorItems: '镜像条数上限',
+      setMaxMirrorItemsHint: '0 = 跟随单次改动上限（50）；超出显式标记截断，不静默丢弃；不得据此删板。',
+      setWrapUpCompact: '收段时整理上下文',
+      setWrapUpCompactHint: 'auto（默认）= 仅 goal 轮 wrapUp 时触发；on = 每次收段都触发；off = 不触发。',
       setTodoWriteNote: '写入事件：agent.session.append(\'todo/write\', { todos })（只读说明）',
       setDlGroup: '下载感知与工序',
       setDlBadge: '感知',
@@ -786,7 +790,7 @@ window.__ModuleLoader__.load({
       setGoalCheckpointSteps: 'Checkpoint step count',
       setGoalCheckpointStepsHint: 'Inside a /progress-goal round, once this many model steps ran (not tool calls) AND a wrap-up signal appeared, prompt for a summary (default 30, 0 = off). Signals: board items done, plan boxes checked, or this round changed its working set (the old material is likely no longer referenced).',
       setGoalCheckpointMode: 'Checkpoint wording',
-      setGoalCheckpointModeHint: 'suggest (default) = merely offers "you may wrap up"; require = "wrap up before opening new work"; off = disables the block. Wrapping up is never forced — the plugin cannot block a turn.',
+      setGoalCheckpointModeHint: 'suggest (default) = merely offers "you may wrap up"; require = "wrap up before opening new work"; off = disables the block. The host has turn-stopping hooks; this plugin deliberately does not use them — budget hints only hand the choice back to the model.',
       setGoalCheckpointOff: 'Off',
       setGoalCheckpointSuggest: 'Suggest',
       setGoalCheckpointRequire: 'Require',
@@ -823,6 +827,10 @@ window.__ModuleLoader__.load({
       setTodoReconcile: 'Mirror + reconcile',
       setTodoReconcileMs: 'Reconcile min interval (ms)',
       setTodoThrottleMs: 'Mirror debounce (ms)',
+      setMaxMirrorItems: 'Mirror item cap',
+      setMaxMirrorItemsHint: '0 = follow the per-change cap (50); over-cap is reported as truncated, never silently dropped.',
+      setWrapUpCompact: 'Compact on wrap-up',
+      setWrapUpCompactHint: 'auto (default) = only on goal wrapUp; on = always; off = never.',
       setTodoWriteNote: 'Write event: agent.session.append(\'todo/write\', { todos }) (read-only)',
       setDlGroup: 'Downloads & step gloss',
       setDlBadge: 'Awareness',
@@ -3529,6 +3537,7 @@ window.__ModuleLoader__.load({
             })),
           h(SettingsRow, { label: t('setTodoReconcileMs') }, numberInput('todo', 'maxReconcileIntervalMs', 60000, 1000, 'ms')),
           h(SettingsRow, { label: t('setTodoThrottleMs') }, numberInput('todo', 'mirrorThrottleMs', 200, 1, 'ms')),
+          h(SettingsRow, { label: t('setMaxMirrorItems'), hint: t('setMaxMirrorItemsHint') }, numberInput('todo', 'maxMirrorItems', 0, 1, '项')),
           h('div', { className: 'dsu-hint' }, t('setTodoWriteNote')),
         ),
         h(

@@ -69,6 +69,8 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'todoSync',
     'todo.maxReconcileIntervalMs',
     'todo.mirrorThrottleMs',
+    'todo.maxMirrorItems',
+    'wrapUpCompact',
     // v0.7.0 新增面：漏一个叶子就不会出现在宿主表单里，也不会热生效。
     'download.enabled',
     'download.ttlMs',

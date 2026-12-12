@@ -106,6 +106,8 @@ export const Config = z.object({
   todo: z.object({
     maxReconcileIntervalMs: z.number().step(1000).min(0).default(60000).volatile(),
     mirrorThrottleMs: z.number().step(1).min(0).default(200).volatile(),
+  // 0.13.0-rc.4 R1：镜像条数硬上限；0 = 跟随 MIRROR_MAX_ITEMS（= MAX_CHANGES = 50）。
+  maxMirrorItems: z.number().step(1).min(0).default(0).volatile(),
   }).default({}),
   // v0.5.0：plan 文档（.agents/plans/<slug>/{spec,tasks,checklist}.md）喂给任务管理 LLM。
   //   off  = 完全不读盘
@@ -147,14 +149,16 @@ export const Config = z.object({
   goalCheckpointSteps: z.number().step(1).min(0).default(30).volatile(),
   // 检查点是「建议」还是「要求」。suggest（默认）= 提示可以收段，模型可自行判断
   // 继续；require = 措辞改为「先收段再开新方向」；off 等价于 goalCheckpointSteps=0。
-  // 收段从来不是强制的：插件没有 turn 阻断权，只能提示。
+  // 收段从来不是强制的：宿主有 agent/turn-stopping + agent.steer 阻断缝，本插件故意不用；
+  // 预算提示三级阶梯只是把收口的选择权交回模型。
   goalCheckpointMode: z.union(['off', 'suggest', 'require']).default('suggest').volatile(),
   // 历史有用度门：本回合的工作集与轮次起点相比没换过（同一批未完成项、无新增、
   // 无完成）时，说明这 30 步一直在啃同一块料——此时收段会把仍在用的历史原文挤掉，
   // 所以只按 2× 阈值兜底轻提示，不在 1× 阈值就催。
   goalCheckpointHistoryGate: z.boolean().default(true).volatile(),
   // 收段时是否顺带调宿主 compaction（CCI 挂载时由其装配 digest）。
-  wrapUpCompact: z.union(['off', 'on']).default('off').volatile(),
+  // 0.13.0-rc.4：auto = 仅 goal active 且 wrapUp:true 时触发 compactNow（默认）。
+  wrapUpCompact: z.union(['off', 'auto', 'on']).default('auto').volatile(),
   // 0.12.1：辅助 LLM / ops 路由链失败诊断日志。失败时必须留下可分析的详细记录
   // （路由、耗时、abort、原始响应、请求摘要），否则只剩一句「调用失败」无从排障。
   // 关掉即不落盘（隐私敏感环境可关；日志里不含 apiKey）。
@@ -215,6 +219,8 @@ const UNIT_NAME = 'progress_union'
 const MAX_BODY_BYTES = 256 * 1024
 const MAX_ITEMS = 200
 const MAX_CHANGES = 50
+// 0.13.0-rc.4：镜像上限与单次改动上限同源；>50 显式标截断，不静默丢弃。
+const MIRROR_MAX_ITEMS = MAX_CHANGES
 const MAX_USER_CHANGES = 80
 const MAX_TITLE = 180
 const MAX_TEXT = 600
@@ -1150,7 +1156,9 @@ const TODO_RECONCILE_SYSTEM = 'You reconcile a task board with an external offic
   'Output strictly ONE JSON object: ' +
   '{"resolution":"adopt-todo|keep-board|merge","board":{"changes":[{"id"?:string,"kind"?:string,"title"?:string,"status"?:string}]},"todo":{"todos"?:[]},"note":"<one line>"}. ' +
   'For "merge", board.changes must use the same shape as the board assistant changes. ' +
-  'Emit at most 8 changes. Respond with the JSON object only — no prose, no code fences.'
+  'Emit at most 8 changes. For adopt-todo: only change statuses of items explicitly mentioned in the todo list; NEVER delete board items that the todo list does not mention. ' +
+  'When the input marks the mirror as truncated, missing items do NOT mean they were deleted. ' +
+  'Respond with the JSON object only — no prose, no code fences.'
 
 // ============================================================================
 // 通用工具（board fork）
@@ -1404,6 +1412,8 @@ function planNorm(value) {
 }
 
 /** 单条 task ↔ 单条板项的关联判定（id → 标题全等 → 足够长的标题包含）。 */
+/** task id 的整 token 边界命中：`task_5` 不得命中 `task_50` / `task_5x`。 */
+
 function taskMatchesItem(task, item) {
   if (!task || !item) return false
   const title = planNorm(item.title)
@@ -1426,7 +1436,7 @@ function buildPlanDrift(state, plan) {
   for (const item of items) {
     const title = planNorm(item.title)
     // ① id 命中优先：板项标题里带 task id（task_0.1 / t01 …）
-    let hit = tasks.find((task) => !used.has(task.key) && task.id && title.includes(planNorm(task.id)))
+    let hit = tasks.find((task) => !used.has(task.key) && taskMatchesItem(task, item))
     // ②/③ 标题全等 → 标题包含
     if (!hit) hit = tasks.find((task) => !used.has(task.key) && taskMatchesItem(task, item))
     if (!hit) continue
@@ -1726,6 +1736,26 @@ function hashTodos(todos) {
   return h1.toString(36) + h2.toString(36)
 }
 
+/**
+ * 0.13.0-rc.4 R1：镜像预算纯函数。
+ * limit = 调用方配置上限（0 = MIRROR_MAX_ITEMS），再与板项数取 min；
+ * truncated=true 表示板项数超过 limit（多余项不进官方 todo，必须显式上报）。
+ */
+function mirrorBudget(state, cfgRef) {
+  const total = Array.isArray(state && state.items) ? state.items.length : 0
+  const configured = Math.trunc(Number(cfgRef && cfgRef.todo && cfgRef.todo.maxMirrorItems) || 0)
+  const ceiling = configured > 0 ? Math.min(configured, MIRROR_MAX_ITEMS) : MIRROR_MAX_ITEMS
+  const limit = Math.min(total, ceiling)
+  return { limit, total, truncated: total > limit }
+}
+
+// 0.13.0-rc.4 R2：只有镜像完整覆盖板时，缺席项才等于被删。
+function mirrorComplete(state, incoming) {
+  const m = todoMirrorOf(state)
+  if (!m || m.unsupported || m.truncated) return false
+  return Array.isArray(incoming) && incoming.length >= (Array.isArray(state && state.items) ? state.items.length : 0)
+}
+
 function todoMirrorOf(state) {
   const m = state && state.todoMirror
   if (!isObject(m)) return null
@@ -1733,7 +1763,10 @@ function todoMirrorOf(state) {
     hash: typeof m.hash === 'string' ? m.hash : '',
     at: finiteNumber(m.at) ?? 0,
     count: finiteNumber(m.count) ?? 0,
+    total: finiteNumber(m.total) ?? finiteNumber(m.count) ?? 0,
+    truncated: m.truncated === true,
     unsupported: m.unsupported === true,
+    error: typeof m.error === 'string' ? m.error : '',
   }
 }
 
@@ -1758,6 +1791,8 @@ function itemView(item) {
     order: item.order,
     updatedAt: item.updatedAt,
     updatedBy: item.updatedBy,
+    // 0.13.0-rc.4 R5：goal 轮最后触碰轮次（旧存储缺省 0）。
+    touchedRound: Math.trunc(Number(item.touchedRound) || 0),
     // v0.7.0 R2：只追加字段（锚点版本仍为 1），前端据此决定该条是否可挂子进度条。
     isDownload: isDownloadItem(item),
   }
@@ -2071,7 +2106,7 @@ const DEFAULT_CONFIG = {
   },
   // v0.3.0：板 → 官方 todo 镜像与冲突裁决。默认 reconcile；不想要行为变更可在设置页关。
   todoSync: 'reconcile', // off | mirror | reconcile
-  todo: { maxReconcileIntervalMs: 60_000, mirrorThrottleMs: 200 },
+  todo: { maxReconcileIntervalMs: 60_000, mirrorThrottleMs: 200, maxMirrorItems: 0 },
   // v0.5.0：plan 文档（codeplan 的 spec/tasks/checklist）喂给任务管理 LLM。
   //   off  = 完全不读盘
   //   read = 读 + 解析 + 喂助手 + 观察块摘要（默认；只读，不动用户文件）
@@ -2096,7 +2131,7 @@ const DEFAULT_CONFIG = {
   goalCheckpointSteps: 30,
   goalCheckpointMode: 'suggest', // off | suggest | require
   goalCheckpointHistoryGate: true,
-  wrapUpCompact: 'off', // off | on
+  wrapUpCompact: 'auto', // off | auto | on
   diagLog: 'on',
   // v0.6.0：会话归档。archiveRoot / archivePruneMs 是测试与运维 seam（不进设置卡）。
   archiveEnabled: true,
@@ -2483,27 +2518,30 @@ export async function apply(ctx, config) {
   const lastReconcileAt = new Map()
   const reconcileCallsThisTurn = new Map()
 
-  function writeTodoMirror(sessionId, at) {
+  async function writeTodoMirror(sessionId, at) {
     const state = states.get(sessionId)
     if (!state || !state.enabled) return false
-    const todos = boardToTodos(state, cfg.observer.maxItems)
+    const budget = mirrorBudget(state, cfg)
+    const todos = boardToTodos(state, budget.limit)
     const hash = hashTodos(todos)
-    const agent = agentOfSession.get(sessionId)
-    if (!agent || !agent.session || typeof agent.session.append !== 'function') {
-      // 旧宿主 / 测试基座无 append：静默降级，板与迷你条照旧。
-      state.todoMirror = { hash: '', at, count: todos.length, unsupported: true }
+    const mirror = (unsupported, error) => {
+      state.todoMirror = {
+        hash: unsupported ? '' : hash, at, count: todos.length,
+        total: budget.total, truncated: budget.truncated, unsupported, error,
+      }
       void persist(sessionId)
-      return false
+      return !unsupported
     }
-    state.todoMirror = { hash, at, count: todos.length, unsupported: false }
+    const agent = agentOfSession.get(sessionId)
+    if (!agent || !agent.session || typeof agent.session.append !== 'function') return mirror(true, 'no-append')
     try {
       const result = agent.session.append('todo/write', { todos })
-      if (result && typeof result.catch === 'function') void result.catch(() => {})
-    } catch (_err) {
-      state.todoMirror = { hash: '', at, count: todos.length, unsupported: true }
+      if (result && typeof result.then === 'function') await result
+    } catch (err) {
+      // 0.13.0-rc.4 R3：同步抛错与 rejected promise 都必须如实记原因。
+      return mirror(true, err instanceof Error ? err.message : String(err))
     }
-    void persist(sessionId)
-    return true
+    return mirror(false, '')
   }
 
   function scheduleTodoMirror(sessionId) {
@@ -2515,7 +2553,7 @@ export async function apply(ctx, config) {
     if (prev) clearTimeout(prev)
     const timer = setTimeout(() => {
       todoMirrorTimers.delete(sessionId)
-      try { writeTodoMirror(sessionId, now()) } catch (_err) {}
+      void writeTodoMirror(sessionId, now()).catch(() => {})
     }, delay)
     todoMirrorTimers.set(sessionId, timer)
   }
@@ -2536,19 +2574,35 @@ export async function apply(ctx, config) {
     }
   }
 
-  function todoItemsToBoardChanges(state, todos) {
-    const changes = state.items.slice()
-      .sort((a, b) => a.order - b.order)
-      .map((item) => ({ id: item.id, remove: true }))
+  function todoItemsToBoardChanges(state, todos, opts) {
+    const byTitle = new Map()
+    for (const item of state.items) {
+      const title = String(item.title || '').trim().slice(0, MAX_TITLE)
+      if (title && !byTitle.has(title)) byTitle.set(title, item)
+    }
+    const changes = []
     const seen = new Set()
-    for (const t of todos.slice(0, Math.max(0, MAX_CHANGES - changes.length))) {
+    for (const t of Array.isArray(todos) ? todos : []) {
+      if (changes.length >= MAX_CHANGES) break
       if (!isObject(t)) continue
       const title = text(String(t.content ?? ''), MAX_TITLE)
       if (!title || seen.has(title)) continue
       seen.add(title)
       const st = String(t.status || '')
       const status = st === 'completed' ? 'done' : st === 'in_progress' ? 'doing' : 'todo'
-      changes.push({ title, status })
+      const existing = byTitle.get(title)
+      // R2：命中已有项只改状态，保留 id/percent/current/next/note；未命中才新增。
+      if (existing) changes.push({ id: existing.id, status })
+      else changes.push({ title, status })
+    }
+    // R2：删除只在显式 prune 时发生，且跳过用户手改项。
+    if (opts && opts.prune === true) {
+      for (const item of state.items) {
+        if (changes.length >= MAX_CHANGES) break
+        if (seen.has(String(item.title || '').trim().slice(0, MAX_TITLE))) continue
+        if (item.updatedBy === 'user') continue
+        changes.push({ id: item.id, remove: true })
+      }
     }
     return changes.slice(0, MAX_CHANGES)
   }
@@ -2566,6 +2620,7 @@ export async function apply(ctx, config) {
     const a = liveAssistant()
     const state = states.get(sid)
     const o = obsOf(sid)
+    let truncatedNote = false
     const todoLines = incomingTodos.slice(0, cfg.observer.maxItems)
       .map((t, i) => `${i + 1}. [${String(t && t.status || '')}] ${String(t && t.content || '')}`)
     const lastOutput = o.outputs[o.outputs.length - 1]
@@ -2582,14 +2637,16 @@ export async function apply(ctx, config) {
       const decision = parseReconcile(raw)
       if (!decision) throw new Error('reconcile-unparsable')
       if (decision.resolution === 'adopt-todo') {
-        await applyChanges({ sessionId: sid, changes: todoItemsToBoardChanges(state, incomingTodos), origin: 'assistant' })
+        const prune = mirrorComplete(state, incomingTodos)
+        await applyChanges({ sessionId: sid, changes: todoItemsToBoardChanges(state, incomingTodos, { prune }), origin: 'assistant' })
+        if (!prune) truncatedNote = true
       } else if (decision.resolution === 'merge') {
         const g = applyAssistantSlotChanges(state, sid, decision, a)
         if (g.count > 0) await applyChanges({ sessionId: sid, changes: g.changes, origin: 'assistant', ackUserRevision: g.ackUserRevision })
       }
       // keep-board 不改板；三支都重写镜像（落地后 todo 与板一致）。
-      writeTodoMirror(sid, now())
-      o.assistantNote = `todo 裁决：${decision.resolution}${decision.note ? ' · ' + decision.note : ''}`
+      await writeTodoMirror(sid, now())
+      o.assistantNote = `todo 裁决：${decision.resolution}${decision.note ? ' · ' + decision.note : ''}${truncatedNote ? ' · adopt-truncated' : ''}`
       o.assistantError = ''
     } catch (err) {
       // 失败/超时/坏 JSON：两侧均不改，只记错误；观察块给漂移行。
@@ -2812,7 +2869,10 @@ export async function apply(ctx, config) {
           sync: String(cfg.todoSync || 'off'),
           mirroredAt: m ? m.at : 0,
           count: m ? m.count : 0,
+          total: m ? m.total : 0,
+          truncated: m ? m.truncated : false,
           unsupported: m ? m.unsupported : false,
+          error: m ? m.error : '',
         }
       })(),
       // /progress-goal 迷你目标域回声
@@ -2945,6 +3005,8 @@ export async function apply(ctx, config) {
         unit: '',
         targetTurns: 2,
         startedTurn: archiveMemoOf(state.sessionId).turn,
+        // 0.13.0-rc.4 R5：goal 轮内记录最后触碰轮次；旧存储缺省 0（不算陈旧）。
+        touchedRound: state.goal && state.goal.phase === 'active' ? Math.trunc(Number(state.goal.currentRound) || 0) : 0,
       }
       state.items.push(item)
       records.push({
@@ -2992,6 +3054,7 @@ export async function apply(ctx, config) {
           existing.closedAt = 0
           if (normalized === 'doing') existing.startedTurn = archiveMemoOf(state.sessionId).turn
         }
+        if (state.goal && state.goal.phase === 'active') existing.touchedRound = Math.trunc(Number(state.goal.currentRound) || 0)
       }
     }
 
@@ -3265,7 +3328,7 @@ export async function apply(ctx, config) {
     return goalView(sessionId)
   }
 
-  async function pauseGoal(sessionId) {
+  async function pauseGoal(sessionId, reason) {
     const state = ensureState(sessionId)
     if (state.goal.phase === 'idle') throw new Error('没有可暂停的目标')
     if (state.goal.phase !== 'active') throw new Error(`只有 active 目标可暂停（当前 ${goalPhaseLabel(state.goal.phase)}）`)
@@ -3317,7 +3380,9 @@ export async function apply(ctx, config) {
   async function applyGoalReport(sessionId, report) {
     const state = ensureState(sessionId)
     const g = state.goal
-    if (g.phase !== 'active') throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}，只有 active 目标可上报`)
+    if (g.phase !== 'active') {
+        throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}，只有 active 目标可上报`)
+    }
     if (!isObject(report)) throw new Error('上报必须是对象')
     const status = String(report.status || '')
     if (!['continue', 'complete', 'blocked'].includes(status)) throw new Error('status 必须是 continue/complete/blocked')
@@ -3371,21 +3436,27 @@ export async function apply(ctx, config) {
   /**
    * 0.12.0 R4：收段动作。顺序固定：
    *   ① 落一版 reason='segment' 的归档（handoff 带 segmentSummary + segment 段序）；
-   *   ② wrapUpCompact=on 时调宿主 compaction.compactNow —— CCI 挂载时由它装配 digest，
+   *   ② wrapUpCompact=on/auto 时调宿主 compaction.compactNow —— CCI 挂载时由它装配 digest，
    *      未挂载/未暴露只记 'unavailable'，绝不阻塞（收段成功与否不取决于记忆整理）。
    */
   async function performWrapUp(sessionId, agent, segmentSummary) {
     const o = obsOf(sessionId)
     //  收段即本轮的检查点已兑现——同一轮不再重复催总结。
     const goal = (states.get(sessionId) || {}).goal
-    if (goal) o.checkpointRound = Math.trunc(Number(goal.currentRound) || 0)
+    if (goal) {
+      o.checkpointRound = Math.trunc(Number(goal.currentRound) || 0)
+      o.checkpointLevel = 0
+      o.budgetLatch = 0
+    }
     const summary = text(segmentSummary, 800) || ''
     let archive = null
     try {
       archive = captureArchive(sessionId, 'segment', { segmentSummary: summary, ops: Number(o.turnCalls) || 0 })
     } catch (_err) {}
     let compaction = 'off'
-    if (String(cfg.wrapUpCompact || 'off') === 'on') {
+    const compactMode = String(cfg.wrapUpCompact || 'off')
+    const wantCompact = compactMode === 'on' || (compactMode === 'auto' && goal && goal.phase === 'active' && goal.activation === 'armed')
+    if (wantCompact) {
       compaction = 'unavailable'
       try {
         const svc = ctx.get('compaction')
@@ -3437,10 +3508,59 @@ export async function apply(ctx, config) {
     return Boolean(message && message.source && message.source.kind === GOAL_SOURCE_KIND && message.source.round > 0)
   }
 
+  // 0.13.0-rc.4 R5：goal 轮焦点快照。doing/blocked 全列 + 第一个非 done 起最多 5 个
+  // todo + 本回合刚完成的 done 最多 3 个；其余折叠成一行（不进明细、不可误删）。
+  function renderGoalFocusSnapshot(state, round) {
+    const items = (state && Array.isArray(state.items) ? state.items : [])
+      .slice().sort((a, b) => a.order - b.order)
+    if (items.length === 0) return ['(空板)']
+    const marks = { done: '[x]', doing: '[~]', blocked: '[!]', todo: '[ ]' }
+    const row = (item) => {
+      const age = round > 0 && Number(item.touchedRound) > 0 ? round - Number(item.touchedRound) : 0
+      const stale = age >= 3 ? `[陈旧 ${age} 轮]` : ''
+      const bits = [`${marks[item.status] || '[ ]'} ${item.id} ${item.title}（${item.percent}%）${stale}`]
+      if ((item.status === 'doing' || item.status === 'blocked') && item.current) bits.push(`当前：${item.current}`)
+      if (item.status === 'doing' && item.next) bits.push(`下一步：${item.next}`)
+      if (item.status === 'blocked') bits.push(`阻塞：${item.note || '等待中'}`)
+      // 元任务（板关于板的项）单独标注，不占焦点区。
+      const meta = /审计|板漂移|todolist|进度板/.test(String(item.title || ''))
+      return '- ' + bits.join(' · ') + (meta ? ' · [元任务：仅标注，本轮不处理]' : '')
+    }
+    const lines = []
+    const focused = new Set()
+    for (const item of items) {
+      if (item.status === 'doing' || item.status === 'blocked') { lines.push(row(item)); focused.add(item.id) }
+    }
+    const firstOpen = items.findIndex((it) => it.status !== 'done')
+    if (firstOpen >= 0) {
+      let taken = 0
+      for (const item of items.slice(firstOpen)) {
+        if (taken >= 5) break
+        if (item.status !== 'todo' || focused.has(item.id)) continue
+        lines.push(row(item)); focused.add(item.id); taken += 1
+      }
+    }
+    let closed = 0
+    const roundAt = obsOf(state.sessionId).goalRoundStart && obsOf(state.sessionId).goalRoundStart.at
+    for (const item of items.slice().reverse()) {
+      if (closed >= 3) break
+      if (item.status !== 'done' || focused.has(item.id)) continue
+      if (roundAt && Number(item.closedAt) < Number(roundAt)) continue
+      lines.push(row(item)); focused.add(item.id); closed += 1
+    }
+    const rest = items.filter((it) => !focused.has(it.id))
+    if (rest.length > 0) {
+      const orders = rest.map((it) => Number(it.order) || 0)
+      const oldest = Math.min(...rest.map((it) => round > 0 && Number(it.touchedRound) > 0 ? round - Number(it.touchedRound) : 0))
+      lines.push(`…另有 ${rest.length} 项不在本轮焦点（order ${Math.min(...orders)}–${Math.max(...orders)}，最早 ${oldest} 轮未动）：本轮不处理，也不得因此删除；确认无关请标 blocked 并写一句理由。`)
+    }
+    return lines
+  }
+
   // 构造 followup 消息的 content，把板清单与助手轮次草案（若有）拼进去。
   function renderGoalRoundContent(sessionId, round, view) {
     const state = states.get(sessionId)
-    const checklist = state ? renderChecklist(state, cfg.observer.maxItems).join('\n') : '(空板)'
+    const checklist = state ? renderGoalFocusSnapshot(state, Math.trunc(Number(round) || 0)).join('\n') : '(空板)'
     const parts = [
       `${GOAL_TAG}`,
       `Objective: ${JSON.stringify(view.objective)}`,
@@ -3453,7 +3573,14 @@ export async function apply(ctx, config) {
     if (oRoundDraftOf(sessionId)) parts.push('', `助手建议：${oRoundDraftOf(sessionId)}`)
     // 0.12.0 R3：开轮先清段 + 段预算。两条都是硬规则，写在「继续推进」之前——
     // 旧提示只要求「继续 + 全完成才 complete」，没有收口出口，长目标会无限堆任务。
-    parts.push('', '【开轮先清段】与 objective 无关、或连续 3 轮未更新、或已完成但未验证的板项，先标 blocked（current 写「移到下一段」）或移除；不许把上一段的旧任务带进新轮。')
+    // 【开轮先清段】列出具体陈旧项 id + 可执行的 progress_update 形态。
+    if (state && Array.isArray(state.items)) {
+      const stale = state.items.filter((it) => round > 0 && Number(it.touchedRound) > 0 && round - Number(it.touchedRound) >= 3)
+      if (stale.length > 0) {
+        const ids = stale.slice(0, 8).map((it) => it.id + '（' + String(it.title || '').slice(0, 24) + '）').join('、')
+        parts.push('', `【开轮先清段】以下项已连续 ≥3 轮未动：${ids}。确认与 objective 无关就执行 progress_update({changes:[{id:'<项id>',remove:true,note:'连续3轮未动且无关，移到下一段'}]})；仍相关则标 blocked 并写理由。不许把上一段的旧任务带进新轮。`)
+      } else parts.push('', '【开轮先清段】与 objective 无关、或连续 3 轮未更新、或已完成但未验证的板项，先标 blocked（current 写「移到下一段」）或移除；不许把上一段的旧任务带进新轮。')
+    } else parts.push('', '【开轮先清段】与 objective 无关、或连续 3 轮未更新、或已完成但未验证的板项，先标 blocked（current 写「移到下一段」）或移除；不许把上一段的旧任务带进新轮。')
     const segmentSteps = Math.trunc(Number(cfg.segmentSteps) || 0)
     if (segmentSteps > 0) {
       parts.push(`【段预算】本回合步数达到 ${segmentSteps} 步（一步 = 一次模型步，不是工具调用数）就停止开新方向：把已推进项标 done 并写证据，写 3 行段摘要，然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'}) 收段。`)
@@ -3526,6 +3653,8 @@ export async function apply(ctx, config) {
       workSet: workSetOf(current.items),
     }
     checkpointObs.checkpointRound = 0
+    checkpointObs.checkpointLevel = 0
+    checkpointObs.budgetLatch = 0
     checkpointObs.checkpointText = ''
     const content = renderGoalRoundContent(sessionId, round, goalView(sessionId))
     const message = {
@@ -3653,7 +3782,7 @@ export async function apply(ctx, config) {
   async function controlGoal(sessionId, action) {
     if (action === 'status') return goalView(sessionId)
     if (action === 'pause') {
-      const view = await pauseGoal(sessionId)
+      const view = await pauseGoal(sessionId, 'control-plane')
       const agent = liveAgentOf(sessionId)
       if (agent) {
         try {
@@ -5221,7 +5350,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         )
         if (!mirrorInFlight) lines.push(`[todo 漂移] 官方 ${t.todoDone}/${t.todoTotal} · 板 ${boardDone}/${state.items.length}（待裁决）`)
       }
-      if (mirror && !mirror.unsupported) lines.push(`[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count} 条`)
+      if (mirror && mirror.unsupported) {
+        lines.push(`[todo 写入] 失败：${mirror.error || 'unknown'}（官方 todolist 不会更新；不得据此删改板项，改板请用 progress_update）`)
+      } else if (mirror) {
+        lines.push(mirror.truncated
+          ? `[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count}/${mirror.total} 条（超上限截断，仅镜像前 ${mirror.count} 项；官方条数少于板是截断所致，不得据此删板）`
+          : `[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count} 条`)
+      }
     }
     if (!lean) {
       if (late) {
@@ -5326,8 +5461,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
    * 每轮只发一次，派发新轮或收段时复位。步数没有完成信号时由 2×阈值兜底。
    *
    * 三条边界：
-   *   1. 收段从不强制——插件没有 turn 阻断权，`goalCheckpointMode` 只改措辞
-   *      （suggest=「可以先」/ require=「先收段再开」/ off=整块关）。
+   *   1. 收段从不强制——宿主有 agent/turn-stopping + agent.steer 阻断缝，本插件故意不用；
+   *      三级预算阶梯（1×/1.5×/2×）只是把收口的选择权交回模型，不阻断回合。
    *   2. 历史有用度门（`goalCheckpointHistoryGate`）：工作集自本轮起点没变过时，
    *      1× 阈值不催，只等 2× 兜底轻提示——那 30 步还在啃同一批料，原文还在用。
    *   3. 达到阈值但完成信号为空、又没过 2× 阈值：不发。
@@ -5351,13 +5486,27 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // 单位是 step（模型步）：一步可能派发几十条工具，按调用数计会把「30 步」压成「10 步」。
     const steps = Number(o.turnSteps) || 0
     if (steps < threshold) return ''
+    // 0.13.0-rc.4 R4：三级阶梯。同一轮逐级加码，L3 后只复述一行，不阻断回合。
+    // suggest 档只走 L1/L2（L2 含旧 2× 兜底）；require 档启用 L3 与 latch。
+    const level = steps >= threshold * 2 ? 3 : steps >= Math.ceil(threshold * 1.5) ? 2 : 1
+    // suggest 档的 L2 兜底仍只在 2× 触发（旧语义不回归）；require 档才用 1.5× 提前催。
+    const reached = mode === 'require' ? level : (steps >= threshold * 2 ? 2 : 1)
+    const prevLevel = Math.trunc(Number(o.checkpointLevel) || 0)
+    const effLevel = reached
+    // L3 latch 优先于缓存：2× 之后每一步只复述一行，不重复整块（不阻断回合）。
+    if (effLevel === 3 && Math.trunc(Number(o.checkpointRound) || 0) === round) {
+      o.budgetLatch = round
+      const tiny = `<progress-goal-checkpoint>本回合已 ${steps} 步：预算已耗尽，只做收尾（标 done + 3 行摘要 + wrapUp:true），不再开新方向。\n</progress-goal-checkpoint>`
+      return tiny
+    }
+    if (Math.trunc(Number(o.checkpointRound) || 0) === round && o.checkpointText) return String(o.checkpointText || '')
+    o.checkpointLevel = Math.max(prevLevel, effLevel)
     const done = state.items.filter((item) => item.status === 'done').length
     const plan = planCheckedStats(sid)
     const startPlan = start.plan || null
     const doneDelta = Math.max(0, done - (Number(start.done) || 0))
     const checkedDelta = plan ? Math.max(0, plan.checked - (startPlan ? Number(startPlan.checked) || 0 : 0)) : 0
     const phaseDelta = plan ? Math.max(0, plan.completedPhases - (startPlan ? Number(startPlan.completedPhases) || 0 : 0)) : 0
-    const hardCap = steps >= threshold * 2
     const hasSignal = doneDelta > 0 || checkedDelta > 0 || phaseDelta > 0
     // 历史有用度门（`goalCheckpointHistoryGate`，默认开）：本回合的工作集（未完成项的
     // title+status）自轮次起点换过，说明这几十步已经从旧料挪到新料上，历史原文在后续
@@ -5365,17 +5514,20 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // 关掉即退回 0.14.x 的严格口径：只有完成信号（或 2× 兜底）才催。
     const churned = typeof start.workSet === 'string' && workSetOf(state.items) !== start.workSet
     const churnCounts = cfg.goalCheckpointHistoryGate === true && churned
-    if (!hasSignal && !churnCounts && !hardCap) return ''
     const signal = []
     if (doneDelta > 0) signal.push(`板完成 +${doneDelta} 项`)
     if (checkedDelta > 0) signal.push(`tasks.md 勾选 +${checkedDelta} 项`)
     if (phaseDelta > 0) signal.push(`完成 ${phaseDelta} 个 phase`)
     if (signal.length === 0 && churnCounts) signal.push('本回合工作集已换（旧料大概不再引用）')
     const why = signal.length ? signal.join('、') : '已跑满步数上限'
-    const soft = mode === 'require'
-      ? '先收段再开新方向'
-      : '可以考虑先收段再开新方向（还在用同一批上下文就继续做）'
-    const text = `<progress-goal-checkpoint>\n本回合已 ${steps} 步（模型步），${why}。${soft}：把已推进项标 done 并写证据，写 3 行段摘要（完成/证据/下一步），然后调用 progress_goal_report({status:'continue', wrapUp:true, summary:'…'})；已全部完成则报 complete。\n</progress-goal-checkpoint>`
+    if (effLevel === 1 && !hasSignal && !churnCounts) return ''
+    const soft = effLevel === 3
+      ? '本回合预算已耗尽。先收段再开新方向，现在只做收尾'
+      : effLevel === 2 && mode === 'require' ? '建议现在收段' : '可以考虑先收段'
+    const suffix = effLevel === 3
+      ? '：标 done + 3 行摘要 + progress_goal_report({wrapUp:true})，不再开新方向。'
+      : '：把已推进项标 done 并写证据，写 3 行段摘要（完成/证据/下一步），然后调用 progress_goal_report({status:\'continue\', wrapUp:true, summary:\'…\'})；已全部完成则报 complete。'
+    const text = `<progress-goal-checkpoint>\n本回合已 ${steps} 步（模型步），${why}。${soft}${suffix}\n</progress-goal-checkpoint>`
     o.checkpointRound = round
     o.checkpointText = text
     return text
@@ -6028,7 +6180,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }
       if (type === 'turn/end') {
         // 0.12.0 R2/R3：收尾事实（未完成项 / doing 标题 / 本回合调用数）留给下一次
-        // 模型请求做一次可见核对——插件没有 turn 阻断权，注入是唯一不越权的面。
+        // 模型请求做一次可见核对——宿主有 turn 阻断缝，本插件故意不用；注入是唯一不越权的面。
         try {
           const st = states.get(sid)
           if (st) {
@@ -6680,6 +6832,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           steps: Number((observers.get(String(sessionId || '')) || {}).turnSteps) || 0,
           objective: String((state && state.goal && state.goal.objective) || '').slice(0, 300),
           at: state ? Math.trunc(Number(state.updatedAt) || 0) : 0,
+          // 0.13.0-rc.4 R4：CCI 在 handoff 缺失时只读 anchor——段摘要走零 I/O 通道。
+          summary: (() => { const av = archiveViewOf(sessionId); return av && av.handoff && av.handoff.segmentSummary ? String(av.handoff.segmentSummary) : '' })(),
+          archiveSeq: state ? Math.trunc(Number(state.archiveSeq) || 0) : 0,
         },
       },
       time,
@@ -7435,7 +7590,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       tools.register({
         name: 'progress_goal_report',
         description:
-          '在 /progress-goal 续轮里报告本轮状态。complete 需 evidence 且进度板已全部完成；blocked 需 blocker（连续 3 轮同因才落 blocked）；continue 表示仍在推进。wrapUp=true 时先收段：落一版 segment 归档（segmentSummary 写 3 行段摘要），wrapUpCompact=on 时再触发一次宿主上下文整理。',
+          '在 /progress-goal 续轮里报告本轮状态。complete 需 evidence 且进度板已全部完成；blocked 需 blocker（连续 3 轮同因才落 blocked）；continue 表示仍在推进。wrapUp=true 时先收段：落一版 segment 归档（segmentSummary 写 3 行段摘要），wrapUpCompact=on/auto 时再触发一次宿主上下文整理。',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -7504,7 +7659,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 return { kind: 'success', text: '目标已清除。' }
               }
               if (lower === 'pause') {
-                const view = await pauseGoal(sessionId)
+                const view = await pauseGoal(sessionId, 'command')
                 return { kind: 'success', text: `目标已暂停\n${renderGoalViewText(view)}` }
               }
               if (lower === 'resume') {

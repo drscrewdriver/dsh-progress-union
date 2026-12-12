@@ -319,7 +319,7 @@ assistant:
 - **超长回合建议**：单回合**步数**达到 `goalAutoSteps`（默认 40，单位是模型步不是工具调用数）且无目标、板上 ≥`goalAutoMinItems` 项时，注入一次 `/progress-goal` 建议；`goalAuto=arm` 则直接开插件目标（仍让路官方 goal）；`off` 零注入。
 - **goal 轮内收段**：每轮提示先给「开轮先清段」（无关/3 轮未更新/未验证项标 blocked 或移除），再给「段预算」：本回合步数达到 `segmentSteps`（默认 30，0=关，单位同为模型步）就停止开新方向、标 done + 证据、写 3 行段摘要并 `progress_goal_report({status:'continue', wrapUp:true, summary})`。
 - **goal 轮检查点**：`/progress-goal` 续轮里，本回合跑满 `goalCheckpointSteps` 步（默认 30，单位是**模型步**不是工具调用数；0=关）**且本轮出现收段信号**时，注入 `progress-union-goal-checkpoint` 小块：标 done + 证据、写 3 行段摘要、`progress_goal_report({status:'continue', wrapUp:true})` 再开新方向。
-  - **收段从不强制**：`goalCheckpointMode`（默认 `suggest`）只说「可以考虑先收段（还在用同一批上下文就继续做）」；`require` 才改成「先收段再开新方向」；`off` 等价于 `goalCheckpointSteps:0`。插件没有 turn 阻断权，措辞是唯一着力点。
+  - **收段从不强制**：`goalCheckpointMode`（默认 `suggest`）只说「可以考虑先收段（还在用同一批上下文就继续做）」；`require` 才改成「先收段再开新方向」；`off` 等价于 `goalCheckpointSteps:0`。宿主有 turn 阻断缝，本插件故意不用，措辞是唯一着力点。
   - **收段信号**：板项 done 增加、tasks.md 勾选增加（绑定计划时）、整个 phase 完成，以及 **本回合工作集换过**（`goalCheckpointHistoryGate`，默认开）。工作集 = 未完成项的 `title+status` 指纹，与轮次起点比对——换过说明这几十步已从旧料挪到新料，历史原文在后续步骤里大概不再被引用；没换过就是还在啃同一批料，1× 阈值不催、只等 `2×goalCheckpointSteps` 兜底轻提示。关掉该门即退回严格口径（只有完成事实或 2× 兜底）。
   - 每轮只发一次，新轮派发或收段后复位。与 `segmentSteps` 的分工：后者是开轮提示里写死的静态预算说明，前者是真到点才响的提醒。
 - **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,steps,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
@@ -350,8 +350,9 @@ ops 全链失败的错误文案会直接带上日志路径（`（诊断已写入
 ## 开发与测试
 
 ```bash
-npm test   # node --test test/*.test.mjs（339 用例，纯 mock ctx，无需宿主进程）
+npm test              # node --test test/*.test.mjs（409 用例，纯 mock ctx，无需宿主进程）
 ```
+
 
 ## 冷启动接续（v0.6.2）
 

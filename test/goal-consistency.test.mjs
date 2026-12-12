@@ -205,9 +205,9 @@ test('goal 轮内容含「开轮先清段 + 段预算」；segmentSteps=0 时无
   assert.doesNotMatch(text2, /段预算/)
 })
 
-test('wrapUp：落 segment 归档（handoff 带段摘要），compaction=off 时如实记 off', async () => {
+test('wrapUp：落 segment 归档（handoff 带段摘要），wrapUpCompact=auto 无服务记 unavailable', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'union-wrap-'))
-  const h = await boot({ config: { archiveRoot: root } })
+  const h = await boot({ config: { archiveRoot: root, wrapUpCompact: 'off' } })
   await addTwo(h)
   await command(h, 'progress-goal', '推进')
   const res = await report(h, { status: 'continue', wrapUp: true, segmentSummary: '第一段：完成甲，乙待续' })
