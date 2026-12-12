@@ -1224,6 +1224,10 @@ function emptyGoal() {
     blockedReason: null,
     activation: 'disarmed',
     currentRound: 0, // 正在派发的轮次（attempt），0 表示无
+    // F5：暂停原因。没有它，「paused」无法区分真实用户抢占 / 插件回声误判 / 用户命令 /
+    // 宿主取消，排查只能靠猜。空串=从未暂停或已恢复。
+    pausedReason: '',
+    pausedAt: 0,
   }
 }
 
@@ -2482,6 +2486,8 @@ export async function apply(ctx, config) {
       if (!Number.isSafeInteger(g.currentRound) || g.currentRound < 0) g.currentRound = 0
       if (typeof g.objective !== 'string') g.objective = ''
       if (typeof g.id !== 'string' || !g.id) g.id = newGoalId()
+      if (typeof g.pausedReason !== 'string') g.pausedReason = ''
+      if (!Number.isFinite(g.pausedAt) || g.pausedAt < 0) g.pausedAt = 0
     }
     hydrateOnce(sessionId)
     return state
@@ -3239,6 +3245,8 @@ export async function apply(ctx, config) {
       blockedReason: g.blockedReason,
       activation: g.activation,
       currentRound: g.currentRound,
+      pausedReason: g.pausedReason || '',
+      pausedAt: g.pausedAt || 0,
       board: summary,
     }
   }
@@ -3361,6 +3369,9 @@ export async function apply(ctx, config) {
     state.goal.phase = 'paused'
     state.goal.activation = 'disarmed'
     state.goal.currentRound = 0
+    // F5：暂停必须留痕，否则事后无法区分是谁按的暂停。
+    state.goal.pausedReason = text(reason, 200) || 'unspecified'
+    state.goal.pausedAt = now()
     await saveGoal(sessionId)
     // 暂停时撤掉内存 attempt：否则恢复后同一轮会被栅栏判 stale 而平白丢一轮。
     try {
@@ -3388,6 +3399,9 @@ export async function apply(ctx, config) {
     state.goal.activation = 'armed'
     state.goal.blockedStreak = 0
     state.goal.blockedReason = null
+    // 恢复即清痕：pausedReason 只描述「当前这次暂停」。
+    state.goal.pausedReason = ''
+    state.goal.pausedAt = 0
     await saveGoal(sessionId)
     // 恢复不只是改状态：顺手点火，否则「恢复成功」但没回合边沿仍然不动。
     // 等点火落地再返回 —— 浮窗点「继续」后刷新到的必须已经是「下一轮已排队」的状态。
@@ -3412,7 +3426,9 @@ export async function apply(ctx, config) {
       // 且未开始新一轮（currentRound===0）的收尾放行；complete/blocked 是状态决策，仍须 active。
       const stopping = report && (report.status === 'continue' || report.wrapUp === true)
       if (!(g.phase === 'paused' && stopping && Number(g.currentRound) === 0)) {
-        throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}，只有 active 目标可上报`)
+        // F5：把暂停原因一并报出——否则模型只会看到「paused」，无从判断是否被误伤。
+        const why = g.phase === 'paused' && g.pausedReason ? `（暂停原因：${g.pausedReason}）` : ''
+        throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}${why}，只有 active 目标可上报`)
       }
     }
     if (!isObject(report)) throw new Error('上报必须是对象')
@@ -3513,6 +3529,8 @@ export async function apply(ctx, config) {
       `Board: ${view.board.done}/${view.board.total} done · ${view.board.percent}%`,
     ]
     if (view.blockedReason) parts.push(`Blocker: ${view.blockedReason} (streak ${view.blockedStreak}/${GOAL_BLOCK_STREAK})`)
+    // F5：paused 必须能回答「谁暂停的」，否则只剩猜。
+    if (view.phase === 'paused' && view.pausedReason) parts.push(`Paused by: ${view.pausedReason}`)
     return parts.join('\n')
   }
 
@@ -5982,6 +6000,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           g.phase = 'paused'
           g.activation = 'disarmed'
           g.currentRound = 0
+          // F5：抢占式暂停留痕——带上消息来源，事后能判断是真人还是别的插件。
+          const kind = String((src && src.kind) || 'unknown')
+          const producer = String((src && src.producer) || '')
+          g.pausedReason = `preempt:${kind}${producer ? '/' + producer : ''}`
+          g.pausedAt = now()
           void saveGoal(sid)
         }
       } catch (_err) {}

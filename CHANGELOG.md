@@ -2,6 +2,15 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0-rc.6 (2026-12-12)
+
+**fix(goal)：暂停必须留痕——`pausedReason`/`pausedAt`，不再只剩一个无法归因的 `paused`。**
+
+- 目标状态新增 `pausedReason` / `pausedAt`；四条暂停路径各自写入：命令 `command`、浮窗控制面 `control-plane`、抢占 `preempt:<kind>/<producer>`、兜底 `unspecified`。
+- `resume` 即清痕（`pausedReason=''`、`pausedAt=0`），不残留上一次原因。
+- `/progress-goal status` 在 paused 态追加 `Paused by: <reason>`；`progress_goal_report` 被拒时的错误文本带出「暂停原因：…」，模型不必再猜是谁按的暂停。
+- 新增 3 条 F5 回归用例（command / control-plane / preempt），红绿对照：回退后 3 条全红，恢复后 10/10 绿；全量 405 passed / 0 failed。
+
 ## 0.13.0-rc.5 (2026-12-12)
 
 **fix(goal)：插件自身 progress_update 回声不再被判为用户抢占，目标不再异常 paused。**

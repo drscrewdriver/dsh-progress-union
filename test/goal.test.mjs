@@ -149,3 +149,47 @@ test('F4：paused 态下 continue 收尾上报不再抛「只有 active 目标�
   try { await report(h, { status: 'continue', summary: '收段' }) } catch (e) { err = e }
   assert.equal(err, null, 'paused 态 continue 收尾应被放行')
 })
+
+// —— F5：paused 必须留痕（谁暂停的）——
+async function goalSnapshot(h) {
+  const res = await callRoute(h, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })
+  return res.json()
+}
+
+test('F5：命令 pause 记 pausedReason=command，resume 后清痕', async () => {
+  const h = await booted()
+  await cmd(h, '目标F5A')
+  await cmd(h, 'pause')
+  let snap = await goalSnapshot(h)
+  assert.equal(snap.goal.phase, 'paused')
+  assert.equal(snap.goal.pausedReason, 'command', '命令暂停必须留痕')
+  assert.ok(snap.goal.pausedAt > 0, 'pausedAt 必须写入')
+  assert.match(await goalStatus(h), /Paused by: command/)
+  await cmd(h, 'resume')
+  snap = await goalSnapshot(h)
+  assert.equal(snap.goal.phase, 'active')
+  assert.equal(snap.goal.pausedReason, '', '恢复后必须清痕，不残留上一次原因')
+  assert.equal(snap.goal.pausedAt, 0)
+})
+
+test('F5：控制面 pause 记 pausedReason=control-plane', async () => {
+  const h = await booted()
+  await cmd(h, '目标F5B')
+  await callRoute(h, '/progress-union/goal', jsonReq('POST', '/progress-union/goal', { sessionId: SESSION, action: 'pause' }))
+  const snap = await goalSnapshot(h)
+  assert.equal(snap.goal.phase, 'paused')
+  assert.equal(snap.goal.pausedReason, 'control-plane')
+})
+
+test('F5：抢占式暂停记 preempt:<kind>，且拒绝文本带出原因', async () => {
+  const h = await booted()
+  await cmd(h, '目标F5C')
+  fireInboxInserted(h, { id: 'real-f5', role: 'user', content: [{ type: 'text', text: '停' }], source: { kind: 'user', producer: 'external' } })
+  const snap = await goalSnapshot(h)
+  assert.equal(snap.goal.phase, 'paused')
+  assert.equal(snap.goal.pausedReason, 'preempt:user/external')
+  let err = null
+  try { await report(h, { status: 'complete', evidence: ['x'] }) } catch (e) { err = e }
+  assert.ok(err && /暂停原因：preempt:user\/external/.test(err.message), '拒绝文本必须带出暂停原因，实际：' + (err && err.message))
+})
+
