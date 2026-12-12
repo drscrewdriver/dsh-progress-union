@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0 (2026-12-12)
+
+**0.13.0 正式版：镜像全量、非破坏裁决、写失败如实上报、收段阶梯、轮提示聚焦、暂停留痕、现场验收脚本化。**
+
+rc.1 → rc.7 七个预发布版本的改动合并发布。要点：
+
+- **todo 镜像（rc.4）**：`todo.maxMirrorItems`（0=跟随上限 50）不再被 `observer.maxItems=12` 截断，超出记 `total/truncated`；`adopt-todo` 只改状态、保留 id/percent，删除仅在镜像完整覆盖板时执行且跳过用户手改项；无 `append`／同步抛错／rejected promise 三类写失败都记 `error` 并在观察块如实显示。
+- **收段阶梯（rc.4）**：三级预算提示（1×/1.5×/2×），`require` 启用 L3+latch，`suggest` 只到 L2，不阻断回合；`wrapUpCompact` 默认 `auto`。
+- **轮提示聚焦（rc.4）**：goal 轮快照只列 doing/blocked + 5 个 todo + 本轮完成项，其余折叠一行且注明不得删除；`touchedRound` 标陈旧项。
+- **目标不再被自身回声误伤（rc.5）**：抢占钩子排除 `producer===dsh-progress-union` 的回声消息；`progress_goal_report` 对 paused 态收尾放行。
+- **暂停留痕（rc.6）**：`pausedReason`/`pausedAt` 覆盖命令／控制面／抢占／兜底四条路径，`/progress-goal status` 与拒绝文本都带出原因。
+- **现场验收脚本化（rc.7）**：`npm run verify:live` 读宿主实际落盘记录，用 `total/truncated` 字段判定新旧代码，退出码即结论。
+- **阈值单位（rc.3）**：`goalAutoSteps`/`segmentSteps` 按模型步计，不再随 PTC 派发密度漂移。
 ## 0.13.0-rc.7 (2026-12-12)
 
 **test(verify)：现场验收变成可执行、可判真伪的脚本——不再依赖"请用户重开桌面会话再看一眼"。**
