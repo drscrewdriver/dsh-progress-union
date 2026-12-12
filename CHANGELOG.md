@@ -2,6 +2,21 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0-rc.7 (2026-12-12)
+
+**test(verify)：现场验收变成可执行、可判真伪的脚本——不再依赖"请用户重开桌面会话再看一眼"。**
+
+- 新增 `scripts/verify-live-mirror.mjs`（`npm run verify:live`）：直接读宿主进程**实际落盘**的
+  `~/.dsh/storages/progress_union/sessions/*.json`，逐个会话核对
+  `todoMirror.count` 是否等于「板项数（超 `maxMirrorItems` 时取上限）」，
+  并据 `total`/`truncated` 字段是否存在判定进程跑的是新版还是旧版代码。
+- 退出码即结论：0 = 新版形态且条数正确；1 = 旧版形态 / 条数不符 / 无足量样本（`--min-items`，默认 20）。
+  这条判据把 task_24 从"人工目测"降级为"跑一条命令"。
+- 新增 4 条用例 `test/verify-live.test.mjs`（正确 / 旧形态 / 超上限截断 / 无样本）；
+  红绿对照：把 `bad` 判定改成恒 `false` → 旧形态用例转红（3 pass / 1 fail），恢复后 4/4 绿。
+- 实测现状（如实）：本机 32 个含 ≥20 项板的会话记录**全部**是旧形态（`count=12`、无 `total`），
+  证明当前桌面宿主进程仍在跑 rc.3 及更早代码——脚本已能自动指出这一点，无需人工比对。
+
 ## 0.13.0-rc.6 (2026-12-12)
 
 **fix(goal)：暂停必须留痕——`pausedReason`/`pausedAt`，不再只剩一个无法归因的 `paused`。**

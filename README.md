@@ -351,8 +351,24 @@ ops 全链失败的错误文案会直接带上日志路径（`（诊断已写入
 
 ```bash
 npm test              # node --test test/*.test.mjs（409 用例，纯 mock ctx，无需宿主进程）
+npm run verify:live   # 现场验收：读宿主实际落盘的会话记录，核对 todoMirror.count 与板项数
 ```
 
+`verify:live` 读 `~/.dsh/storages/progress_union/sessions/*.json`（`DSH_HOME` 可覆盖）：
+
+- 用 `todoMirror` 里**有没有 `total`/`truncated` 字段**判定宿主进程跑的是新版还是旧代码——
+  rc.4 之前只有 `{hash, at, count, unsupported}`，所以这是版本判定的机器证据，不靠人口头确认；
+- 核对 `count === min(板项数, maxMirrorItems)`；
+- 退出码即结论：`0` 通过，`1` 不通过（旧版形态 / 条数不符 / 无 `--min-items` 足量样本，默认 20）。
+
+```bash
+node scripts/verify-live-mirror.mjs --session <sessionId>   # 只看一个会话
+node scripts/verify-live-mirror.mjs --min-items 20          # 调样本门槛
+```
+
+为什么需要它：`todoMirror` 只在**真实 agent 回合**里写，桌面 profile 由 Electron 独占、
+headless 档缺该 provider 适配器、农场格宿主没有 agent 会话——三条外部路径都伪造不出这条记录，
+所以判据只能落在「读宿主自己写下的东西」上。
 
 ## 冷启动接续（v0.6.2）
 

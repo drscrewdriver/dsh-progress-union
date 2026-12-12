@@ -1,6 +1,6 @@
 {
   "name": "dsh-progress-union",
-  "version": "0.13.0-rc.6",
+  "version": "0.13.0-rc.7",
   "type": "module",
   "description": "进度结合原型：dsh-progress-board 槽位真相源 × 鲸程 widget 时间/ETA 引擎；向压缩插件暴露只读三层进度锚点（service + HTTP 双平面）；0.6.0 起每回合落一版会话归档（handoff + 重启注入一次）。基于 l3j3y3/dsh-progress-board (MIT) 与 uuhihj/task-progress-bar dsh-progress-widget (MIT)。",
   "license": "MIT",
@@ -62,7 +62,8 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "check:version": "node scripts/star-version.mjs --check",
-    "prepack": "node scripts/star-version.mjs"
+    "prepack": "node scripts/star-version.mjs",
+    "verify:live": "node scripts/verify-live-mirror.mjs"
   },
   "engines": {
     "node": ">=22.19.0",
