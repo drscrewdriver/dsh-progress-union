@@ -109,3 +109,43 @@ test('快照回显 goal 子对象', async () => {
   assert.equal(snap.goal.maxRounds, 7)
   assert.equal(snap.goal.phase, 'active')
 })
+
+
+// —— F4：progress_update 回声误判为抢占 → 目标异常 paused（红绿对照见 checklist）——
+function fireInboxInserted(harness, message) {
+  for (const l of harness.listeners.filter((x) => x.type === 'agent/inbox/inserted')) {
+    l.handler({ agent: harness.agent, message })
+  }
+}
+
+async function goalStatus(harness) {
+  const r = await cmd(harness, 'status')
+  return r.text
+}
+
+test('F4：插件自身 progress_update 回声不抢占 active 目标（仍 active）', async () => {
+  const h = await booted()
+  await cmd(h, '目标F4')
+  assert.match(await goalStatus(h), /Status: active/)
+  // 目标是 active 且有 attempt 在跑时，注入一条 producer=dsh-progress-union 的 user 回声
+  fireInboxInserted(h, { id: 'echo-1', role: 'user', content: [{ type: 'text', text: '板已更新' }], source: { kind: 'user', producer: 'dsh-progress-union', rev: 7 } })
+  assert.match(await goalStatus(h), /Status: active/, '插件回声不应把目标打成 paused')
+})
+
+test('F4：真实用户消息仍会抢占暂停目标', async () => {
+  const h = await booted()
+  await cmd(h, '目标F4B')
+  fireInboxInserted(h, { id: 'real-1', role: 'user', content: [{ type: 'text', text: '停下' }], source: { kind: 'user', producer: 'external' } })
+  assert.match(await goalStatus(h), /Status: paused/, '真实用户消息仍应抢占')
+})
+
+test('F4：paused 态下 continue 收尾上报不再抛「只有 active 目标可上报」', async () => {
+  const h = await booted()
+  await cmd(h, '目标F4C')
+  // 用命令 pause 落 paused（currentRound 归零），再报 continue 收尾
+  await cmd(h, 'pause')
+  assert.match(await goalStatus(h), /Status: paused/)
+  let err = null
+  try { await report(h, { status: 'continue', summary: '收段' }) } catch (e) { err = e }
+  assert.equal(err, null, 'paused 态 continue 收尾应被放行')
+})

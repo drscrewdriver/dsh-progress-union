@@ -2,6 +2,15 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.13.0-rc.5 (2026-12-12)
+
+**fix(goal)：插件自身 progress_update 回声不再被判为用户抢占，目标不再异常 paused。**
+
+- 抢占钩子排除 `source.producer==='dsh-progress-union'` 的回声消息；真实用户消息仍会暂停目标（红绿对照两条用例）。
+- `progress_goal_report` 对 paused 态的 continue/wrapUp 收尾放行兜底，不再抛「只有 active 目标可上报」；complete/blocked 决策仍须 active。
+- 新增 3 条 F4 回归用例；全量 401 passed / 0 failed。
+- 漂移判定修正：`taskMatchesItem` 的 id 命中加整 token 边界（`task_5` 不再命中 `task_50`）；同一 task 的第二条板项记 `duplicated` 而不是 `extra`——观察器按 tasks.md 补建项与手建同号项并存时，不再把「板该合并」误报成「板多了个任务」。
+
 ## 0.13.0-rc.4 (2026-12-12)
 
 **feat(todo/goal)：镜像全量 + 非破坏裁决 + 写失败如实上报 + 收段阶梯 + 轮提示聚焦。**

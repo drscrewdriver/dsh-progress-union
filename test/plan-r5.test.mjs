@@ -215,3 +215,35 @@ test('非空板漂移：kickoff 报「缺 M 项（id）」并要求先对齐', a
   // 60s 冷却内不重复
   assert.doesNotMatch(kickoff(harness), /未对齐/)
 })
+
+test('task_32：同号双份只记 duplicated，不算 extra；id 命中带 token 边界（task_5 ≠ task_50）', () => {
+  const plan = {
+    phases: [{
+      tasks: [
+        { id: 'task_5', key: 'task_5', text: '第五条', checked: false },
+        { id: 'task_50', key: 'task_50', text: '第五十条', checked: false },
+      ],
+    }],
+  }
+  // 边界：板项写 task_50，不能把 task_5 判成已配对
+  const boundary = buildPlanDrift({
+    items: [{ id: 'a', title: 'task_50 第五十条', status: 'todo' }],
+  }, plan)
+  assert.deepEqual(boundary.missing, ['task_5'], 'task_50 不得吞掉 task_5')
+  assert.deepEqual(boundary.extra, [], 'task_50 自己有对应 task，不该算多')
+
+  // 同号双份：一条带冒号（手建）、一条不带（观察器补建）——只算重复，不算多
+  const dupPlan = {
+    phases: [{ tasks: [{ id: 'task_26', key: 'task_26', text: '复现用例', checked: false }] }],
+  }
+  const dup = buildPlanDrift({
+    items: [
+      { id: 'a', title: 'task_26: 复现用例', status: 'done' },
+      { id: 'b', title: 'task_26 复现用例', status: 'todo' },
+    ],
+  }, dupPlan)
+  assert.deepEqual(dup.missing, [], '有板项就不该报缺')
+  assert.deepEqual(dup.extra, [], '第二条是同号重复，不是多出来的任务')
+  assert.equal(dup.duplicated.length, 1, JSON.stringify(dup))
+  assert.equal(dup.aligned, true, '同号重复不该把 aligned 打红')
+})

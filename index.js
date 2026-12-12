@@ -1413,12 +1413,25 @@ function planNorm(value) {
 
 /** 单条 task ↔ 单条板项的关联判定（id → 标题全等 → 足够长的标题包含）。 */
 /** task id 的整 token 边界命中：`task_5` 不得命中 `task_50` / `task_5x`。 */
+function idTokenHit(title, id) {
+  const needle = planNorm(id)
+  if (!needle || !title) return false
+  let from = 0
+  for (;;) {
+    const at = title.indexOf(needle, from)
+    if (at < 0) return false
+    const after = title.charAt(at + needle.length)
+    // id 由 [a-z0-9_.] 组成，下一字符仍属该集合即视为同号延伸（task_5 → task_50）。
+    if (!after || !/[a-z0-9_.]/.test(after)) return true
+    from = at + 1
+  }
+}
 
 function taskMatchesItem(task, item) {
   if (!task || !item) return false
   const title = planNorm(item.title)
   if (!title) return false
-  if (task.id && title.includes(planNorm(task.id))) return true
+  if (task.id && idTokenHit(title, task.id)) return true
   const body = planNorm(task.text)
   if (body && body === title) return true
   if (body.length < 4 || title.length < 4) return false
@@ -1433,12 +1446,24 @@ function buildPlanDrift(state, plan) {
   }
   const used = new Set()
   const matched = new Map() // item.id → task
+  const duplicated = [] // 同一 task 的第二条及以后板项（title）
   for (const item of items) {
     const title = planNorm(item.title)
     // ① id 命中优先：板项标题里带 task id（task_0.1 / t01 …）
-    let hit = tasks.find((task) => !used.has(task.key) && taskMatchesItem(task, item))
+    let hit = tasks.find((task) => !used.has(task.key) && task.id && idTokenHit(title, task.id))
     // ②/③ 标题全等 → 标题包含
     if (!hit) hit = tasks.find((task) => !used.has(task.key) && taskMatchesItem(task, item))
+    // ④ 同号双份：宿主观察器按 tasks.md 补建的项与手建项措辞不同，会各配一条。
+    //    第二条起指向同一个 task，记进 `duplicated` 而不是 `extra`——重复项是
+    //    「板该合并」，不是「板多了个任务」；这样 `aligned` 不再被重复项打红。
+    if (!hit) {
+      const dup = tasks.find((task) => used.has(task.key) && taskMatchesItem(task, item))
+      if (dup) {
+        duplicated.push(String(item.title || ''))
+        matched.set(item.id, dup)
+        continue
+      }
+    }
     if (!hit) continue
     matched.set(item.id, hit)
     used.add(hit.key)
@@ -1458,6 +1483,7 @@ function buildPlanDrift(state, plan) {
   return {
     missing,
     extra,
+    duplicated,
     doneMismatch,
     aligned: missing.length === 0 && extra.length === 0 && doneMismatch.length === 0,
     total: tasks.length,
@@ -3381,7 +3407,13 @@ export async function apply(ctx, config) {
     const state = ensureState(sessionId)
     const g = state.goal
     if (g.phase !== 'active') {
+      // F4 兜底：被插件副作用误判为抢占而 paused 时，本目标的轮末上报仍应被接受，
+      // 否则「先 sync 板再 report」的稳定顺序会让收尾每次都失败。仅对 continue/wrapUp
+      // 且未开始新一轮（currentRound===0）的收尾放行；complete/blocked 是状态决策，仍须 active。
+      const stopping = report && (report.status === 'continue' || report.wrapUp === true)
+      if (!(g.phase === 'paused' && stopping && Number(g.currentRound) === 0)) {
         throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}，只有 active 目标可上报`)
+      }
     }
     if (!isObject(report)) throw new Error('上报必须是对象')
     const status = String(report.status || '')
@@ -5111,6 +5143,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const lines = [`<plan slug="${p.slug}" file="${p.file}" source="${p.source || 'plan'}">`]
     lines.push(`勾选：${p.counts.done}/${p.counts.total}（${p.counts.pending} 未完成）${p.truncated ? '（文件已截断，仅前 48KB）' : ''}`)
     if (!drift.aligned) lines.push(`板漂移：缺 ${drift.missing.length} / 多 ${drift.extra.length} / 完成态不符 ${drift.doneMismatch.length}`)
+    if (drift.duplicated && drift.duplicated.length) lines.push(`同号重复 ${drift.duplicated.length} 项（合并即可，不要新加）：${drift.duplicated.slice(0, 3).join('、')}`)
     for (const phase of p.phases.slice(0, 8)) {
       if (!phase.title) continue
       const total = phase.tasks.length
@@ -5936,6 +5969,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       if (sameGoalSource(message, attempt)) return // 自己派发的轮次不算竞争
       const src = message && message.source
       if (src && src.kind === GOAL_SOURCE_KIND) return
+      // F4：插件自身副作用消息（progress_update/observe 回声）不算用户抢占，否则每轮末
+      // 「sync 一次进度板」会稳定把正在跑的目标打成 paused。真实用户消息仍走下面的抢占。
+      if (src && src.producer === 'dsh-progress-union') return
       // 用户/他人的新消息 → 抢占：暂停目标，清 attempt（等用户下一次明确 resume 或继续）
       attempt.stale = true
       ds.attempt = undefined
