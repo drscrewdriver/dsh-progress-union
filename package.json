@@ -55,6 +55,7 @@
     "archive.js",
     "identity.js",
     "mirror.js",
+    "tidy.js",
     "client.js",
     "cordis.patch.yml",
     "dsh.plugin.json",

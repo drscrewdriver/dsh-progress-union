@@ -11,6 +11,8 @@
   `mirrorReport`，面板出「镜像 50/88（隐藏 38：done 28 / todo 10）」自证行。
 - 写板：`remove` 方言归一、零改动回 `effectState:'noop'`、写板收据 `verified`、结构化错误与
   完成门 blockers/suggestions、并发写与写路径零 fetch 断言。
+- 整理：新增 `tidy.js`（`planTidy` / `validateTidy`）：done 孪生 close、同 key 合并、归一标题 100% 相同合并、
+  plan 缺项 add；每条 op 带证据，同 key 不同措辞与近似标题一律不自动动（记 `skipped`），用户手改项不动。
 - 可见：ops 提示词按字符预算三层渲染（问题相关前 20 项 → order 填额度 → 省略行列出 id），
   回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
 
