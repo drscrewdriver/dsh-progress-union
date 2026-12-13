@@ -14,6 +14,7 @@ import test from 'node:test'
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
 const { appendTidyBatch } = await import('../index.js')
+const { archiveDir, readIndex, readArchiveVersion } = await import('../archive.js')
 
 const OPS = '/progress-union/ops'
 const UNDO = '/progress-union/tidy/undo'
@@ -77,8 +78,8 @@ function llmMock(calls) {
   }
 }
 
-async function booted({ seed, calls = [] } = {}) {
-  const harness = createHarness({ seed, llm: llmMock(calls), config: { ops: { enabled: false } } })
+async function booted({ seed, calls = [], config = {} } = {}) {
+  const harness = createHarness({ seed, llm: llmMock(calls), config: { ops: { enabled: false }, ...config } })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   return harness
@@ -218,4 +219,24 @@ test('撤销环随 persist 落盘：重启（用存储记录重建）后仍能�
   assert.equal(res.json.ok, true)
   assert.equal(res.json.undone, 7)
   assert.equal((await snapshot(restarted)).items.length, 8)
+})
+
+test('归档：整理批次落 reason:tidy 并带 batchId', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'union-archive-'))
+  const items = Array.from({ length: 8 }, (_, i) => mkItem('C2-1 镜像预算改状态优先', { order: i, updatedAt: i + 1 }))
+  const harness = await booted({ seed: seeded(items), config: { archiveRoot: root } })
+  const tidy = await ops(harness, { op: 'tidy' })
+  assert.equal(tidy.json.applied, true)
+
+  // 归档写盘走 200ms 去抖
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  await new Promise((resolve) => setImmediate(resolve))
+
+  const dir = archiveDir(root, SESSION)
+  const index = readIndex(dir)
+  assert.ok(index && index.versions.length >= 1, '整理后必须落一版归档')
+  assert.equal(index.versions[index.versions.length - 1].reason, 'tidy')
+  const entry = readArchiveVersion(dir, index.headSeq)
+  assert.equal(entry.reason, 'tidy')
+  assert.equal(entry.tidy.batchId, tidy.json.undoBatchId)
 })

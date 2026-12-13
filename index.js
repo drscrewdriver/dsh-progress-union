@@ -3363,6 +3363,7 @@ export async function apply(ctx, config) {
         })),
       }
       working.tidyLog = appendTidyBatch(log, batch, TIDY_LOG_MAX)
+      pendingArchiveHint.set(sessionId, { reason: 'tidy', batchId: batch.batchId })
       tidyBatchId = batch.batchId
     }
 
@@ -6728,7 +6729,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   //     R9：任何失败只写 state.archiveError 回显，绝不阻断板写入、绝不抛到宿主。
   // ==========================================================================
 
-  const archiveTimers = new Map() // sessionId -> revision 去抖 timer
+  const archiveTimers = new Map()
+  // 0.18.0 R3（Phase 5）：下一次归档要带的原因/批次号（整理批次 → reason:tidy + batchId）。
+  // 放 map 不放 state：这是排障提示，不是板状态，不该被 persist 进会话记录。
+  const pendingArchiveHint = new Map() // sessionId -> revision 去抖 timer
   const archiveMemoMap = new Map() // sessionId -> { turn, lastSeq, filesTouched, turnSummaries }
   const archiveEventsMap = new Map() // sessionId -> 最近事件环（handoff 原料）
   const resumeInjected = new Set() // 本进程已注入过归档的会话（一次性）
@@ -7090,6 +7094,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       const dir = archiveDirOf(sid)
       if (!dir) return null
       const entry = buildArchiveEntry(sid, state, reason, extra)
+      // 0.18.0 R3：整理批次在归档里留批次号——事后能对上「这一版是哪次整理写出来的」。
+      if (reason === 'tidy' && isObject(extra) && extra.batchId) entry.tidy = { batchId: String(extra.batchId).slice(0, 60), origin: 'tidy' }
       const result = writeArchiveVersion(dir, entry)
       state.archiveSeq = result.seq
       state.archiveError = ''
@@ -7122,7 +7128,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         if (!cur || cur.enabled !== true) return
         const head = archiveHeadCache.get(sid)
         if (head && Number(head.revision) === Number(cur.revision)) return
-        captureArchive(sid, 'revision')
+        const hint = pendingArchiveHint.get(sid) || null
+        pendingArchiveHint.delete(sid)
+        captureArchive(sid, hint && hint.reason ? hint.reason : 'revision', hint && hint.batchId ? { batchId: hint.batchId, origin: 'tidy' } : undefined)
       } catch (_err) {}
     }, 200)
     if (typeof timer?.unref === 'function') timer.unref()
