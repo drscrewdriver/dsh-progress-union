@@ -3431,27 +3431,77 @@ export async function apply(ctx, config) {
   // 0.12.0 R5：plan.taskGate（默认 on）——仅当本会话已绑定计划时，还要求 tasks.md
   // 的未勾项为 0；不允许用「板全 done」掩盖 tasks 里的余项。未勾项若在板上是
   // blocked 且 note 非空（明确放弃）也放行。spec.md 不参与判定。
-  function goalBoardComplete(state) {
-    if (state.items.length === 0) return false
+  // 0.18.0 R2：完成门的结构化判定（单一真相源，goalBoardComplete 只是它的布尔投影）。
+  // 拒绝时 details 直接给可照抄的 blockers / unchecked（含 file:line）与 suggestions，
+  // 调用方不必再自己扫一遍板与 tasks.md，也不会把「板没做完」和「tasks 有余项」混为一谈。
+  function evaluateBoardGate(state) {
     const gateOn = cfg.plan.taskGate !== false && Boolean(state.planSlug)
     // 板级终态：done；开了 task 门且有计划时，blocked + note 视为「明确放弃」也算终态
     // （否则「余项全部 blocked 且有理由 → 放行」这条路永远走不通：blocked 会让板不全 done）。
     const terminal = (item) => item.status === 'done' ||
       (gateOn && item.status === 'blocked' && String(item.note || '').trim() !== '')
-    if (!state.items.every(terminal)) return false
-    if (!gateOn) return true
+    const blockers = state.items.filter((item) => !terminal(item)).map((item) => ({
+      id: item.id,
+      key: item.key || '',
+      title: item.title,
+      status: item.status,
+      percent: Math.trunc(Number(item.percent) || 0),
+      current: String(item.current || '').slice(0, 120),
+      // 卡在哪、下一步怎么走——blocked 缺理由是最常见的假终态。
+      hint: item.status === 'blocked'
+        ? 'blocked 但 note 为空：补一句放弃理由，或改回 todo/doing 继续做'
+        : '做完就标 done；明确放弃则标 blocked 并写 note',
+    }))
+    if (state.items.length === 0) {
+      return {
+        ok: false,
+        code: 'GATE_BOARD',
+        message: 'complete 被拒：进度板还是空的（先建可交付项再报完成）',
+        details: { blockers: [], empty: true, suggestions: [] },
+      }
+    }
+    if (blockers.length > 0) {
+      const suggestions = blockers.slice(0, 5).map((blocker) => (blocker.status === 'blocked'
+        ? { id: blocker.id, note: '（补一句为什么放弃；或把 status 改回 doing 继续做）' }
+        : { id: blocker.id, status: 'done', percent: 100, note: '（填一句验证证据再提交）' }))
+      return {
+        ok: false,
+        code: 'GATE_BOARD',
+        message: `complete 被拒：进度板还有 ${blockers.length} 项未完成（明细见 details.blockers）`,
+        details: { blockers, suggestions },
+      }
+    }
+    if (!gateOn) return { ok: true, code: '', message: '', details: { blockers: [], unchecked: [], suggestions: [] } }
     const plan = scanPlan(String(state.sessionId || ''))
-    if (!plan || !plan.counts || plan.counts.total === 0) return true
+    if (!plan || !plan.counts || plan.counts.total === 0) {
+      return { ok: true, code: '', message: '', details: { blockers: [], unchecked: [], suggestions: [] } }
+    }
     const unchecked = []
     for (const phase of plan.phases) {
-      for (const task of phase.tasks) if (!task.checked) unchecked.push(task)
+      for (const task of phase.tasks) {
+        if (task.checked) continue
+        // 板上 blocked + note 且与本条 task 对得上 → 明确放弃，不算未勾余项。
+        const waived = state.items.some((item) => item.status === 'blocked' && String(item.note || '').trim() !== '' && taskMatchesItem(task, item))
+        if (waived) continue
+        unchecked.push({ key: task.key, text: task.text, file: plan.file || '', line: task.line })
+      }
     }
-    if (unchecked.length === 0) return true
-    return unchecked.every((task) => state.items.some((item) => {
-      if (item.status !== 'blocked') return false
-      if (!String(item.note || '').trim()) return false
-      return taskMatchesItem(task, item)
+    if (unchecked.length === 0) return { ok: true, code: '', message: '', details: { blockers: [], unchecked: [], suggestions: [] } }
+    const suggestions = unchecked.slice(0, 5).map((task) => ({
+      title: task.text,
+      status: 'blocked',
+      note: `移到下一段：${task.file || 'tasks.md'}:${task.line}（明确放弃后本门放行）`,
     }))
+    return {
+      ok: false,
+      code: 'GATE_PLAN',
+      message: `complete 被拒：tasks.md 还有 ${unchecked.length} 项未勾（明细见 details.unchecked）`,
+      details: { blockers: [], unchecked, suggestions },
+    }
+  }
+
+  function goalBoardComplete(state) {
+    return evaluateBoardGate(state).ok
   }
 
   /**
@@ -3610,19 +3660,11 @@ export async function apply(ctx, config) {
     if (status === 'complete') {
       const evidence = Array.isArray(report.evidence) ? report.evidence.filter((e) => typeof e === 'string' && e.trim()) : []
       if (evidence.length === 0) throw new Error('complete 必须提供至少一条证据 evidence')
-      if (!goalBoardComplete(state)) {
-        // 0.12.0 R5：区分「板没做完」与「板做完了但 tasks.md 还有余项」——后者才是
-        // 「计划面以 task 表为主导」要挡的假完成。
-        const boardAllDone = state.items.length > 0 && state.items.every((item) => item.status === 'done')
-        if (boardAllDone && state.planSlug) {
-          let pending = 0
-          try {
-            const plan = scanPlan(String(state.sessionId || ''))
-            pending = plan && plan.counts ? Number(plan.counts.pending) || 0 : 0
-          } catch (_err) {}
-          throw new Error(`complete 被拒：tasks.md 还有 ${pending} 项未勾（先将板项与 tasks 对齐，或把放弃的项标 blocked 并写 note）`)
-        }
-        throw new Error('complete 被拒：进度板尚未全部完成（先更新板再报完成）')
+      const gate = evaluateBoardGate(state)
+      if (!gate.ok) {
+        // 0.18.0 R2：拒绝理由结构化——GATE_BOARD.details.blockers / GATE_PLAN.details.unchecked
+        // （含 file:line）+ 可照抄的 suggestions，模型下一步知道该改哪一项。
+        throw boardFail(gate.code || 'GATE_BOARD', gate.message, gate.details, state)
       }
       g.phase = 'complete'
       g.activation = 'disarmed'
