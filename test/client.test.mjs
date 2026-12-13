@@ -578,3 +578,33 @@ test('面板镜像行：被上限挡掉的项必须自证（zh/en + 两处渲染
   assert.equal(formatMirrorLine({ listed: 66, hidden: 0, hiddenByStatus: {} }, t), '')
   assert.equal(formatMirrorLine(null, t), '')
 })
+
+test('tidy 卡：待整理/可撤销自证 + zh/en 键位 + 渲染与接线', () => {
+  const src = fs.readFileSync(clientFile, 'utf8')
+  for (const k of ['tidyTitle', 'tidyApply', 'tidyPendingHint', 'tidyAutoHint', 'tidyUndo', 'tidyUndoHint', 'tidyUndoDone']) {
+    const hits = src.match(new RegExp('\\n\\s+' + k + ": '[^']+',", 'g')) || []
+    assert.equal(hits.length, 2, k + ' 必须在 zh/en 各出现一次（实得 ' + hits.length + '）')
+  }
+  // 渲染接线：算行 → 渲染 → 按钮文案带条数 → 撤销走 /tidy/undo。
+  assert.match(src, /const tidyLine = formatTidyLine\(tidy, t\)/, '整理卡必须先算一行自证文案')
+  assert.match(src, /className: 'pb-ops-tidy-line'/, '整理卡必须渲染该行')
+  assert.match(src, /t\('tidyApply'\)\.replace\('\{n\}', String\(tidy\.pendingCount\)\)/, '按钮必须写明要整理几项')
+  assert.match(src, /API \+ '\/tidy\/undo'/, '撤销必须走 tidy/undo 路由')
+  assert.match(src, /h\(LlmOpsBlock, \{[^}]*tidy: snapshot\.tidy/s, '快照的 tidy 回声必须喂给卡片')
+  // 行为面：把真实源码里的纯函数取出来跑。
+  const start = src.indexOf('function formatTidyLine(')
+  const end = src.indexOf('function usageLabel(', start)
+  assert.ok(start > 0 && end > start, 'formatTidyLine 必须存在于 client.js')
+  const t = (k) => ({
+    tidyApply: '整理 {n} 项',
+    tidyPendingHint: '待整理 {n}',
+    tidyAutoHint: '自动',
+    tidyUndoHint: '可撤销',
+  })[k] || k
+  const formatTidyLine = new Function('t', src.slice(start, end) + '; return formatTidyLine')(t)
+  assert.equal(formatTidyLine({ pending: true, pendingCount: 7, auto: false, undoable: 0 }, t), '待整理 7')
+  assert.equal(formatTidyLine({ pending: false, auto: true, undoable: 3 }, t), '可撤销')
+  // 没事可做时不占副标题（整理卡整块不出现）。
+  assert.equal(formatTidyLine({ pending: false, pendingCount: 0, auto: false, undoable: 0 }, t), '')
+  assert.equal(formatTidyLine(null, t), '')
+})

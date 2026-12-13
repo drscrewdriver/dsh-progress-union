@@ -36,6 +36,7 @@ Schema（version=1，字段名冻结）：
 ```json
 {
   "version": 1, "sessionId": "", "revision": 0, "updatedAt": 0,
+  "planSlug": "",
   "board": {
     "enabled": true,
     "summary": { "total": 0, "done": 0, "doing": 0, "todo": 0, "blocked": 0, "percent": 0 },
@@ -52,6 +53,9 @@ Schema（version=1，字段名冻结）：
   "slotTrail": null
 }
 ```
+
+`planSlug`（0.17.1 起）是本会话显式绑定的计划目录名；未绑定时是空串，**不是 `null`**。
+它只追加在 `updatedAt` 之后，`version` 仍为 `1`，老 consumer 忽略即可 —— 想看"这个会话在跑哪份计划"的消费方（如 dsh-union-taskboard 的执行区实时道）直接读它。
 
 压缩时的四条消费规则：
 

@@ -27,6 +27,7 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
 import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
 import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
 import { MAX_TIDY_OPS, planTidy, validateTidy } from './tidy.js'
+import { staleItems } from './stale.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
@@ -1919,6 +1920,11 @@ function normalizeItems(items) {
     item.order = index
   })
   ensureItemKeys(items)
+  // 0.18.0 R4（Phase 6）：legacy 项没有 percentChangedAt 时以 updatedAt 为准。
+  // 只补缺省值、不回写来源时间：读旧储存不会把「多久没推进」判成「刚刚推进」。
+  for (const item of items) {
+    if (!(Number(item.percentChangedAt) > 0)) item.percentChangedAt = Number(item.updatedAt) || 0
+  }
 }
 
 function codedError(code, message, details) {
@@ -2005,6 +2011,8 @@ function itemView(item) {
     order: item.order,
     updatedAt: item.updatedAt,
     updatedBy: item.updatedBy,
+    // 0.18.0 R4（Phase 6）：进度最后推进时间（legacy 项回退 updatedAt），面板/模型据此判落伍。
+    percentChangedAt: Math.trunc(Number(item.percentChangedAt) || Number(item.updatedAt) || 0),
     // 0.13.0-rc.4 R5：goal 轮最后触碰轮次（旧存储缺省 0）。
     touchedRound: Math.trunc(Number(item.touchedRound) || 0),
     // v0.7.0 R2：只追加字段（锚点版本仍为 1），前端据此决定该条是否可挂子进度条。
@@ -3220,6 +3228,8 @@ export async function apply(ctx, config) {
         order: state.items.length,
         updatedAt: at,
         updatedBy: origin,
+        // 0.18.0 R4：新增项此刻就是「进度刚推进」。
+        percentChangedAt: at,
         // v0.6.0：归档侧元数据（closedAt 用于 done 倒序；startedTurn 用 turn 数判未闭合单元）
         closedAt: 0,
         unit: '',
@@ -3315,6 +3325,11 @@ export async function apply(ctx, config) {
     if (fields.length > 0) {
       existing.updatedAt = at
       existing.updatedBy = origin
+      // 0.18.0 R4（Phase 6）：只有 percent/status 实质变化才推进 percentChangedAt；
+      // 只改 current/note 不算「有进展」，否则停摆项永远判不出来。
+      if (fields.some((entry) => entry.field === 'percent' || entry.field === 'status')) {
+        existing.percentChangedAt = at
+      }
       records.push({ kind: 'edit', itemId: existing.id, title: existing.title, fields })
     }
   }
@@ -5190,8 +5205,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
   // 0.18.0 R3：喂给模型的板必须带 id，否则它无法指认“edit/remove 哪一项”。
   // 三层渲染：① 与问题相关的前 20 项先占位（问 B9 必见 B9）；② 剩余字符额度按 order
   // 继续填；③ 未入选项折成一行列出 id，模型仍能指认，不必等整板照抄。
-  function opsBoardItemLine(item) {
-    const bits = [`${item.id} | ${item.status} ${item.percent}% | ${item.title}`]
+  function opsBoardItemLine(item, staleIds) {
+    // 0.18.0 R4（Phase 6）：落伍项在板面上直接标 ⏳，模型不用自己对照另一段算时间。
+    const mark = staleIds && staleIds.has(item.id) ? '⏳ ' : ''
+    const bits = [`${mark}${item.id} | ${item.status} ${item.percent}% | ${item.title}`]
     if (item.current) bits.push(`当前：${item.current}`)
     if (item.next) bits.push(`下一步：${item.next}`)
     if (item.note) bits.push(`备注：${item.note.slice(0, 160)}`)
@@ -5215,7 +5232,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const options = isObject(opts) ? opts : { maxChars: opts }
     const budget = Math.max(1200, Number(options.maxChars) || OPS_BOARD_MAX_CHARS)
     const items = state.items.slice().sort((a, b) => a.order - b.order)
-    const lengths = new Map(items.map((item) => [item.id, opsBoardItemLine(item).length + 1]))
+    const staleIds = new Set(staleItems(state, now()).map((entry) => entry.id))
+    const lengths = new Map(items.map((item) => [item.id, opsBoardItemLine(item, staleIds).length + 1]))
     const picked = new Set()
     // 第一层：相关命中先占额度（可能撑满预算，但最多 20 项，不致于挤掉整板）。
     let used = 0
@@ -5233,7 +5251,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       picked.add(item.id)
       used += len
     }
-    const lines = items.filter((item) => picked.has(item.id)).map(opsBoardItemLine)
+    const lines = items.filter((item) => picked.has(item.id)).map((item) => opsBoardItemLine(item, staleIds))
     const omitted = items.filter((item) => !picked.has(item.id))
     // 第三层：省略项必须能被指认——列 id（有 key 时附 key），否则模型会臆造 id。
     if (omitted.length) {
@@ -5887,6 +5905,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
     const lines = []
     lines.push(...renderChecklist(state, cfg.observer.maxItems, lean))
+    // 0.18.0 R4（Phase 6）：落伍项（<=2 行）——给出 id 与可直接照着做的下一步，不让模型自己算时间。
+    for (const entry of staleItems(state, at).slice(0, 2)) {
+      const why = entry.evidence === 'no-progress'
+        ? entry.ageMin + ' 分钟无进展'
+        : '已有 done 孪生（' + entry.evidence.slice(10) + '）'
+      lines.push('【落伍项】' + entry.id + ' ' + entry.title + '（' + entry.status + '，' + why + '）：progress_update 传这个 id 更新 percent；确已无用传 remove:true。')
+    }
     const t = taskMap.get(sid)
     if (t && t.todoTotal >= 2) {
       const titles = Array.isArray(t.todoItems) ? t.todoItems.slice(0, 4).join('、') : ''
@@ -8027,6 +8052,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               // 0.18.0 R2：写板收据（applied|noop + {added,edited,removed,boardDigest}）。
               effectState: { type: 'string' },
               verified: { type: 'object', additionalProperties: true },
+              // 0.18.0 R4：落伍项（id/key/status/ageMin/evidence），最多 5 条。
+              stale: { type: 'array', items: { type: 'object', additionalProperties: true } },
               // 0.12.0：完成度自检与 goal 回退回声（均可缺省）。
               completion: { type: 'object', additionalProperties: true },
               goalReopened: { type: 'boolean' },
@@ -8069,6 +8096,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             // 0.18.0 R2：写板收据——零改动会被点出来，模型不用靠快照 diff 猜。
             effectState: result.effectState,
             verified: result.verified,
+            // 0.18.0 R4（Phase 6）：落伍项回声（<=5）——id + 可直接执行的 payload，模型不用自己算时间。
+            stale: staleItems({ items: snap.items }, now()).slice(0, 5),
             // PTC 通道绕过 schema，坏词表/坏字段在这里回声，模型下一轮能自己修。
             warnings: result.warnings,
             // P0：必须恒为布尔。`x === true || undefined` 在 false 分支产出

@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.17.0"; /* ladder:ver */
+  var STAR_VERSION = "0.17.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -343,6 +343,16 @@ function formatMirrorLine(report, t) {
   return `${t('mirrorTag')} ${listed}/${listed + hidden}（${detail}）`
 }
 
+function formatTidyLine(tidy, t) {
+  if (!tidy) return ''
+  const pending = Number(tidy.pendingCount) || 0
+  if (pending > 0) {
+    return tidy.auto === true ? t('tidyAutoHint') : t('tidyPendingHint').replace('{n}', String(pending))
+  }
+  if (Number(tidy.undoable) > 0) return t('tidyUndoHint')
+  return ''
+}
+
 function usageLabel(view) {
       if (!view) return ''
       const tokens = `${formatTokens(view.total)} tok`
@@ -494,6 +504,14 @@ function usageLabel(view) {
       opsMutate: '按指令改板',
       // 0.18.0 R3：问询是只读动作，按钮文案必须自证，否则用户以为说了就会落板。
       opsAsk: '问询（只读）',
+      // 0.18.0 R4：整理卡——pendingTidy 一键应用 + 最近一批撤销（自动整理开着时只留撤销）。
+      tidyTitle: '整理建议',
+      tidyApply: '整理 {n} 项',
+      tidyPendingHint: '后台按规则算出 {n} 条可整理项（同 key 合并 / 完成孪生关闭 / 补录计划缺项），点按钮才落板，整批可撤销。',
+      tidyAutoHint: '自动整理已开：建议直接落板，可撤销最近一批。',
+      tidyUndo: '撤销整理',
+      tidyUndoHint: '最近一批整理可撤销。',
+      tidyUndoDone: '已撤销上一批整理',
       opsBusy: '处理中…',
       opsNoChanges: '没有可落地的改动',
       opsThink: '思考',
@@ -792,6 +810,14 @@ function usageLabel(view) {
       opsRefine: 'Refine',
       opsMutate: 'Apply',
       opsAsk: 'Ask (read-only)',
+      // 0.18.0 R4: tidy card — one-click apply of pendingTidy, undo of the last batch.
+      tidyTitle: 'Tidy suggestions',
+      tidyApply: 'Tidy {n} items',
+      tidyPendingHint: 'The observer derived {n} tidy ops (merge same key / close done twins / add missing plan tasks). Nothing lands until you press the button, and the batch is undoable.',
+      tidyAutoHint: 'Auto-tidy is on: suggestions land immediately; the last batch can be undone.',
+      tidyUndo: 'Undo tidy',
+      tidyUndoHint: 'The last tidy batch can be undone.',
+      tidyUndoDone: 'Undid the last tidy batch',
       opsBusy: 'Working…',
       opsNoChanges: 'Nothing to apply',
       opsThink: 'Thinking',
@@ -1189,6 +1215,9 @@ function usageLabel(view) {
       }
       .pb-dock-btn:hover { border-color: var(--dsw-alias-border-l2); color: var(--dsw-alias-label-primary); }
       .pb-dock-btn:disabled { opacity: .45; cursor: not-allowed; }
+      /* 板关闭时的「启用」出口：唯一强调色落在这里，其余动作保持中性灰。 */
+      .pb-dock-enable { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); font-weight: 600; }
+      .pb-dock-enable:hover { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-label-on-color, #fff); background: var(--dsw-alias-brand-primary); }
       /* 目标暂停/继续：唯一强调色落在这里，其余动作保持中性灰。 */
       .pb-dock-goal { font-weight: 600; }
       .pb-dock-goal-pause { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary); }
@@ -1243,6 +1272,8 @@ function usageLabel(view) {
       .pb-side-title { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: -.01em; }
       /* 副标题单独占满整行：窄栏里不再被右侧按钮挤成竖排，而是用到按钮下方的空白铺开 */
       .pb-side-sub { margin: 5px 0 14px; color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 1.4; max-width: none; }
+      /* 镜像截断提示：比副标题更弱一档，且不额外占上下留白（紧跟副标题）。 */
+      .pb-side-mirror { margin-top: -10px; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
       /* v0.6.2：接续板来源行（只在 snapshot.restoredFrom 存在时渲染） */
       .pb-side-restore {
         margin: 0 0 12px; padding: 6px 9px; border: 1px dashed var(--dsw-alias-border-l1);
@@ -1302,6 +1333,8 @@ function usageLabel(view) {
       .pb-ops-think { margin-top: 7px; border-left: 2px solid var(--dsw-alias-border-l2); padding: 2px 0 2px 7px; }
       .pb-ops-note { margin-top: 2px; border-left: 2px solid var(--dsw-alias-state-warn-primary); padding: 2px 0 2px 7px; color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.45; }
       .pb-ops-think-body { color: var(--dsw-alias-label-tertiary); font-size: 10px; white-space: pre-wrap; word-break: break-word; }
+      .pb-ops-tidy { margin-top: 8px; border-top: 1px dashed var(--dsw-alias-border-l1); padding-top: 6px; }
+      .pb-ops-tidy-line { color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 1.45; margin-bottom: 5px; }
       .pb-ops-area-label { display: block; color: var(--dsw-alias-label-tertiary); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 2px; }
       @media (max-width: 760px) { .pb-ops-hint { display: none; } }
       @media (max-width: 520px) { .pb-ops-row { flex-direction: column; } }
@@ -1918,7 +1951,7 @@ function usageLabel(view) {
       return { think, kind, text }
     }
 
-    function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError }) {
+    function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError, tidy, onRefresh }) {
       const [providers, setProviders] = useState([])
       const [provider, setProvider] = useState('')
       const [model, setModel] = useState('')
@@ -2007,6 +2040,50 @@ function usageLabel(view) {
         }
       }
 
+      const tidyLine = formatTidyLine(tidy, t)
+      const [tidyBusy, setTidyBusy] = React.useState(false)
+      async function runTidy() {
+        if (tidyBusy || disabled || !sessionId) return
+        setTidyBusy(true)
+        setOut(null)
+        try {
+          const { response, body } = await postOps({ sessionId, op: 'tidy' })
+          if (!response.ok || !body || body.ok === false) throw new Error((body && body.error) || ('HTTP ' + response.status))
+          setOut({ kind: 'ok', text: String(body.answer || '') })
+          if (body.applied === true && body.snapshot) onApplied(body.snapshot)
+          else if (typeof onRefresh === 'function') onRefresh()
+        } catch (caught) {
+          const message = errorText(caught)
+          setOut({ kind: 'bad', text: message })
+          onError(message)
+        } finally {
+          setTidyBusy(false)
+        }
+      }
+      async function undoLastTidy() {
+        if (tidyBusy || disabled || !sessionId || !tidy || !tidy.lastBatchId) return
+        setTidyBusy(true)
+        setOut(null)
+        try {
+          const response = await fetch(API + '/tidy/undo', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId, batchId: tidy.lastBatchId }),
+          })
+          const body = await response.json().catch(() => null)
+          if (!response.ok || !body || body.ok !== true) throw new Error((body && body.error) || ('HTTP ' + response.status))
+          setOut({ kind: 'ok', text: t('tidyUndoDone') })
+          if (typeof onRefresh === 'function') onRefresh()
+        } catch (caught) {
+          const message = errorText(caught)
+          setOut({ kind: 'bad', text: message })
+          onError(message)
+        } finally {
+          setTidyBusy(false)
+        }
+      }
+
       if (off) return null
 
       return h(
@@ -2084,6 +2161,36 @@ function usageLabel(view) {
             busy === pair[0] ? t('opsBusy') : t(pair[1]),
           )),
         ),
+        tidyLine ? h(
+          'div',
+          { className: 'pb-ops-tidy' },
+          h('span', { className: 'pb-ops-area-label' }, t('tidyTitle')),
+          h('div', { className: 'pb-ops-tidy-line' }, tidyLine),
+          h(
+            'div',
+            { className: 'pb-ops-btns' },
+            tidy && tidy.pending && Number(tidy.pendingCount) > 0 ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'pb-btn pb-btn-primary',
+                disabled: Boolean(busy) || tidyBusy || disabled,
+                onClick: () => { void runTidy() },
+              },
+              tidyBusy ? t('opsBusy') : t('tidyApply').replace('{n}', String(tidy.pendingCount)),
+            ) : null,
+            tidy && Number(tidy.undoable) > 0 && tidy.lastBatchId ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'pb-btn',
+                disabled: Boolean(busy) || tidyBusy || disabled,
+                onClick: () => { void undoLastTidy() },
+              },
+              t('tidyUndo'),
+            ) : null,
+          ),
+        ) : null,
         out && out.think ? h(
           'div',
           { className: 'pb-ops-think' },
@@ -3947,6 +4054,8 @@ function usageLabel(view) {
                   disabled: saving,
                   onApplied: applyRemoteSnapshot,
                   onError: setActionError,
+                  tidy: snapshot.tidy,
+                  onRefresh: refresh,
                 }),
                 h(
                   'footer',

@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.17.1 (2026-12-14)
+
+**进度锚点只追加一个字段：`planSlug`（会话显式绑定的计划目录名）。`ANCHOR_VERSION` 仍为 `1`。**
+
+- `buildAnchor()` 的返回体在 `updatedAt` 之后追加 `planSlug: String((state && state.planSlug) || '')`：
+  绑定过计划的会话给出 slug，未绑定给出空串（不是 `null`、不是 `undefined`），消费方可以直接当字符串拼。
+- 只追加、不改既有键：`version` / `sessionId` / `revision` / `updatedAt` / `board` / `time` / `userEdits` /
+  `persistent` / `slotTrail` / `archive` 逐键仍在，老 consumer 忽略未知键即可，因此 `ANCHOR_VERSION` 不升。
+- 断言：`test/anchor.test.mjs` 新增一例，钉住「绑定后带出 slug / 未绑定带出空串 / `version === 1` /
+  顶层键集合只多 `planSlug` 一个」。
+- 顺带补上两个「用了但没定义」的样式类（`.pb-dock-enable` / `.pb-side-mirror`），并让
+  `scripts/check-surface-classes.mjs` 跳过注释行——它此前把自己的文档示例当成漏洞报出来。
+
 ## [Unreleased]
 
 **0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
@@ -13,6 +26,11 @@
   完成门 blockers/suggestions、并发写与写路径零 fetch 断言。
 - 整理：新增 `tidy.js`（`planTidy` / `validateTidy`）：done 孪生 close、同 key 合并、归一标题 100% 相同合并、
   plan 缺项 add；每条 op 带证据，同 key 不同措辞与近似标题一律不自动动（记 `skipped`），用户手改项不动。
+- 整理卡：面板在 ops 块下给「整理 N 项」（pendingTidy 一键应用）与「撤销整理」（`/tidy/undo`），
+  自动整理开着时只留撤销；zh/en 双语文案，待整理/可撤销各有自证行。
+- 落伍：新增 `stale.js`（doing 停摆 / todo 有 done 孪生）；`percentChangedAt` 只在 percent/status
+  实质变化时推进（只改文案不解除停摆）；`progress_update` 回执带 `stale`（≤5），观察块注入
+  `【落伍项】`（≤2 行，带 id），ops 板面给落伍项标 `⏳`。
 - 可见：ops 提示词按字符预算三层渲染（问题相关前 20 项 → order 填额度 → 省略行列出 id），
   回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
 

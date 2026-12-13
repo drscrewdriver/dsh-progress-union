@@ -145,6 +145,38 @@ test('projection progressAnchor：注册、init 形状、未变同引用、板�
   assert.throws(() => proj.stateSchema.parse({ version: 1, agg: 'bad', sessions: [] }))
 })
 
+test('0.17.1：anchor 顶层带 planSlug——绑定给出 slug，未绑定给出空串，ANCHOR_VERSION 仍 1', async () => {
+  // 绑定走真实通道：/progress plan <slug>（需要一个含 tasks.md 的计划目录）
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'union-anchor-plan-'))
+  const dir = path.join(cwd, '.agents', 'plans', 'lane-plan')
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'tasks.md'), '## Phase 1\n- [ ] t01 做点事\n', 'utf8')
+
+  const harness = createHarness({ cwd })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+
+  const bound = anchorOf(harness)
+  assert.equal(bound.planSlug, '', '未绑定计划时会话必须给出空串（不是 null / undefined）')
+
+  const cmd = harness.commandMap.get('progress')
+  const ok = cmd.handler({ agent: harness.agent, rawInput: 'plan lane-plan' })
+  assert.equal(ok.kind, 'success', ok.text)
+
+  const after = anchorOf(harness)
+  assert.equal(after.planSlug, 'lane-plan', '绑定后 anchor 必须带出该 slug')
+
+  // ANCHOR_VERSION 常量不动（只追加字段）
+  assert.equal(after.version, 1)
+  assert.equal(harness.provided.get('progressAnchor').version, 1)
+
+  // 原有顶层键一个不少；只多出 planSlug 这一个
+  assert.deepEqual(
+    Object.keys(after).sort(),
+    ['archive', 'board', 'persistent', 'planSlug', 'revision', 'sessionId', 'slotTrail', 'time', 'updatedAt', 'userEdits', 'version'].sort(),
+  )
+})
+
 test('list() 面：多会话聚合可用', async () => {
   const harness = await booted()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: 'session-other', active: true, source: 'command' }))

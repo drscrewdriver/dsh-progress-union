@@ -78,6 +78,8 @@ if (files.length === 0) {
 
 /** 静态类名词字符集；`$`/`{` 说明是插值，跳过整段。 */
 const CLASS_TOKEN = /^[A-Za-z][A-Za-z0-9_-]*$/
+/** 整行注释 / 块注释续行：不参与「使用点」收集（见下方跳过逻辑）。 */
+const COMMENT_LINE = /^\s*(\/\/|\/\*|\*)/
 
 const used = new Map() // class -> [file:line]
 /** 模板插值前的类名前缀片段：只要求「有任一已定义类名以它为前缀」。 */
@@ -90,6 +92,9 @@ for (const file of files) {
 
   // ---- 收集使用点：className: '<literal>' / className: `literal ${x} literal`
   lines.forEach((line, i) => {
+    // 注释行不算使用点：本脚本自己的文档示例里就写着 className: 'literal' 字样，
+    // 不跳过就会把自己注释里的类名当漏洞报出来（此前确实如此）。
+    if (COMMENT_LINE.test(line)) return
     for (const m of line.matchAll(/className:\s*(?:'([^']*)'|"([^"]*)"|`([^`]*)`)/g)) {
       const raw = m[1] ?? m[2] ?? m[3] ?? ''
       // 模板串里去掉 ${...} 插值，保留两侧静态片段。
