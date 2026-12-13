@@ -427,7 +427,9 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   assert.match(block, /if \(off\) return null/, '开关关掉时整个操作块不渲染')
   assert.ok(block.indexOf('if (off) return null') > block.indexOf('useEffect('), '早退必须在全部 hooks 之后，不破坏 hook 顺序')
   // 两区渲染：思考区只在模型给了 thinking 时出现，不留空框
-  assert.match(block, /out && out\.think \? h\(\s*'div',\s*\{ className: 'pb-ops-think' \}/, '思考区挂在输出区之前')
+  // 0.18.0 R4：思考区改为 details 折叠，头仍是「思考」，位置仍在输出区之前。
+  assert.match(block, /out && out\.think \? h\(\s*'details',\s*\{ className: 'pb-ops-think' \}/, '思考区挂在输出区之前（可折叠）')
+  assert.match(block, /h\('summary', \{ className: 'pb-ops-area-label' \}, t\('opsThink'\)\)/, '折叠头必须仍叫「思考」')
   assert.match(block, /out && out\.text \? h\(\s*'div',\s*\{ className: out\.kind === 'ok' \? 'pb-ops-out'/, '结论区仍按 ok/warn/bad 三档取色')
   // v0.8.0：未钉定路由时块照常渲染，但三个动作锁住 + 给引导文案，不发请求
   assert.match(src, /unconfigured: !!\(body && body\.unconfigured === true\)/, 'providers 回执里的 unconfigured 必须透出来')
@@ -507,7 +509,7 @@ test('v0.9.0：计划 grounding 回报文案 zh/en 成对', () => {
   // grounded 行必须拼进输出区，且两种情态（命中/落空）都要有分支
   assert.match(src, /const grounded = pl && pl\.ok && pl\.slug/, '命中计划时要拼 grounding 行')
   assert.match(src, /pl && pl\.ok === false && pl\.asked/, '点名落空/被关时要走 miss 分支')
-  assert.match(src, /retried, downgraded, grounded, notes\.join/, 'grounded 必须进输出区的行列表')
+  assert.match(src, /retried, downgraded, grounded, effort, droppedLine, notes\.join/, 'grounded/effort/删除拦截都必须进输出区的行列表')
 })
 
 test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
@@ -607,4 +609,21 @@ test('tidy 卡：待整理/可撤销自证 + zh/en 键位 + 渲染与接线', ()
   // 没事可做时不占副标题（整理卡整块不出现）。
   assert.equal(formatTidyLine({ pending: false, pendingCount: 0, auto: false, undoable: 0 }, t), '')
   assert.equal(formatTidyLine(null, t), '')
+})
+
+
+// ── 0.18.0 R4：ops 回执的三类呈现（思考折叠 / 删除拦截 / 撤销本次改动）──────────
+test('ops 回执（R4）：思考可折叠、删除拦截单独成行、本次改动可撤销', () => {
+  const file = fileURLToPath(new URL('../client.js', import.meta.url))
+  const src = fs.readFileSync(file, 'utf8')
+  assert.match(src, /'details',\s*\{ className: 'pb-ops-think' \}/, '思考区必须可折叠（details/summary）')
+  assert.match(src, /h\('summary', \{ className: 'pb-ops-area-label' \}, t\('opsThink'\)\)/, '折叠头仍叫「思考」')
+  assert.match(src, /json\.reasoning \|\| json\.thinking/, 'reasoning 优先，thinking 兜底')
+  assert.match(src, /API \+ '\/ops\/undo'/, '撤销必须走 ops/undo 路由')
+  assert.match(src, /已丢弃 \\d\+ 条删除/, '删除拦截的 warning 行不得重复渲染')
+  assert.match(src, /out && out\.undoBatchId \? h\(/, '回执带批次号时才给撤销按钮')
+  for (const k of ['opsEffort', 'opsDropped', 'opsUndo', 'opsUndoDone']) {
+    const hits = src.match(new RegExp('\\n\\s+' + k + ": '[^']+',", 'g')) || []
+    assert.equal(hits.length, 2, k + ' 必须在 zh/en 各出现一次（实得 ' + hits.length + '）')
+  }
 })

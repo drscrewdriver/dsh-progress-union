@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- ops 回执：思考区折叠（reasoning 优先）、删除拦截单独成行、误删批次给「撤销本次改动」按钮（zh/en）。
+
 - 撤销环统一：tidy 与 ops 共用一条 `state.undoLog`（旧板 `tidyLog` 读到即搬），ops 误删批次落 before 快照，新增 `POST /progress-union/ops/undo`。
 
 **0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**

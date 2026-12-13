@@ -515,6 +515,10 @@ function usageLabel(view) {
       opsBusy: '处理中…',
       opsNoChanges: '没有可落地的改动',
       opsThink: '思考',
+      opsEffort: '思考强度 {v}',
+      opsDropped: '已拦截 {n} 条未授权删除（未落盘）',
+      opsUndo: '撤销本次改动',
+      opsUndoDone: '已撤销本次改动',
       opsOut: '输出',
       opsRetried: '打回重问了',
       opsValidOk: '校验通过',
@@ -821,6 +825,10 @@ function usageLabel(view) {
       opsBusy: 'Working…',
       opsNoChanges: 'Nothing to apply',
       opsThink: 'Thinking',
+      opsEffort: 'Effort {v}',
+      opsDropped: 'Blocked {n} unauthorised removal(s), nothing was written',
+      opsUndo: 'Undo this change',
+      opsUndoDone: 'This change was undone',
       opsOut: 'Output',
       opsRetried: 'Asked again',
       opsValidOk: 'Board is valid',
@@ -1925,11 +1933,14 @@ function usageLabel(view) {
      * 不占输出区，只有硬错或提醒才落进结论；op=validate（仅剩外部/单测在用）依旧给结论。
      */
     function opsOutcome(t, json) {
-      const think = String(json.thinking || '').trim()
+      // 0.18.0 R4：思考区优先用 reasoning（完整推理），没有才退回一句 thinking。
+      const think = String(json.reasoning || json.thinking || '').trim()
       const v = json.validation && typeof json.validation === 'object' ? json.validation : null
       const answer = String(json.answer || '').trim()
       const changed = Array.isArray(json.changes) ? json.changes.length : 0
-      const notes = [].concat(json.warnings || [])
+      // 0.18.0 R4：删除拦截已有专行（droppedRemoves），warning 里同一句不再重复。
+      const dropped = Array.isArray(json.droppedRemoves) ? json.droppedRemoves.length : 0
+      const notes = [].concat(json.warnings || []).filter((line) => !/^已丢弃 \d+ 条删除/.test(String(line)))
       const lines = v ? [].concat(v.errors || [], v.warnings || []) : []
       const verdict = v && (json.op === 'validate' || v.ok !== true || lines.length > 0)
         ? `${v.ok ? t('opsValidOk') : t('opsValidBad')} · ${Number(v.count) || 0} ${t('opsItemsUnit')}`
@@ -1946,9 +1957,12 @@ function usageLabel(view) {
         ? `${t('opsPlanGrounded')} ${pl.slug}/${pl.file} · ${pl.done}/${pl.total} · ${t('opsPlanPending')} ${Number(pl.listed) || 0}${pl.truncated ? ` ${t('opsPlanTruncated')}` : ''}`
         : (pl && pl.ok === false && pl.asked ? `${t('opsPlanMiss')} ${pl.asked}` : '')
       const filler = (answer || changed || json.op === 'validate') ? '' : t('opsNoChanges')
-      const text = [filler, answer, verdict, retried, downgraded, grounded, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
-      const kind = v && v.ok !== true ? 'bad' : (notes.length || lines.length ? 'warn' : 'ok')
-      return { think, kind, text }
+      const effort = String(json.effort || '').trim() ? t('opsEffort').replace('{v}', String(json.effort)) : ''
+      const droppedLine = dropped > 0 ? t('opsDropped').replace('{n}', String(dropped)) : ''
+      const text = [filler, answer, verdict, retried, downgraded, grounded, effort, droppedLine, notes.join('\n'), lines.join('\n')].filter(Boolean).join('\n')
+      const kind = v && v.ok !== true ? 'bad' : (notes.length || lines.length || dropped > 0 ? 'warn' : 'ok')
+      // 0.18.0 R4：ops 批次号（含删除时才给）——面板据此给「撤销本次改动」。
+      return { think, kind, text, undoBatchId: String(json.undoBatchId || ''), applied: json.applied === true }
     }
 
     function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError, tidy, onRefresh }) {
@@ -2042,6 +2056,7 @@ function usageLabel(view) {
 
       const tidyLine = formatTidyLine(tidy, t)
       const [tidyBusy, setTidyBusy] = React.useState(false)
+      const [undoBusy, setUndoBusy] = React.useState(false)
       async function runTidy() {
         if (tidyBusy || disabled || !sessionId) return
         setTidyBusy(true)
@@ -2081,6 +2096,31 @@ function usageLabel(view) {
           onError(message)
         } finally {
           setTidyBusy(false)
+        }
+      }
+
+      // 0.18.0 R4：ops 误删可整批撤销——批次号来自回执，服务端按 before 快照逐字还原。
+      async function undoOpsBatch() {
+        if (undoBusy || disabled || !sessionId || !out || !out.undoBatchId) return
+        setUndoBusy(true)
+        try {
+          const response = await fetch(API + '/ops/undo', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId, batchId: out.undoBatchId }),
+          })
+          const body = await response.json().catch(() => null)
+          if (!response.ok || !body || body.ok !== true) throw new Error((body && body.error) || ('HTTP ' + response.status))
+          setOut({ kind: 'ok', text: t('opsUndoDone') })
+          if (typeof onRefresh === 'function') onRefresh()
+          else if (body.snapshot) onApplied(body.snapshot)
+        } catch (caught) {
+          const message = errorText(caught)
+          setOut({ kind: 'bad', text: message })
+          onError(message)
+        } finally {
+          setUndoBusy(false)
         }
       }
 
@@ -2191,10 +2231,11 @@ function usageLabel(view) {
             ) : null,
           ),
         ) : null,
+        // 0.18.0 R4：思考越长越该折叠——默认收起，点开才看，不抢占输出区。
         out && out.think ? h(
-          'div',
+          'details',
           { className: 'pb-ops-think' },
-          h('span', { className: 'pb-ops-area-label' }, t('opsThink')),
+          h('summary', { className: 'pb-ops-area-label' }, t('opsThink')),
           h('div', { className: 'pb-ops-think-body' }, out.think),
         ) : null,
         out && out.text ? h(
@@ -2202,6 +2243,20 @@ function usageLabel(view) {
           { className: out.kind === 'ok' ? 'pb-ops-out' : `pb-ops-out ${out.kind}` },
           h('span', { className: 'pb-ops-area-label' }, t('opsOut')),
           out.text,
+        ) : null,
+        out && out.undoBatchId ? h(
+          'div',
+          { className: 'pb-ops-btns' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'pb-btn',
+              disabled: Boolean(busy) || undoBusy || disabled,
+              onClick: () => { void undoOpsBatch() },
+            },
+            undoBusy ? t('opsBusy') : t('opsUndo'),
+          ),
         ) : null,
       )
     }
