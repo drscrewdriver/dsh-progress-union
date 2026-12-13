@@ -23,8 +23,8 @@ window.__ModuleLoader__.load({
 (function () {
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
-  var STAR_GEN = "v2"; /* ladder:gen */
-  var STAR_VERSION = "0.15.0"; /* ladder:ver */
+  var STAR_GEN = "v3"; /* ladder:gen */
+  var STAR_VERSION = "0.16.0-rc.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -145,6 +145,45 @@ window.__ModuleLoader__.load({
       var collapse2 = function () { lsSet(K_V2); if (r2.parentNode) { n2.className = "dsh-star-row"; r2.parentNode.replaceChild(n2, r2); } };
       st2.addEventListener("click", collapse2); is2.addEventListener("click", collapse2);
       return r2;
+    }
+    // v3（两行页脚；只有「我已支持」文字按钮，无描边胶囊）
+    // 注意：inline 仓的 ladder 只改写 STAR_GEN 哨兵，不重烘本段 —— 所以每一代的分支都必须
+    // 同时留在本文件里，否则某个 --gen vN 会静默走到别的代际（0.16.0-rc.1 发版时踩过）。
+    if (STAR_GEN === "v3") {
+      inject(d, "dsh-star-foot-style", FOOT +
+        ".dsh-star-foot{display:flex;flex-direction:column;align-items:flex-start;gap:2px;opacity:.85}.dsh-star-foot-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0}" +
+        ".dsh-star-foot .dsh-star-support{appearance:none;border:0;background:none;padding:0;margin:0;font:inherit;line-height:inherit;color:inherit;cursor:pointer;opacity:.72;text-decoration:underline;text-underline-offset:2px}.dsh-star-foot .dsh-star-support:hover{opacity:1}" +
+        ".dsh-star-foot-collapsed{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;line-height:1.6;color:inherit;opacity:.72;margin-top:10px}.dsh-star-foot-collapsed a{color:inherit;text-decoration:none}.dsh-star-foot-collapsed a:hover{text-decoration:underline}");
+      var n3v = neutralLink(d);
+      lsRm(K_V4); lsRm(K_V2); lsRm(K_V1); // v3 代际：清 v4/v2/v1 旧键，不迁值
+      var iss3 = issuesUrl();
+      if (lsGet(K_V3) === "1") {
+        var box3 = d.createElement("div"); box3.className = "dsh-star-foot-collapsed";
+        n3v.className = "dsh-star-row"; box3.appendChild(n3v);
+        box3.appendChild(footItem(d, "a", "💬 " + (ISSUE_TXT[L] || ISSUE_TXT.en), iss3));
+        return box3;
+      }
+      var r3v = d.createElement("div"); r3v.className = "dsh-star-foot";
+      var l1v = d.createElement("div"); l1v.className = "dsh-star-foot-line";
+      var v3v = d.createElement("span"); v3v.className = "dsh-star-ver"; v3v.textContent = "v" + STAR_VERSION; l1v.appendChild(v3v);
+      l1v.appendChild(dot(d)); l1v.appendChild(footItem(d, "span", FASK[L] || FASK.en));
+      l1v.appendChild(footItem(d, "a", "⭐ " + (STAR_TXT[L] || STAR_TXT.en), REPO_URL));
+      l1v.appendChild(dot(d));
+      var sup3 = d.createElement("button"); sup3.type = "button"; sup3.className = "dsh-star-support"; sup3.textContent = SUPPORT_TXT[L] || SUPPORT_TXT.en;
+      sup3.addEventListener("click", function () {
+        lsSet(K_V3);
+        if (r3v.parentNode) {
+          var b3 = d.createElement("div"); b3.className = "dsh-star-foot-collapsed";
+          var nn3 = neutralLink(d); nn3.className = "dsh-star-row"; b3.appendChild(nn3);
+          b3.appendChild(footItem(d, "a", "💬 " + (ISSUE_TXT[L] || ISSUE_TXT.en), iss3));
+          r3v.parentNode.replaceChild(b3, r3v);
+        }
+      });
+      l1v.appendChild(sup3);
+      var l2v = d.createElement("div"); l2v.className = "dsh-star-foot-line";
+      l2v.appendChild(footItem(d, "a", "💬 " + (ISSUE_TXT[L] || ISSUE_TXT.en), iss3));
+      r3v.appendChild(l1v); r3v.appendChild(l2v);
+      return r3v;
     }
     // v4（v3 结构 + 三动作描边胶囊；STAR_GEN 仍为 v3 的仓走本分支即升级为 v4 语义）
     inject(d, "dsh-star-foot-style", FOOT +
