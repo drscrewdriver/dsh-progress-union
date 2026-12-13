@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- 自动改板默认禁删：新增 `assistant.allowRemove`（默认 false），observer 助手的 remove 一律丢弃并在观察块报 `dropped-removes:N`。
+
 - ops 回执：思考区折叠（reasoning 优先）、删除拦截单独成行、误删批次给「撤销本次改动」按钮（zh/en）。
 
 - 撤销环统一：tidy 与 ops 共用一条 `state.undoLog`（旧板 `tidyLog` 读到即搬），ops 误删批次落 before 快照，新增 `POST /progress-union/ops/undo`。

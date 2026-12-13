@@ -59,6 +59,9 @@ export const Config = z.object({
     // 显式配置永远优先；下限 2000 由 callAssistant 兜底。
     timeoutMs: z.number().step(1000).min(0).default(0).volatile(),
     autoApply: z.boolean().default(true).volatile(),
+    // 0.18.0 R4：自动改板默认禁删。模型自己推出「这条没用了」就删是误删的主要来源，
+    // 要删必须显式打开（默认 false）；关着时 remove 一律经 guardRemovals 丢弃并回报。
+    allowRemove: z.boolean().default(false).volatile(),
     // 0.12.0：registered 模式的有序回退链（与 ops.fallbacks 同构、同合法性依据）。
     // 主路由传输失败才切下一条，每条各享全额 assistant.timeoutMs；顺序即用户意图，
     // 不做本地优先重排。必须是**叶级** volatile：assistant 节本身未标 volatile，
@@ -2507,6 +2510,7 @@ const DEFAULT_CONFIG = {
     maxCallsPerTurn: 1,
     maxSlotChanges: 8, // 助手单次可改槽位数上限（护栏）
     autoApply: true,
+    allowRemove: false, // 0.18.0 R4：自动改板默认禁删（要删必须显式打开）
     // registered 模式的有序回退链（主路由之后的降级行）；direct/'' 不参与。
     fallbacks: [],
   },
@@ -2962,6 +2966,9 @@ export async function apply(ctx, config) {
       } else if (decision.resolution === 'merge') {
         const g = applyAssistantSlotChanges(state, sid, decision, a)
         if (g.count > 0) await applyChanges({ sessionId: sid, changes: g.changes, origin: 'assistant', ackUserRevision: g.ackUserRevision })
+        if (g.droppedRemoves && g.droppedRemoves.length > 0) {
+          o.assistantNote = (o.assistantNote ? o.assistantNote + ' · ' : '') + 'dropped-removes:' + g.droppedRemoves.length
+        }
       }
       // keep-board 不改板；三支都重写镜像（落地后 todo 与板一致）。
       await writeTodoMirror(sid, now())
@@ -4898,7 +4905,19 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         if (Object.keys(patch).length > 1) changes.push(patch)
       }
     }
-    return { count: changes.length, changes, ackUserRevision }
+    // 0.18.0 R4：自动路径（observer 助手）默认禁删——remove 一律经 guardRemovals 丢弃，
+    // 只有显式 assistant.allowRemove=true 才放行；丢弃明细回给调用方（绝不静默）。
+    let droppedRemoves = []
+    if (a.allowRemove !== true) {
+      const guarded = guardRemovals({ op: 'mutate', instruction: '', changes, items: state.items })
+      if (guarded.dropped.length > 0) droppedRemoves = guarded.dropped.map((drop) => ({ id: drop.id || '', title: drop.title || '', reason: drop.reason || '' }))
+      // 注意：无删除时 guardRemovals 原样返回同一个数组（别名），先拷贝再清空，
+      // 否则 changes.length=0 会把 kept 一起抹掉——自动改板会变成「零改动」。
+      const kept = guarded.changes.slice()
+      changes.length = 0
+      changes.push(...kept)
+    }
+    return { count: changes.length, changes, ackUserRevision, droppedRemoves }
   }
 
   function applyAssistantRoundDraft(sid, proposal, a) {
@@ -4973,6 +4992,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       if (a.autoApply !== false && (a.authority === 'slots' || a.authority === 'both')) {
         const g = applyAssistantSlotChanges(state, sid, proposal, a)
         if (g.count > 0) await applyChanges({ sessionId: sid, changes: g.changes, origin: 'assistant', ackUserRevision: g.ackUserRevision })
+        if (g.droppedRemoves && g.droppedRemoves.length > 0) {
+          o.assistantNote = (o.assistantNote ? o.assistantNote + ' · ' : '') + 'dropped-removes:' + g.droppedRemoves.length
+        }
       }
     } catch (err) {
       // 全链都解析不到 → 沿用既有的「未注册」点名；其余（含 chain-exhausted 的逐条
