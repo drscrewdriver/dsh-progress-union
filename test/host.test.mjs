@@ -85,10 +85,9 @@ test('历史重名数据歧义：按 title 更新报错要求 id', async () => {
     },
   })
   await harness.run()
-  await assert.rejects(
-    () => execUpdate(harness, { changes: [{ title: '重名', status: 'done' }] }),
-    /对应多个任务/,
-  )
+  const dup = await execUpdate(harness, { changes: [{ title: '重名', status: 'done' }] })
+  assert.equal(dup.ok, false)
+  assert.match(dup.error.message, /对应多个任务/)
 })
 
 test('批量全成全败：坏条目不得让前半批落盘', async () => {
@@ -97,10 +96,9 @@ test('批量全成全败：坏条目不得让前半批落盘', async () => {
   // 那些是 PTC 通道绕过 schema 导致的输入噪声，不该让整批丢失。
   const harness = await booted()
   const before = await execUpdate(harness, { changes: [{ title: '已有任务' }] })
-  await assert.rejects(
-    () => execUpdate(harness, { changes: [{ title: '新增成功' }, { id: 'p_不存在', remove: true }] }),
-    /找不到要删除的任务/,
-  )
+  const atomic = await execUpdate(harness, { changes: [{ title: '新增成功' }, { id: 'p_不存在', remove: true }] })
+  assert.equal(atomic.ok, false)
+  assert.match(atomic.error.message, /找不到要删除的任务/)
   const snapshot = harness.provided.get('progressAnchor').get(SESSION)
   assert.equal(snapshot.revision, before.revision, '失败批次不得推 revision')
   assert.equal(snapshot.board.summary.total, 1, '失败批次不得留下半应用条目')
@@ -137,10 +135,9 @@ test('id 未命中但 title 命中：按 title 兜底编辑，不报「新增缺
 test('id 未命中且无 title：报错必须点明「找不到这个 id」，不再误导成新增', async () => {
   const harness = await booted()
   await execUpdate(harness, { changes: [{ title: '已有任务' }] })
-  await assert.rejects(
-    () => execUpdate(harness, { changes: [{ id: 'ghost', percent: 50 }] }),
-    /找不到 id 为「ghost」的任务/,
-  )
+  const ghost = await execUpdate(harness, { changes: [{ id: 'ghost', percent: 50 }] })
+  assert.equal(ghost.ok, false)
+  assert.match(ghost.error.message, /找不到 id 为「ghost」的任务/)
 })
 
 test('重复 id 走编辑而不是新增：不会覆盖/复制出第二条', async () => {

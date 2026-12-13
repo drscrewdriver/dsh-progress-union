@@ -93,3 +93,19 @@ test('HTTP /action 同样回写板收据（侧栏调用方不必 diff 快照）'
   assert.equal(body.verified.added, 1)
   assert.equal(typeof body.verified.boardDigest, 'string')
 })
+
+test('失败是返回值：{ok:false,error:{code,message,details}} 且带板现状，不写半批', async () => {
+  const harness = await booted()
+  const before = await execUpdate(harness, { changes: [{ title: '失败形状用例', status: 'todo' }] })
+  const res = await execUpdate(harness, { changes: [{ id: 'ghost', percent: 50 }] })
+  assert.equal(res.ok, false, '失败必须回 ok:false，不再抛给宿主')
+  assert.equal(res.effectState, 'failed')
+  assert.equal(res.error.code, 'ID_NOT_FOUND')
+  assert.match(res.error.message, /找不到 id 为「ghost」的任务/)
+  assert.equal(typeof res.revision, 'number', '失败也要回板 revision')
+  assert.equal(res.summary.total, before.summary.total, '失败批次不得留下半应用条目')
+  // 未知/缺省的 coded 错误统一兜成 BAD_ARGUMENTS，而不是 undefined code。
+  const bad = await execUpdate(harness, { changes: 'nope' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, 'INVALID_CHANGES')
+})

@@ -1901,6 +1901,31 @@ function codedError(code, message, details) {
   return error
 }
 
+// 0.18.0 R2：写板失败的结构化形态。约定「工具失败是返回值」——execute 捕获后回
+// {ok:false, effectState:'failed', error:{code,message,details}}：模型读到 code 与候选
+// 才能一次改对；裸 throw 只会被宿主压成一句 tool call failed。
+// 附带 snapshot 摘要（revision/summary）——失败时也看得到板当前状态。
+function boardFail(code, message, details, state) {
+  const error = codedError(code, message, details)
+  if (state && Array.isArray(state.items)) {
+    error.snapshot = { revision: state.revision, summary: summarize(state.items.map(itemView)) }
+  }
+  return error
+}
+
+// 0.18.0 R2：把任意写板失败折成工具返回值（unknown 错误也兜住，套上 BAD_ARGUMENTS）。
+function boardFailureOf(error) {
+  const code = error && typeof error.code === 'string' && error.code ? error.code : 'BAD_ARGUMENTS'
+  const message = error instanceof Error ? error.message : String(error)
+  const result = { ok: false, effectState: 'failed', warnings: [], error: { code, message } }
+  if (error && isObject(error.details)) result.error.details = error.details
+  if (error && isObject(error.snapshot)) {
+    result.revision = error.snapshot.revision
+    result.summary = error.snapshot.summary
+  }
+  return result
+}
+
 function normalizedKey(value) {
   return String(value ?? '').trim().slice(0, 120)
 }
@@ -3088,7 +3113,7 @@ export async function apply(ctx, config) {
   }
 
   function applyOneChange(state, change, origin, at, records, warnings) {
-    if (!isObject(change)) throw new Error('changes 的每一项必须是对象')
+    if (!isObject(change)) throw codedError('BAD_CHANGE', 'changes 的每一项必须是对象', { kind: typeof change })
     // 0.18.0 R2：删除有两种方言。schema 早就写着「kind:remove 与 remove:true 等价」，
     // 实现却只认 remove:true——传 kind:'remove' 会掉进编辑分支，字段全空 → 静默 noop。
     const remove = change.remove === true || (typeof change.kind === 'string' && change.kind.trim() === 'remove')
@@ -3241,17 +3266,22 @@ export async function apply(ctx, config) {
 
   async function applyChanges({ sessionId, changes, origin, expectedRevision, ackUserRevision }) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 240) {
-      throw new Error('无效的 sessionId')
+      throw boardFail('INVALID_SESSION', '无效的 sessionId', { sessionId: String(sessionId ?? '').slice(0, 60) })
     }
-    if (!Array.isArray(changes)) throw new Error('changes 必须是数组')
-    if (changes.length > MAX_CHANGES) throw new Error(`一次最多提交 ${MAX_CHANGES} 项改动`)
+    if (!Array.isArray(changes)) throw boardFail('INVALID_CHANGES', 'changes 必须是数组', { kind: typeof changes })
+    if (changes.length > MAX_CHANGES) throw boardFail('TOO_MANY_CHANGES', `一次最多提交 ${MAX_CHANGES} 项改动`, { max: MAX_CHANGES, got: changes.length })
     if (expectedRevision !== undefined && finiteNumber(expectedRevision) === undefined) {
-      throw new Error('expectedRevision 必须是数字')
+      throw boardFail('INVALID_EXPECTED_REVISION', 'expectedRevision 必须是数字', { expectedRevision: String(expectedRevision).slice(0, 40) })
     }
 
     const state = ensureState(sessionId)
     if (expectedRevision !== undefined && expectedRevision !== state.revision) {
-      const error = new Error('进度板已被更新，请先刷新再提交')
+      // 0.18.0 R2：冲突回「你看到的版本 / 板上版本 / 板指纹」——刷新后能确认没漏写。
+      const error = boardFail('REVISION_CONFLICT', '进度板已被更新，请先刷新再提交', {
+        expectedRevision: Math.round(finiteNumber(expectedRevision)),
+        revision: state.revision,
+        boardDigest: boardDigest(state.items),
+      }, state)
       error.statusCode = 409
       error.snapshot = publicSnapshot(state)
       throw error
@@ -3263,7 +3293,16 @@ export async function apply(ctx, config) {
     const records = []
     const warnings = []
     const at = now()
-    for (const change of changes) applyOneChange(working, change, origin, at, records, warnings)
+    for (const change of changes) {
+      try {
+        applyOneChange(working, change, origin, at, records, warnings)
+      } catch (error) {
+        // 0.18.0 R2：整批回退（working 是克隆，state 未动）。失败也带上板现状摘要，
+        // 调用方不用为了「现在几版」再查一次快照。
+        if (error && !error.snapshot) error.snapshot = { revision: state.revision, summary: summarize(state.items.map(itemView)) }
+        throw error
+      }
+    }
 
     // 0.18.0 R2：零改动不能静默成功。典型事故：把删除写成 remove:false / kind 拼错 /
     // 只传 id 不传字段——模型以为写进去了，板一个字没动，下一步继续按旧状态推理。
@@ -7620,10 +7659,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           },
         },
         async execute(args, exec) {
+          // 0.18.0 R2：失败一律走返回值（error.code/details + 板摘要），不抛给宿主。
+          try {
           const agent = exec.agent
-          if (!agent) throw new Error('progress_update 只能在 Agent 会话中调用')
-          if (!isObject(args)) throw new Error('参数必须是对象')
-          if (!Array.isArray(args.changes)) throw new Error('changes 必须是数组')
+          if (!agent) throw boardFail('NO_AGENT_SESSION', 'progress_update 只能在 Agent 会话中调用')
+          if (!isObject(args)) throw boardFail('BAD_ARGUMENTS', '参数必须是对象', { kind: typeof args })
+          if (!Array.isArray(args.changes)) throw boardFail('INVALID_CHANGES', 'changes 必须是数组', { kind: typeof args.changes })
           const result = await applyChanges({
             sessionId: agent.session.id,
             changes: args.changes,
@@ -7684,6 +7725,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               etaBasis: anchor.time.etaBasis,
               staleMin: anchor.time.staleMin,
             },
+          }
+          } catch (error) {
+            return boardFailureOf(error)
           }
         },
       }, { when: ({ agent }) => isEnabled(sessionOfAgent(agent)) }),

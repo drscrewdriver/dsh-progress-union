@@ -85,24 +85,24 @@ test('归一标题多义：报 AMBIGUOUS_TITLE 并列出候选（≤5）', async
     },
   }
   const harness = await booted({ seed })
-  await assert.rejects(execUpdate(harness, { changes: [{ title: 'C2-1 甲', percent: 50 }] }), (error) => {
-    assert.equal(error.code, 'AMBIGUOUS_TITLE')
-    assert.ok(Array.isArray(error.details.candidates))
-    assert.equal(error.details.candidates.length, 2)
-    assert.ok(error.details.candidates.every((c) => c.id && typeof c.title === 'string'))
-    return true
-  })
+  // 0.18.0 R2：失败是返回值（ok:false + error.code/details），不再抛给宿主。
+  const ambiguous = await execUpdate(harness, { changes: [{ title: 'C2-1 甲', percent: 50 }] })
+  assert.equal(ambiguous.ok, false)
+  assert.equal(ambiguous.error.code, 'AMBIGUOUS_TITLE')
+  assert.ok(Array.isArray(ambiguous.error.details.candidates))
+  assert.equal(ambiguous.error.details.candidates.length, 2)
+  assert.ok(ambiguous.error.details.candidates.every((c) => c.id && typeof c.title === 'string'))
+  assert.equal(typeof ambiguous.revision, 'number', '失败时也要回板 revision')
 })
 
 test('删除未命中：ID_NOT_FOUND 带近似候选（id + title）', async () => {
   const harness = await booted()
   await execUpdate(harness, { changes: [{ title: 'B9 全量校验 Actions 结论 + npm/Release 三方到位' }] })
-  await assert.rejects(execUpdate(harness, { changes: [{ title: 'B9 全量校验 Actions 结论', remove: true }] }), (error) => {
-    assert.equal(error.code, 'ID_NOT_FOUND')
-    assert.equal(error.details.candidates.length, 1)
-    assert.match(error.message, /近似候选/)
-    return true
-  })
+  const miss = await execUpdate(harness, { changes: [{ title: 'B9 全量校验 Actions 结论', remove: true }] })
+  assert.equal(miss.ok, false)
+  assert.equal(miss.error.code, 'ID_NOT_FOUND')
+  assert.equal(miss.error.details.candidates.length, 1)
+  assert.match(miss.error.message, /近似候选/)
 })
 
 test('269 字标题连写两次：项数不变、第二次只改字段', async () => {
