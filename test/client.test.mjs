@@ -579,6 +579,17 @@ test('面板镜像行：被上限挡掉的项必须自证（zh/en + 两处渲染
   // 没有隐藏项（镜像没截断）与没开镜像时都不占行。
   assert.equal(formatMirrorLine({ listed: 66, hidden: 0, hiddenByStatus: {} }, t), '')
   assert.equal(formatMirrorLine(null, t), '')
+  // 0.18.1 R3：被让位的 done 必须逐条报出，并明说「板内保留」。
+  const t2 = (k) => ({ mirrorTag: '镜像', mirrorHidden: '隐藏', mirrorEvicted: '让位', mirrorEvictedKeep: '板内保留' })[k] || k
+  assert.equal(
+    formatMirrorLine({ listed: 50, hidden: 26, hiddenByStatus: { done: 26 }, evictedTotal: 2, evicted: [{ id: 'D33', key: 'd33', title: 'D33' }, { id: 'D34', title: 'D34' }] }, t2),
+    '镜像 50/76（隐藏 26：done 26） · 让位 2：D33、D34（板内保留）',
+  )
+  // 明细被截到 8 条时给 +N 余数，不再堆标题。
+  assert.equal(
+    formatMirrorLine({ listed: 1, hidden: 20, hiddenByStatus: { done: 20 }, evictedTotal: 20, evicted: [{ title: 'D1' }, { title: 'D2' }] }, t2),
+    '镜像 1/21（隐藏 20：done 20） · 让位 20 +18：D1、D2（板内保留）',
+  )
 })
 
 test('tidy 卡：待整理/可撤销自证 + zh/en 键位 + 渲染与接线', () => {

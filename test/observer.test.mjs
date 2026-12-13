@@ -509,3 +509,21 @@ test('snapshot 回声 observer.detail：默认 lean，full 显式回显', async 
   const fullSnap = (await callRoute(full, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
   assert.equal(fullSnap.observer.detail, 'full')
 })
+test('0.18.1 R3：观察块报「镜像让位（板内保留）」，不让模型以为板项被删', async () => {
+  const harness = await booted({ todoSync: 'mirror', todo: { mirrorThrottleMs: 5, maxMirrorItems: 50 } })
+  const first = []
+  for (let i = 0; i < 50; i += 1) first.push({ title: `已完成-${i}`, status: 'done' })
+  const second = [{ title: '当前在做的任务', status: 'doing', current: '跑用例' }]
+  for (let i = 0; i < 15; i += 1) second.push({ title: `后补完成-${i}`, status: 'done' })
+  await execUpdate(harness, { changes: first })
+  await execUpdate(harness, { changes: second })
+  await new Promise((resolve) => setTimeout(resolve, 60))
+  const written = harness.appends.filter((w) => w.type === 'todo/write').pop()
+  assert.ok(written, '镜像应已写入')
+  // 回放自家镜像（hash 命中，不触发裁决），只为了让观察块拿到官方 todo 行
+  harness.emit('todo/write', { todos: written.data.todos })
+  const text = observerText(harness)
+  assert.match(text, /\[todo 镜像\] 已同步 rev=\d+ · 50\/66 条/, '截断镜像行必须在')
+  assert.match(text, /\[镜像让位\] 16 项 done 未进镜像（板内保留，不是删除）：/, '让位行必须明说板内保留')
+  assert.doesNotMatch(text, /删除 16/, '不得把让位说成删除')
+})

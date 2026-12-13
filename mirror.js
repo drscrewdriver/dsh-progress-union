@@ -6,6 +6,8 @@
  */
 
 export const MIRROR_MAX_CONTENT = 120
+/** 0.18.1 R3：让位清单最多逐条报几条（其余只给总数，避免面板/观察块刷屏）。 */
+export const MIRROR_EVICTED_MAX = 8
 const STATUS_RANK = { doing: 0, blocked: 1, todo: 2, done: 3 }
 const STATUSES = { doing: 0, blocked: 0, todo: 0, done: 0 }
 
@@ -53,8 +55,11 @@ export function parseMirrorContent(content) {
 }
 
 /**
- * 选片：doing 全留 > blocked > todo > done（done 按 updatedAt 降序占剩余额度）。
+ * 选片：doing 全留 > blocked > todo > done（done 按 order 升序占剩余额度）。
  * hiddenByStatus 只在选片口径统计；content 去重造成的隐藏由 buildMirror 再补。
+ * 0.18.1 R3：done 的排序键由 updatedAt 降序改为 order 升序——updatedAt 随任意写板变化，
+ * 让位对象会随无关写操作漂移（抖振）；order 才是板上的稳定序号。
+ * 返回值追加 evicted（被 cap 挡掉的 done，逐条可指认，≤ MIRROR_EVICTED_MAX 条）与 evictedTotal。
  */
 export function selectMirrorItems(state, limit) {
   const items = Array.isArray(state && state.items) ? state.items : []
@@ -63,19 +68,30 @@ export function selectMirrorItems(state, limit) {
   const sorted = items.slice().sort((a, b) => {
     const rank = (STATUS_RANK[a.status] ?? STATUS_RANK.todo) - (STATUS_RANK[b.status] ?? STATUS_RANK.todo)
     if (rank !== 0) return rank
-    if (a.status === 'done' && b.status === 'done') {
-      const byUpdated = (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)
-      if (byUpdated !== 0) return byUpdated
-    }
     return (Number(a.order) || 0) - (Number(b.order) || 0) || String(a.id || '').localeCompare(String(b.id || ''))
   })
   const selected = sorted.slice(0, cap)
+  const hiddenItems = sorted.slice(cap)
   const hiddenByStatus = { ...STATUSES }
-  for (const item of sorted.slice(cap)) {
+  for (const item of hiddenItems) {
     const status = item.status in STATUSES ? item.status : 'todo'
     hiddenByStatus[status] += 1
   }
-  return { selected, hidden: total - selected.length, hiddenByStatus, total, limit: cap }
+  const evictedAll = hiddenItems.filter((item) => item.status === 'done')
+  const evicted = evictedAll.slice(0, MIRROR_EVICTED_MAX).map((item) => ({
+    id: String(item.id || ''),
+    key: String(item.key || ''),
+    title: String(item.title || ''),
+  }))
+  return {
+    selected,
+    hidden: total - selected.length,
+    hiddenByStatus,
+    evicted,
+    evictedTotal: evictedAll.length,
+    total,
+    limit: cap,
+  }
 }
 
 /**
@@ -116,5 +132,15 @@ export function buildMirror(state, limit, { rich = false } = {}) {
     hiddenByStatus[status] = Math.max(0, boardCount - mirrored[status])
   }
   const listed = todos.length
-  return { todos, listed, total, hidden: total - listed, hiddenByStatus, limit: selection.limit }
+  return {
+    todos,
+    listed,
+    total,
+    hidden: total - listed,
+    hiddenByStatus,
+    // 0.18.1 R3：被让位的 done 逐条可指认（板内仍保留，只是不进镜像）。
+    evicted: selection.evicted,
+    evictedTotal: selection.evictedTotal,
+    limit: selection.limit,
+  }
 }

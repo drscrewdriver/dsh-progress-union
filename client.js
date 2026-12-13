@@ -340,7 +340,16 @@ function formatMirrorLine(report, t) {
     if (n > 0) parts.push(`${status} ${n}`)
   }
   const detail = parts.length > 0 ? `${t('mirrorHidden')} ${hidden}：${parts.join(' / ')}` : `${t('mirrorHidden')} ${hidden}`
-  return `${t('mirrorTag')} ${listed}/${listed + hidden}（${detail}）`
+  let line = `${t('mirrorTag')} ${listed}/${listed + hidden}（${detail}）`
+  // 0.18.1 R3：被 cap 挡掉的 done 逐条报出——让位 = 隐藏，板内仍保留，不是删板。
+  const evictedTotal = Number(report.evictedTotal) || 0
+  const evicted = Array.isArray(report.evicted) ? report.evicted : []
+  if (evictedTotal > 0) {
+    const names = evicted.map((x) => String((x && x.title) || (x && x.key) || '')).filter(Boolean)
+    const tail = evictedTotal > names.length ? ` +${evictedTotal - names.length}` : ''
+    line += ` · ${t('mirrorEvicted')} ${evictedTotal}${tail}：${names.join('、')}（${t('mirrorEvictedKeep')}）`
+  }
+  return line
 }
 
 function formatTidyLine(tidy, t) {
@@ -462,6 +471,8 @@ function usageLabel(view) {
       mirrorTag: '镜像',
       mirrorHidden: '隐藏',
       mirrorHiddenHint: '板项超出官方 todo 镜像上限：只列前若干条，其余按状态隐藏（板上并没有丢项）。',
+      mirrorEvicted: '让位',
+      mirrorEvictedKeep: '板内保留',
       percent: '进度',
       dockHint: '点击打开完整进度板',
       dockExpand: '展开',
@@ -776,6 +787,8 @@ function usageLabel(view) {
       mirrorTag: 'mirror',
       mirrorHidden: 'hidden',
       mirrorHiddenHint: 'Board items exceed the official todo mirror limit: only the first few are listed, the rest are hidden by status (nothing is lost from the board).',
+      mirrorEvicted: 'evicted',
+      mirrorEvictedKeep: 'kept on board',
       percent: 'Progress',
       dockHint: 'Open the full progress board',
       dockExpand: 'Expand',

@@ -308,6 +308,18 @@ legacy 项回落 updatedAt），落伍/停摆判定读它。
 超出部分不写镜像，改在 snapshot.mirrorReport 里给 listed / hidden / hiddenByStatus——
 镜像条数少于板是截断所致，不得据此删板。
 
+**0.18.1 起：让位 = 隐藏，不是删板。** 被条数上限挡掉的 done 叫「让位」，三面都逐条可指认：
+
+| 面 | 字段/文案 | 说明 |
+| --- | --- | --- |
+| snapshot | `mirrorReport.evicted`（≤8 条 `{id,key,title}`）+ `mirrorReport.evictedTotal` | `evictedTotal === hiddenByStatus.done`，`listed + hidden === total` |
+| 面板 | 「镜像 50/76（隐藏 26：done 26） · 让位 26：D33、D34…（板内保留）」 | 明细超 8 条时给 `+N` 余数 |
+| 观察块 | `[镜像让位] N 项 done 未进镜像（板内保留，不是删除）` | 让模型知道板上还在，不去补删 |
+
+让位的选片顺序是 `order` 升序（不是 `updatedAt`）：`updatedAt` 随任意写板变化，会让让位对象
+不可复现、面板字面来回跳。回灌侧同时加硬防护——镜像不完整（进来的条数少于板项数）时即使
+调用方传 `prune:true` 也不产生任何 remove。
+
 ### 8.3 整理（tidy）与撤销（undo）
 
 /ops 的 op=tidy 是确定性动作（零 LLM）：同 key / 归一标题 100% 相同合并、close done 孪生、补 plan 缺项，
@@ -329,3 +341,20 @@ details.unchecked 带 file:line）。
 ops.thinkingEffort 取空串 / off / low / medium / high（空 = 不带推理字段；非法值回落宿主默认并 warn）。
 /ops 回执给 effort 与 reasoning（不超过 4000 字，面板折叠显示）。自动改板默认禁删：
 assistant.allowRemove 默认 false，observer 助手提议的 remove 一律丢弃并在观察块报 dropped-removes:N。
+
+### 8.6 抢占只认用户消息（0.18.1）
+
+只有 `source.kind === 'user'` 的新消息会抢占并暂停正在跑的目标（`pausedReason = 'preempt:user'`）。
+后台任务完成（`tool-jobs`）、指令注入（`agent-instructions`）、无 source 的未知消息、以及本插件
+自己的 producer 回声都不会暂停目标——宁可少暂停，不误伤长跑目标。
+
+被挡下的来源只记诊断，`snapshot.goal` 可见（不进模型上下文）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `preemptIgnored` | 累计被挡下的非用户消息条数 |
+| `lastIgnoredKind` | 最后一次被挡下的 `source.kind`（无 source 记 `unknown`） |
+| `lastIgnoredAt` | 最后一次被挡下的时间戳（毫秒） |
+
+暂停的归因收口：`pausedReason` 只有 `control-plane`（`POST /progress-union/goal`）、`command`
+（`/progress-goal pause`）、`preempt:user` 三种；其余来源不会走到暂停路径。

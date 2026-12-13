@@ -317,6 +317,11 @@ export function salienceOf(prev, cur) {
 // —— /progress-goal 迷你目标域常量（自建，不复用官方 goals 域）——
 const GOAL_PHASES = new Set(['idle', 'active', 'paused', 'blocked', 'complete'])
 const GOAL_SOURCE_KIND = 'plugin:progress-goal-goal' // producer-owned source kind（身份栅栏用）
+// 0.18.1 R2：抢占白名单——只有用户消息可以打断并暂停目标。后台任务完成（tool-jobs）、
+// 指令注入（agent-instructions）、插件回声、未知来源一律不得把 goal.phase 打成 paused。
+const PREEMPT_SOURCE_KINDS = new Set(['user'])
+// pauseGoal 的合法归因：控制面（HTTP /goal）与命令（/progress-goal pause）。
+const PAUSE_REASONS = new Set(['control-plane', 'command'])
 const GOAL_DEFAULT_MAX_ROUNDS = 256
 const GOAL_BLOCK_STREAK = 3 // blocked 连续 N 轮同一条件才落 phase（对齐 tool-goal 默认）
 const GOAL_TAG = '<progress_goal_round>'
@@ -1369,6 +1374,10 @@ function emptyGoal() {
     // 宿主取消，排查只能靠猜。空串=从未暂停或已恢复。
     pausedReason: '',
     pausedAt: 0,
+    // 0.18.1 R2：抢占诊断（只记数，不进模型上下文）。非用户来源被挡下的次数与最后一次是什么。
+    preemptIgnored: 0,
+    lastIgnoredKind: '',
+    lastIgnoredAt: 0,
   }
 }
 
@@ -1967,7 +1976,10 @@ export function todoItemsToBoardChanges(state, todos, opts) {
     }
   }
   // R2：删除只在显式 prune 时发生，且跳过用户手改项。
-  if (opts && opts.prune === true) {
+  // 0.18.1 R3：镜像不完整（incoming 条数少于板项数）时一律不 prune——缺席项可能是被上限
+  // 让位的 done，删掉就是「静默丢板」。这条判定挂在纯函数里，调用方漏判也不会误删。
+  const mirrorCompleteInput = Array.isArray(todos) && todos.length >= state.items.length
+  if (opts && opts.prune === true && mirrorCompleteInput) {
     for (const item of state.items) {
       if (changes.length >= MAX_CHANGES) break
       const itemTitle = normalizeIdentityTitle(item.title, MAX_TITLE)
@@ -2000,6 +2012,15 @@ function todoMirrorOf(state) {
     // 0.18.0 R2：镜像自证字段（旧存储缺省 0 / 全零，不影响旧客户端）。
     listed: finiteNumber(m.listed) ?? finiteNumber(m.count) ?? 0,
     hiddenByStatus: normalizeHiddenByStatus(m.hiddenByStatus),
+    // 0.18.1 R3：让位（被上限挡掉的 done）——让模型读到「被隐藏」而不是「被删除」。
+    evicted: Array.isArray(m.evicted)
+      ? m.evicted.slice(0, 8).map((entry) => ({
+        id: String((entry && entry.id) || ''),
+        key: String((entry && entry.key) || ''),
+        title: String((entry && entry.title) || ''),
+      }))
+      : [],
+    evictedTotal: finiteNumber(m.evictedTotal) ?? (Array.isArray(m.evicted) ? m.evicted.length : 0),
   }
 }
 
@@ -2808,6 +2829,10 @@ export async function apply(ctx, config) {
       if (typeof g.id !== 'string' || !g.id) g.id = newGoalId()
       if (typeof g.pausedReason !== 'string') g.pausedReason = ''
       if (!Number.isFinite(g.pausedAt) || g.pausedAt < 0) g.pausedAt = 0
+      // 0.18.1 R2：老 state 没有这三个诊断字段，读到即补默认（ANCHOR_VERSION 保持 1，只追加）。
+      if (!Number.isSafeInteger(g.preemptIgnored) || g.preemptIgnored < 0) g.preemptIgnored = 0
+      if (typeof g.lastIgnoredKind !== 'string') g.lastIgnoredKind = ''
+      if (!Number.isFinite(g.lastIgnoredAt) || g.lastIgnoredAt < 0) g.lastIgnoredAt = 0
     }
     // 0.18.0 R1：旧板首次读取即补 key（无独立迁移脚本）；改标题不改变身份。
     ensureItemKeys(state.items)
@@ -2885,6 +2910,8 @@ export async function apply(ctx, config) {
         total: budget.total, truncated: budget.truncated, unsupported, error,
         // 0.18.0 R2：可自证清单——listed/hiddenByStatus 之和恒等于 total - listed。
         listed: mirrorData.listed, hiddenByStatus: mirrorData.hiddenByStatus,
+        // 0.18.1 R3：被 cap 挡掉的 done 逐条留痕（让位 = 隐藏，不是删板）。
+        evicted: mirrorData.evicted, evictedTotal: mirrorData.evictedTotal,
       }
       void persist(sessionId)
       return !unsupported
@@ -3212,6 +3239,9 @@ export async function apply(ctx, config) {
             listed: m ? m.listed : 0,
             hidden: m ? Math.max(0, m.total - m.listed) : 0,
             hiddenByStatus: m ? m.hiddenByStatus : { doing: 0, blocked: 0, todo: 0, done: 0 },
+            // 0.18.1 R3：被让位的 done 明细（≤8 条）与总数；面板/观察块据此说「板内保留」。
+            evicted: m && Array.isArray(m.evicted) ? m.evicted : [],
+            evictedTotal: m ? Math.max(0, Math.trunc(Number(m.evictedTotal) || 0)) : 0,
           },
         }
       })(),
@@ -3707,6 +3737,10 @@ export async function apply(ctx, config) {
       currentRound: g.currentRound,
       pausedReason: g.pausedReason || '',
       pausedAt: g.pausedAt || 0,
+      // 0.18.1 R2：抢占诊断（被挡下的非用户消息），供 snapshot/面板排查「谁想暂停我」。
+      preemptIgnored: Number.isSafeInteger(g.preemptIgnored) ? g.preemptIgnored : 0,
+      lastIgnoredKind: typeof g.lastIgnoredKind === 'string' ? g.lastIgnoredKind : '',
+      lastIgnoredAt: Number.isFinite(g.lastIgnoredAt) ? g.lastIgnoredAt : 0,
       board: summary,
     }
   }
@@ -3873,6 +3907,10 @@ export async function apply(ctx, config) {
   }
 
   async function pauseGoal(sessionId, reason) {
+    // 0.18.1 R2：暂停原因收口——只有控制面与命令两条真实入口；抢占走独立分支，不经过这里。
+    if (!PAUSE_REASONS.has(reason)) {
+      throw new Error(`pauseGoal: 非法暂停来源 ${JSON.stringify(reason)}（只允许 control-plane | command）`)
+    }
     const state = ensureState(sessionId)
     if (state.goal.phase === 'idle') throw new Error('没有可暂停的目标')
     if (state.goal.phase !== 'active') throw new Error(`只有 active 目标可暂停（当前 ${goalPhaseLabel(state.goal.phase)}）`)
@@ -6121,6 +6159,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         lines.push(mirror.truncated
           ? `[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count}/${mirror.total} 条（超上限截断，仅镜像前 ${mirror.count} 项；官方条数少于板是截断所致，不得据此删板）`
           : `[todo 镜像] 已同步 rev=${state.revision} · ${mirror.count} 条`)
+        // 0.18.1 R3：让位项逐条报出——模型据此知道「板上还在，只是没进镜像」，不会去补删。
+        if (mirror.evictedTotal > 0) {
+          const names = mirror.evicted.map((entry) => entry.title || entry.key).filter(Boolean)
+          const more = mirror.evictedTotal > names.length ? ` 等 ${mirror.evictedTotal} 项` : ''
+          lines.push(`[镜像让位] ${mirror.evictedTotal} 项 done 未进镜像（板内保留，不是删除）：${names.join('、')}${more}`)
+        }
       }
     }
     if (!lean) {
@@ -6704,6 +6748,24 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       // F4：插件自身副作用消息（progress_update/observe 回声）不算用户抢占，否则每轮末
       // 「sync 一次进度板」会稳定把正在跑的目标打成 paused。真实用户消息仍走下面的抢占。
       if (src && src.producer === 'dsh-progress-union') return
+      // 0.18.1 R2：抢占白名单。只有用户消息可以暂停目标；后台任务完成（tool-jobs）、
+      // 指令注入（agent-instructions）、无 source 的未知消息一律只记诊断，不动 attempt / phase
+      // ——宁可少暂停，也不误伤正在长跑的目标。
+      const preemptKind = String((src && src.kind) || 'unknown')
+      const preemptProducer = String((src && src.producer) || '')
+      try {
+        const sid0 = String(agent.session?.id ?? agent.id)
+        if (!PREEMPT_SOURCE_KINDS.has(preemptKind)) {
+          const g0 = ensureState(sid0).goal
+          g0.preemptIgnored = (Number.isSafeInteger(g0.preemptIgnored) ? g0.preemptIgnored : 0) + 1
+          g0.lastIgnoredKind = preemptKind
+          g0.lastIgnoredAt = now()
+          void saveGoal(sid0)
+          return
+        }
+      } catch (_err) {
+        return // 状态读不到时宁可不动：暂停是有副作用的，诊断失败不该升级成抢占
+      }
       // 用户/他人的新消息 → 抢占：暂停目标，清 attempt（等用户下一次明确 resume 或继续）
       attempt.stale = true
       ds.attempt = undefined
@@ -6715,9 +6777,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           g.activation = 'disarmed'
           g.currentRound = 0
           // F5：抢占式暂停留痕——带上消息来源，事后能判断是真人还是别的插件。
-          const kind = String((src && src.kind) || 'unknown')
-          const producer = String((src && src.producer) || '')
-          g.pausedReason = `preempt:${kind}${producer ? '/' + producer : ''}`
+          g.pausedReason = `preempt:${preemptKind}${preemptProducer ? '/' + preemptProducer : ''}`
           g.pausedAt = now()
           void saveGoal(sid)
         }

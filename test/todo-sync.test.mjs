@@ -166,3 +166,43 @@ test('镜像在途窗口：镜像写入晚于官方 todo 事件时不出 [todo �
   assert.match(text, /对比：官方 todo 完成 0\/2 · 板完成 1\/2/, '算术对比行照旧')
   assert.doesNotMatch(text, /\[todo 漂移\]/, '镜像在途窗口内不得制造假漂移')
 })
+
+test('0.18.1 R3 回灌防护：板超镜像上限（66 项）→ prune 也 0 个 remove、板项数不变、3 连写不抖振', async () => {
+  const { todoItemsToBoardChanges } = await import('../index.js')
+  const { buildMirror } = await import('../mirror.js')
+  const items = []
+  for (let i = 0; i < 66; i += 1) {
+    items.push({
+      id: `p_${i}`,
+      key: `k_${i}`,
+      title: i === 0 ? '当前在做的任务' : `已完成任务-${i}`,
+      status: i === 0 ? 'doing' : 'done',
+      percent: i === 0 ? 40 : 100,
+      order: i,
+      updatedAt: i,
+    })
+  }
+  const state = { items }
+  const mirror = buildMirror(state, 50)
+  assert.equal(mirror.listed, 50)
+  assert.equal(mirror.hidden, 16)
+  assert.equal(mirror.evictedTotal, 16, '被 cap 挡掉的 done 应逐条计数')
+  // 截断的镜像回灌：即使调用方传 prune:true，也不得删掉任何一个缺席项。
+  const changes = todoItemsToBoardChanges(state, mirror.todos, { prune: true })
+  assert.equal(changes.filter((change) => change.remove === true).length, 0, '截断镜像不得产生 remove')
+  assert.equal(changes.filter((change) => change.title && !change.id).length, 0, '不得把镜像当成新任务')
+  // 板项数不变：套用回灌结果后仍是 66 项（无新增、无删除）
+  const after = new Map(state.items.map((item) => [item.id, { ...item }]))
+  for (const change of changes) {
+    if (change.remove) after.delete(change.id)
+    else if (after.has(change.id)) after.get(change.id).status = change.status
+    else after.set(`new_${change.title}`, { title: change.title, status: change.status })
+  }
+  assert.equal(after.size, 66)
+  // 确定性：同一批镜像连写 3 次，evicted 明细完全一致（不随 updatedAt 抖振）
+  const sig = () => JSON.stringify(buildMirror(state, 50).evicted)
+  const first = sig()
+  assert.equal(sig(), first)
+  assert.equal(sig(), first)
+  assert.equal(JSON.parse(first).length, 8)
+})

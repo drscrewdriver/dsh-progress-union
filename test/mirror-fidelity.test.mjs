@@ -32,9 +32,9 @@ test('parseMirrorContent：富串可逆，纯标题不臆造字段', () => {
   assert.deepEqual(parseMirrorContent('普通标题'), { title: '普通标题' })
 })
 
-test('selectMirrorItems：doing 全部入选（不被条数预算挤出），done 按 updatedAt 降序占剩余额度', () => {
+test('selectMirrorItems：doing 全部入选（不被条数预算挤出），done 按 order 升序占剩余额度并逐条报让位', () => {
   const items = []
-  for (let i = 0; i < 80; i += 1) items.push({ id: `d${i}`, title: `done-${i}`, status: 'done', percent: 100, order: i, updatedAt: i })
+  for (let i = 0; i < 80; i += 1) items.push({ id: `d${i}`, key: `k-d${i}`, title: `done-${i}`, status: 'done', percent: 100, order: i, updatedAt: i })
   for (let i = 0; i < 10; i += 1) items.push({ id: `t${i}`, title: `todo-${i}`, status: 'todo', percent: 0, order: 100 + i, updatedAt: 0 })
   for (let i = 0; i < 5; i += 1) items.push({ id: `b${i}`, title: `blocked-${i}`, status: 'blocked', percent: 0, order: 110 + i, updatedAt: 0 })
   for (let i = 0; i < 5; i += 1) items.push({ id: `p${i}`, title: `doing-${i}`, status: 'doing', percent: 10 * i, order: 120 + i, updatedAt: 0 })
@@ -45,9 +45,16 @@ test('selectMirrorItems：doing 全部入选（不被条数预算挤出），don
   assert.equal(selection.selected.filter((item) => item.status === 'todo').length, 10)
   const doneSelected = selection.selected.filter((item) => item.status === 'done')
   assert.equal(doneSelected.length, 30)
-  assert.equal(doneSelected[0].title, 'done-79')
+  // 0.18.1 R3：order 升序（确定性），不再按 updatedAt 降序
+  assert.equal(doneSelected[0].title, 'done-0')
+  assert.equal(doneSelected[29].title, 'done-29')
   assert.equal(selection.hiddenByStatus.done, 50)
   assert.equal(Object.values(selection.hiddenByStatus).reduce((a, b) => a + b, 0), selection.hidden)
+  // 让位逐条可指认：arrays 上限 8 条、总数 50、口径与 hiddenByStatus.done 一致
+  assert.equal(selection.evictedTotal, 50)
+  assert.equal(selection.evicted.length, 8)
+  assert.deepEqual(selection.evicted[0], { id: 'd30', key: 'k-d30', title: 'done-30' })
+  assert.equal(selection.selected.length + selection.hidden, selection.total)
 })
 
 test('buildMirror(f4a3, 50)：6 个 doing 全在镜像内、in_progress ≤1、报告和恒等于 total-listed', () => {
@@ -60,6 +67,9 @@ test('buildMirror(f4a3, 50)：6 个 doing 全在镜像内、in_progress ≤1、�
   assert.equal(built.hidden, 38)
   assert.equal(Object.values(built.hiddenByStatus).reduce((a, b) => a + b, 0), 38)
   assert.equal(built.hiddenByStatus.doing, 0)
+  // 0.18.1 R3：让位明细透传，条数口径与 hiddenByStatus.done 一致
+  assert.equal(built.evictedTotal, built.hiddenByStatus.done)
+  assert.equal(built.evicted.length, Math.min(8, built.hiddenByStatus.done))
 })
 
 test('回灌（todoItemsToBoardChanges）：富镜像串不产生新增项，doing 不被降级', async () => {
@@ -99,6 +109,12 @@ test('快照 mirrorReport：listed/hidden/hiddenByStatus 一致（写入后 200m
   assert.equal(report.listed, 50)
   assert.equal(report.hidden, 10)
   assert.equal(Object.values(report.hiddenByStatus).reduce((a, b) => a + b, 0), 10)
+  assert.equal(report.listed + report.hidden, 60)
+  // 0.18.1 R3：让位明细进快照（被 cap 挡掉的 done 逐条可指认，板内保留）
+  assert.equal(report.evictedTotal, report.hiddenByStatus.done)
+  assert.equal(report.evictedTotal, 10)
+  assert.equal(report.evicted.length, 8)
+  assert.ok(report.evicted.every((entry) => entry.title && entry.id), '每条让位必须带 id 与标题')
   const written = harness.appends.filter((w) => w.type === 'todo/write').pop()
   assert.equal(report.listed, written.data.todos.length)
 })

@@ -3,6 +3,19 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 未发布（0.18.1）
+
+- 修复（越权暂停）：只有 `source.kind === 'user'` 的用户消息可以抢占并暂停 progress-goal；
+  后台任务完成（`tool-jobs`）、指令注入（`agent-instructions`）、无 source 的未知消息一律不再把
+  `goal.phase` 打成 `paused`，只累加诊断 `goal.preemptIgnored / lastIgnoredKind / lastIgnoredAt`
+  （在 `snapshot.goal` 可见，不进模型上下文）。`pauseGoal` 另收口暂停归因，只接受
+  `control-plane` | `command` 两条真实入口。
+- 修复（镜像让位）：板项超过 `todo.maxMirrorItems` 时，被上限挡掉的 done 只隐藏、绝不删板，
+  且逐条可指认——`snapshot.mirrorReport.evicted`（≤8 条 `{id,key,title}`）/ `evictedTotal`、
+  面板镜像行「让位 N：标题…（板内保留）」、观察块 `[镜像让位]` 三面同口径
+  （`evictedTotal === hiddenByStatus.done`）。done 选片排序由 `updatedAt` 降序改为 `order`
+  升序（不再随无关写板抖振）；回灌侧加硬防护：镜像不完整时即使 `prune:true` 也不产生 remove。
+
 ## 0.18.0 (2026-12-15)
 
 **0.18.0 正式版（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**

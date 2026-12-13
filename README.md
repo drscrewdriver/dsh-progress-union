@@ -363,6 +363,8 @@ npm run verify:live   # 现场验收：读宿主实际落盘的会话记录，�
 - 用 `todoMirror` 里**有没有 `total`/`truncated` 字段**判定宿主进程跑的是新版还是旧代码——
   rc.4 之前只有 `{hash, at, count, unsupported}`，所以这是版本判定的机器证据，不靠人口头确认；
 - 核对 `count === min(板项数, maxMirrorItems)`；
+- 板项超过上限时，被让位的 done **只隐藏不删板**：`mirrorReport.evicted`（≤8 条明细）+ `evictedTotal`
+  与 `hiddenByStatus.done` 同口径，面板镜像行、观察块 `[镜像让位]` 都写「板内保留，不是删除」；
 - 退出码即结论：`0` 通过，`1` 不通过（旧版形态 / 条数不符 / 无 `--min-items` 足量样本，默认 20）。
 
 ```bash
@@ -510,5 +512,5 @@ headless 档缺该 provider 适配器、农场格宿主没有 agent 会话——
 | ops.tidy.everyMs | 120000 | 后台整理扫描节流（0 = 每次观察者渲染都算一遍，测试用）。 |
 | ops.thinkingEffort | 空串 | 思考强度：空/off/low/medium/high；空表示不带推理字段，回执给 effort 与 reasoning。 |
 | assistant.allowRemove | false | 自动改板是否允许删除。关着时 observer 助手的 remove 一律丢弃并报 dropped-removes:N。 |
-| todo.maxMirrorItems | 0 | 官方 todo 镜像条数上限；0 = 跟随单次改动上限 50。超出部分在 snapshot.mirrorReport 里报，不是删板依据。 |
+| todo.maxMirrorItems | 0 | 官方 todo 镜像条数上限；0 = 跟随单次改动上限 50。超出部分的 done **只隐藏、不删板**（让位），逐条明细在 snapshot.mirrorReport.evicted / evictedTotal 里报，面板与观察块同口径；不是删板依据。 |
 | ARCHIVE_KEEP_VERSIONS / ARCHIVE_KEEP_DAYS | 30 / 7 | 归档保留（常量，不是配置）：7 天内全留，超期只留 head 与 head-1。 |
