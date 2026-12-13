@@ -1748,6 +1748,23 @@ function hashTodos(todos) {
  * limit = 调用方配置上限（0 = MIRROR_MAX_ITEMS），再与板项数取 min；
  * truncated=true 表示板项数超过 limit（多余项不进官方 todo，必须显式上报）。
  */
+// 0.18.0 R2：写板收据用的板指纹（只看身份/标题/状态/百分比，含 order 排序）。
+// 同一块板反复写同样内容 → 同值，方便调用方判断「这次写到底改变了什么」。
+function boardDigest(items) {
+  const stable = JSON.stringify((Array.isArray(items) ? items : [])
+    .slice()
+    .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
+    .map((item) => [String(item.id || ''), String(item.key || ''), String(item.title || ''), String(item.status || ''), Math.trunc(Number(item.percent) || 0)]))
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < stable.length; i += 1) {
+    const c = stable.charCodeAt(i)
+    h1 = Math.imul(h1 ^ c, 16777619) >>> 0
+    h2 = Math.imul(h2 + c + i, 2246822519) >>> 0
+  }
+  return h1.toString(36) + h2.toString(36)
+}
+
 function mirrorBudget(state, cfgRef) {
   const total = Array.isArray(state && state.items) ? state.items.length : 0
   const configured = Math.trunc(Number(cfgRef && cfgRef.todo && cfgRef.todo.maxMirrorItems) || 0)
@@ -3072,7 +3089,9 @@ export async function apply(ctx, config) {
 
   function applyOneChange(state, change, origin, at, records, warnings) {
     if (!isObject(change)) throw new Error('changes 的每一项必须是对象')
-    const remove = change.remove === true
+    // 0.18.0 R2：删除有两种方言。schema 早就写着「kind:remove 与 remove:true 等价」，
+    // 实现却只认 remove:true——传 kind:'remove' 会掉进编辑分支，字段全空 → 静默 noop。
+    const remove = change.remove === true || (typeof change.kind === 'string' && change.kind.trim() === 'remove')
     const found = findItem(state, change)
     if (found.item === null) {
       const wanted = normalizeIdentityTitle(change.title || change.key || change.id)
@@ -3246,6 +3265,20 @@ export async function apply(ctx, config) {
     const at = now()
     for (const change of changes) applyOneChange(working, change, origin, at, records, warnings)
 
+    // 0.18.0 R2：零改动不能静默成功。典型事故：把删除写成 remove:false / kind 拼错 /
+    // 只传 id 不传字段——模型以为写进去了，板一个字没动，下一步继续按旧状态推理。
+    // changes=[] 是「确认已看板」，不算零改动，不给这条 warning。
+    const effectState = records.length > 0 ? 'applied' : 'noop'
+    if (changes.length > 0 && records.length === 0) {
+      warnings.push('没有字段变化；删除请传 remove:true（或 kind:"remove"）')
+    }
+    const verified = { added: 0, edited: 0, removed: 0 }
+    for (const record of records) {
+      if (record.kind === 'add') verified.added += 1
+      else if (record.kind === 'edit') verified.edited += 1
+      else if (record.kind === 'remove') verified.removed += 1
+    }
+
     let revisionChanged = false
     let notice = 'none'
     if (records.length > 0) {
@@ -3313,7 +3346,18 @@ export async function apply(ctx, config) {
         fields: record.fields.map((field) => field.field),
       }
     })
-    return { snapshot: publicSnapshot(working), changed: changed.filter(Boolean), warnings, notified: notice === 'sent', noticeMerged: notice === 'merged', goalReopened }
+    return {
+      snapshot: publicSnapshot(working),
+      changed: changed.filter(Boolean),
+      warnings,
+      notified: notice === 'sent',
+      noticeMerged: notice === 'merged',
+      goalReopened,
+      // 0.18.0 R2：写板收据。effectState 区分「真的写了」与「什么都没变」，
+      // verified 是计数 + 板指纹，调用方不必自己 diff 快照就能自证结果。
+      effectState,
+      verified: { ...verified, boardDigest: boardDigest(working.items) },
+    }
   }
 
   // ==========================================================================
@@ -7405,7 +7449,16 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 expectedRevision: body.expectedRevision,
                 ackUserRevision: undefined,
               })
-              sendJson(res, 200, { ok: true, ...result.snapshot, changed: result.changed, notified: result.notified === true, noticeMerged: result.noticeMerged === true })
+              sendJson(res, 200, {
+                ok: true,
+                ...result.snapshot,
+                changed: result.changed,
+                // 0.18.0 R2：写板收据（侧栏/HTTP 调用方同样能自证这次写没写进东西）。
+                effectState: result.effectState,
+                verified: result.verified,
+                notified: result.notified === true,
+                noticeMerged: result.noticeMerged === true,
+              })
             } catch (error) {
               const status = error && error.statusCode ? error.statusCode : 400
               sendJson(res, status, {
@@ -7554,6 +7607,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               summary: { type: 'object', additionalProperties: true },
               changed: { type: 'array', items: { type: 'object', additionalProperties: true } },
               warnings: { type: 'array', items: { type: 'string' } },
+              // 0.18.0 R2：写板收据（applied|noop + {added,edited,removed,boardDigest}）。
+              effectState: { type: 'string' },
+              verified: { type: 'object', additionalProperties: true },
               // 0.12.0：完成度自检与 goal 回退回声（均可缺省）。
               completion: { type: 'object', additionalProperties: true },
               goalReopened: { type: 'boolean' },
@@ -7591,6 +7647,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
             agentSeenRevision: result.snapshot.agentSeenRevision,
             summary: result.snapshot.summary,
             changed: result.changed,
+            // 0.18.0 R2：写板收据——零改动会被点出来，模型不用靠快照 diff 猜。
+            effectState: result.effectState,
+            verified: result.verified,
             // PTC 通道绕过 schema，坏词表/坏字段在这里回声，模型下一轮能自己修。
             warnings: result.warnings,
             // P0：必须恒为布尔。`x === true || undefined` 在 false 分支产出
