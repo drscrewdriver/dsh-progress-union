@@ -240,3 +240,69 @@ test('归档：整理批次落 reason:tidy 并带 batchId', async () => {
   assert.equal(entry.reason, 'tidy')
   assert.equal(entry.tidy.batchId, tidy.json.undoBatchId)
 })
+
+function observerTick(harness) {
+  const fn = harness.contexts.get('progress-union-observer')
+  assert.ok(fn, 'progress-union-observer 上下文必须注册')
+  return fn()
+}
+
+const settle = async () => {
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('后台自动整理 auto=false：只存 pendingTidy，板一个字不动', async () => {
+  const items = Array.from({ length: 8 }, (_, i) => mkItem('C2-1 镜像预算改状态优先', { order: i, updatedAt: i + 1 }))
+  const harness = await booted({
+    seed: seeded(items),
+    config: { ops: { enabled: false, tidy: { auto: false, everyMs: 0 } } },
+  })
+  observerTick(harness)
+  await settle()
+
+  const snap = await snapshot(harness)
+  assert.equal(snap.items.length, 8, 'auto=false 不得改板')
+  assert.equal(snap.revision, 7)
+  assert.equal(snap.tidy.pending, true)
+  assert.equal(snap.tidy.pendingCount, 7)
+  assert.equal(snap.tidy.undoable, 0, '没落盘就没有可撤销批次')
+})
+
+test('后台自动整理 auto=true：落盘且回执可撤销（batchId 在快照里）', async () => {
+  const items = Array.from({ length: 8 }, (_, i) => mkItem('C2-1 镜像预算改状态优先', { order: i, updatedAt: i + 1 }))
+  const harness = await booted({
+    seed: seeded(items),
+    config: { ops: { enabled: false, tidy: { auto: true, everyMs: 0 } } },
+  })
+  observerTick(harness)
+  await settle()
+
+  const snap = await snapshot(harness)
+  assert.equal(snap.items.length, 1)
+  assert.equal(snap.revision, 8)
+  assert.equal(snap.tidy.pending, false)
+  assert.equal(snap.tidy.undoable, 1)
+  assert.ok(snap.tidy.lastBatchId, '自动整理也必须留在撤销环里')
+
+  const res = await undo(harness, snap.tidy.lastBatchId)
+  assert.equal(res.json.ok, true)
+  assert.equal(res.json.undone, 7)
+  assert.equal((await snapshot(harness)).items.length, 8)
+})
+
+test('用户手改优先：updatedBy=user 的项在 tidy 前后一字不动', async () => {
+  const before = mkItem('C2-1 镜像预算改状态优先', { order: 0, updatedBy: 'agent', updatedAt: 5 })
+  const userItem = mkItem('C2-1 镜像预算改状态优先', { order: 1, updatedBy: 'user', updatedAt: 9, percent: 40, current: '用户自己写的' })
+  const harness = await booted({ seed: seeded([before, userItem]) })
+  const snapshotBefore = (await snapshot(harness)).items.find((item) => item.id === userItem.id)
+
+  const res = await ops(harness, { op: 'tidy' })
+  assert.equal(res.json.ok, true)
+  // 同标题但重复项是用户手改过的那条 → 跳过，而不是覆盖
+  assert.equal(res.json.ops, 0)
+  assert.equal(res.json.skipped[0].reason, 'user-edited')
+
+  const snapshotAfter = (await snapshot(harness)).items.find((item) => item.id === userItem.id)
+  assert.deepEqual(snapshotAfter, snapshotBefore, '用户手改项必须逐字段不变')
+})

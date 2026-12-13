@@ -198,6 +198,12 @@ export const Config = z.object({
     routeModel: z.string().default('').volatile(),
     // 本地优先：只把按名字判定的本地候选排到链首，不参与裁决、不删条目。
     preferLocal: z.boolean().default(true).volatile(),
+    // 0.18.0 R3（Phase 5）：后台自动整理。auto=false 时只把建议存进 pendingTidy 供面板一键应用；
+    // everyMs 是扫描节流（0 表示每次观察者渲染都算一遍，测试用）。
+    tidy: z.object({
+      auto: z.boolean().default(false).volatile(),
+      everyMs: z.number().default(120000).volatile(),
+    }).default({}),
     // 有序降级链（每条各享全额 timeoutMs；与主路由同 provider+model 的条目剔除）。
     // v0.8.1：改叶级 volatile，让设置面的路由链编辑器能直接增删排序并即时落盘。
     // 宿主成文规则（vendor/schemastery/src/index.ts:481-496）：数组可以作为 volatile
@@ -2370,7 +2376,7 @@ const DEFAULT_CONFIG = {
   notifyMajorChanges: true,
   // v0.7.0 R3：侧边栏 LLM 任务操作块。enabled=false 时 providers 面报 disabled、
   //   POST /ops 直接 403，客户端整块收起（不依赖 assistant 是否已配）。
-  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [] },
+  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [], tidy: { auto: false, everyMs: 120000 } },
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -2521,6 +2527,19 @@ export async function apply(ctx, config) {
   Object.defineProperty(cfg, 'download', { get: flatSection('download', DEFAULT_CONFIG.download), configurable: true, enumerable: true })
   Object.defineProperty(cfg, 'toolGloss', { get: flatSection('toolGloss', DEFAULT_CONFIG.toolGloss), configurable: true, enumerable: true })
   Object.defineProperty(cfg, 'ops', { get: flatSection('ops', DEFAULT_CONFIG.ops), configurable: true, enumerable: true })
+  // 0.18.0 R3：ops.tidy 是嵌套节，flatSection 只解一层；这里按叶子解包，设置页改完即时生效。
+  function opsTidyNow() {
+    const base = DEFAULT_CONFIG.ops.tidy
+    const raw = config && typeof config === 'object' ? config.ops : undefined
+    const inner = unwrapLive(raw)
+    const tidy = isObject(inner) ? unwrapLive(inner.tidy) : undefined
+    if (!isObject(tidy)) return { ...base }
+    const everyRaw = unwrapLive(tidy.everyMs)
+    return {
+      auto: unwrapLive(tidy.auto) === true,
+      everyMs: everyRaw === undefined ? base.everyMs : Math.max(0, Number(everyRaw) || 0),
+    }
+  }
   // 0.13.0：停滞阈值逐叶子解包（设置页改完立即生效）。
   for (const key of ['staleMs', 'idleEndMs', 'fileStaleMs']) {
     const raw = config && typeof config === 'object' ? config[key] : undefined
@@ -3063,6 +3082,20 @@ export async function apply(ctx, config) {
             hidden: m ? Math.max(0, m.total - m.listed) : 0,
             hiddenByStatus: m ? m.hiddenByStatus : { doing: 0, blocked: 0, todo: 0, done: 0 },
           },
+        }
+      })(),
+      // 0.18.0 R3：整理建议回声（pending 时面板给「整理 N 项」按钮；applied 后由 tidyLog 支撑撤销）
+      tidy: (() => {
+        const pending = isObject(state.pendingTidy) ? state.pendingTidy : null
+        const log = Array.isArray(state.tidyLog) ? state.tidyLog : []
+        const last = log.length ? log[log.length - 1] : null
+        return {
+          auto: opsTidyNow().auto === true,
+          pending: Boolean(pending),
+          pendingCount: pending && Array.isArray(pending.ops) ? pending.ops.length : 0,
+          pendingAt: pending ? Math.trunc(Number(pending.at) || 0) : 0,
+          lastBatchId: last ? String(last.batchId || '') : '',
+          undoable: log.length,
         }
       })(),
       // /progress-goal 迷你目标域回声
@@ -5772,9 +5805,67 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
    * 档位翻转）。lean 下把 synced 从大块缓存键里摘掉，档位翻转不再重发大块；滞后
    * 催办拆成独立的小 context section（order 63），只重发那十几字。full 模式行为不变。
    */
+  // 0.18.0 R3（Phase 5）：后台自动整理。只有一个入口、一个节流、两条出路：
+  //   auto=true  → 走 applyChanges(origin:tidy) 落盘，回执即撤销 batchId；
+  //   auto=false → 只把建议写进 state.pendingTidy，等用户/面板一键应用（不偷偷改板）。
+  const autoTidyAt = new Map()
+  function maybeAutoTidy(sid) {
+    const state = states.get(sid)
+    if (!state || state.enabled !== true || state.items.length === 0) return null
+    const tidyCfg = opsTidyNow()
+    const everyMs = tidyCfg.everyMs === undefined ? 120000 : Math.max(0, Number(tidyCfg.everyMs) || 0)
+    const at = now()
+    const prev = autoTidyAt.get(sid)
+    if (prev !== undefined && at - prev < everyMs) return null
+    autoTidyAt.set(sid, at)
+    const pending = isObject(state.pendingTidy) ? state.pendingTidy : null
+    // 同一 revision 上算出来的建议不重复存（pendingTidy 已经代表「这个板版本的整理建议」）。
+    if (pending && Number(pending.revision) === state.revision) return pending
+    const plan = scanPlan(sid)
+    const planTasks = []
+    if (plan) for (const phase of plan.phases) for (const task of (phase.tasks || [])) planTasks.push(task)
+    const planned = planTidy(state.items, { planTasks, maxOps: MAX_TIDY_OPS })
+    const check = validateTidy(planned.ops, state.items, { maxOps: MAX_TIDY_OPS })
+    if (!check.ok || planned.ops.length === 0) {
+      if (pending) {
+        state.pendingTidy = null
+        void persist(sid)
+      }
+      return null
+    }
+    if (tidyCfg.auto !== true) {
+      state.pendingTidy = {
+        at,
+        revision: state.revision,
+        ops: planned.ops,
+        stats: planned.stats,
+        skipped: planned.skipped.slice(0, 20),
+      }
+      void persist(sid)
+      return state.pendingTidy
+    }
+    const changes = planned.ops.map((entry) => {
+      if (entry.kind === 'add') return { title: String(entry.title || ''), key: String(entry.key || ''), status: 'todo' }
+      if (entry.kind === 'remove') return { id: String(entry.id || ''), remove: true }
+      return { id: String(entry.id || ''), status: 'done', percent: 100 }
+    })
+    state.pendingTidy = null
+    void applyChanges({ sessionId: sid, changes, origin: 'tidy' }).catch((error) => {
+      // 自动整理失败不许静默：错误落进会话记录，面板/排障能看到。
+      const cur = states.get(sid)
+      if (cur) {
+        cur.tidyError = `自动整理失败：${error instanceof Error ? error.message : String(error)}`
+        void persist(sid)
+      }
+    })
+    return null
+  }
+
   function observerContext(sid) {
     if (!cfg.observer.enabled || !isEnabled(sid) || !boardHasWork(sid)) return ''
     const state = states.get(sid)
+    // 0.18.0 R3（Phase 5）：后台确定性整理（节流，零 LLM）。auto 时直接落盘；否则只存建议。
+    maybeAutoTidy(sid)
     const o = obsOf(sid)
     const at = now()
     const late = modelIsLate(sid, at)
