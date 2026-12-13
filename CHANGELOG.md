@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- 设置卡新增「思考强度」下拉（空/off/low/medium/high），写 `ops.thinkingEffort`（zh/en）。
+
 - 自动改板默认禁删：新增 `assistant.allowRemove`（默认 false），observer 助手的 remove 一律丢弃并在观察块报 `dropped-removes:N`。
 
 - ops 回执：思考区折叠（reasoning 优先）、删除拦截单独成行、误删批次给「撤销本次改动」按钮（zh/en）。

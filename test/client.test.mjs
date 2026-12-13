@@ -627,3 +627,18 @@ test('ops 回执（R4）：思考可折叠、删除拦截单独成行、本次�
     assert.equal(hits.length, 2, k + ' 必须在 zh/en 各出现一次（实得 ' + hits.length + '）')
   }
 })
+
+
+// ── 0.18.0 R4：设置卡「思考强度」下拉 ──────────────────────────────────────
+test('R4：设置卡给「思考强度」下拉，值写 ops.thinkingEffort（空=跟随宿主）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /segmentInput\('ops', ops, 'thinkingEffort', ''/, '下拉必须落在 ops 组，写 thinkingEffort')
+  for (const opt of ['off', 'low', 'medium', 'high']) {
+    assert.match(src, new RegExp("\\['" + opt + "', '" + opt + "'\\]"), '缺选项 ' + opt)
+  }
+  assert.match(src, /\['', t\('setOpsEffortDefault'\)\]/, '空值 = 跟随宿主默认')
+  for (const k of ['setOpsEffort', 'setOpsEffortHint', 'setOpsEffortDefault']) {
+    const hits = src.match(new RegExp('\\n\\s+' + k + ": '[^']+',", 'g')) || []
+    assert.equal(hits.length, 2, k + ' 必须在 zh/en 各出现一次（实得 ' + hits.length + '）')
+  }
+})
