@@ -36,6 +36,33 @@ if (typeof version !== "string" || version === "") {
   process.exit(2);
 }
 
+// 双清单一致（0.14.0 起）：dsh.plugin.json 的 version 也是产物面 —— 宿主安装/展示读它，
+// 与 package.json 漂移就是「装的号和发的号不同」。--check 退码 1；写入模式把它改回真源值。
+const pluginPath = join(ROOT, "dsh.plugin.json");
+let pluginRaw = null;
+let pluginVersion = null;
+if (existsSync(pluginPath)) {
+  pluginRaw = readFileSync(pluginPath, "utf8");
+  try {
+    pluginVersion = JSON.parse(pluginRaw).version;
+  } catch (error) {
+    console.error("star-version: dsh.plugin.json is not valid JSON: " + (error && error.message));
+    process.exit(2);
+  }
+  if (typeof pluginVersion !== "string" || pluginVersion === "") {
+    console.error("star-version: dsh.plugin.json has no version");
+    process.exit(2);
+  }
+}
+const pluginDrift = pluginVersion !== null && pluginVersion !== version;
+// 只改 version 字面量，保留原文件的缩进与键序（不 JSON.stringify 重排，避免无关 diff）。
+function writePluginVersion() {
+  const next = pluginRaw.replace(/("version"\s*:\s*")([^"]*)(")/, (m, head, _old, tail) => head + version + tail);
+  if (next === pluginRaw) return false;
+  writeFileSync(pluginPath, next, "utf8");
+  return true;
+}
+
 const files = [];
 (function walk(dir, depth) {
   if (depth > 6) return;
@@ -65,13 +92,24 @@ for (const p of files) {
 }
 
 if (CHECK) {
-  if (stale.length) {
-    for (const [p, old] of stale) console.error("star-version: " + rel(p) + " has " + old + ", package.json has " + version);
-    console.error("star-version: " + stale.length + " stale literal(s) in " + ROOT);
+  let bad = stale.length;
+  for (const [p, old] of stale) console.error("star-version: " + rel(p) + " has " + old + ", package.json has " + version);
+  if (pluginDrift) {
+    bad += 1;
+    console.error("star-version: " + rel(pluginPath) + " has " + pluginVersion + ", package.json has " + version);
+  }
+  if (bad) {
+    console.error("star-version: " + bad + " stale version source(s) in " + ROOT);
     process.exit(1);
   }
-  console.log("star-version: ok " + version + " (" + rel(pkgPath) + ")");
+  const sources = [rel(pkgPath)].concat(pluginVersion !== null ? [rel(pluginPath)] : []).join(", ");
+  console.log("star-version: ok " + version + " (" + sources + ")");
 } else {
   for (const [p, old] of stale) console.log("star-version: " + rel(p) + " " + old + " -> " + version);
-  console.log("star-version: " + (stale.length ? stale.length + " file(s) updated" : "already in sync") + " (" + version + ")");
+  if (pluginDrift) {
+    writePluginVersion();
+    console.log("star-version: " + rel(pluginPath) + " " + pluginVersion + " -> " + version);
+  }
+  const touched = stale.length + (pluginDrift ? 1 : 0);
+  console.log("star-version: " + (touched ? touched + " file(s) updated" : "already in sync") + " (" + version + ")");
 }

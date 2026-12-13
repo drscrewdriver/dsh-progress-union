@@ -2,6 +2,24 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.14.0-rc.1 (2026-12-13)
+
+**feat(settings)：star 行进主设置分节与 bundle 详情页配置卡——同一个挂载点、同一套收敛键。**
+
+- `ProgressUnionSettings` 返回树在 `.dsu-actions` 之后追加 `key: 'dsh-star-settings'` 挂载节点，
+  `ref` 与右侧面板（`dsh-star-panel`）逐字同构：`!n.firstChild` 幂等守卫 + `window.__StarPanel.mount()`。
+  该组件同时被 `settings.section` 与 `plugins.bundle.config` 两个座位注册，所以一处插入两处生效，
+  没有第二套实现、也没有第二个收敛键（`dsh.star.progress-union.v4.supported` 三面共用）。
+- 新增断言：`test/settings.test.mjs` 三条（挂载点存在 / ref 幂等且无 `__StarPanel` 时静默跳过 / bundle 卡同一节点）、
+  `test/star-panel.test.mjs` 两条（收敛态只留仓库链接 + 💬 issue 胶囊、单份内联实现守卫）。
+  红绿对照：把挂载点 key 改名 → settings 3 红；把 `K_V4` 键名改一处 → star-panel 4 红；恢复后各自回绿。
+- **版本单源加固**：`scripts/star-version.mjs` 新增 `dsh.plugin.json` 一致性——`--check` 不一致时
+  打印两侧值并退码 1，写入模式把它一并改回真源值（只改 version 字面量，保留缩进与键序）。
+  新增 `test/version-single-source.test.mjs` 5 条（一致 / 漂移 / 写入修复 / 无清单兼容 / 本仓现状）；
+  红绿：删掉 `pluginDrift` 分支 → 2 红。
+- 面板代际回到 **v1**（阶梯第一步的有意形态回退，v1 正式版之后逐代升到 v2 / v3 / v4）。
+- 全量 `npm test`：421 tests / 421 pass / 0 fail；`node scripts/star-version.mjs --check` 退码 0。
+
 ## 0.13.0 (2026-12-12)
 
 **0.13.0 正式版：镜像全量、非破坏裁决、写失败如实上报、收段阶梯、轮提示聚焦、暂停留痕、现场验收脚本化。**

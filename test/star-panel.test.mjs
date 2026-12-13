@@ -177,5 +177,32 @@ if (GEN === 'v4') {
     assert.equal(mount.className, 'dsh-star-foot-collapsed', 'v4 收敛态')
     assert.equal(find(mount, (e) => e.className === 'dsh-star-btn dsh-star-support').length, 0, '收敛后无按钮')
   })
+  // task_4：收敛键共用（progress-union-settings-star-and-ladder）。设置页与右侧面板挂的是
+  // 同一份 __StarPanel，所以这里钉住「同一 localStorage 键 → 收敛态只留仓库链接 + 💬」。
+  // 红绿：把块内 K_V4 的键名改成 ...v4.supportedX，下列用例即红。
+  test('v4：收敛态只留仓库链接 + 💬 胶囊，无 ⭐、无问句（设置页与右侧面板共用同一收敛键）', () => {
+    const { mount } = runPanel('zh', { [K4]: '1' })
+    const text = (function walk(el) {
+      let out = el.textContent || ''
+      for (const c of el.children || []) out += '|' + walk(c)
+      return out
+    })(mount)
+    assert.equal(mount.className, 'dsh-star-foot-collapsed', 'v4 收敛态')
+    assert.ok(find(mount, (e) => e.tagName === 'a' && /github\.com/.test(e.href || '')).length >= 1, '收敛态仍有仓库链接')
+    assert.equal(find(mount, (e) => (e.textContent || '').includes('💬')).length, 1, '收敛态保留唯一 💬 胶囊')
+    assert.ok(!text.includes('⭐'), '收敛态不得再有 ⭐：' + text)
+    assert.doesNotMatch(text, /[?？]/, '收敛态不得再有问句：' + text)
+    assert.equal(find(mount, (e) => e.className === 'dsh-star-ask').length, 0, '收敛态不得再有问题话术')
+  })
 }
+
+// task_4：单一实现守卫 —— 设置卡（两座位）与右侧面板必须挂同一份 inline star 块，
+// 不允许另写一套 star 实现 / 另起一个收敛键。
+test('收敛键单一实现：client.js 只有一份 inline star 块，设置卡与右侧面板都挂 window.__StarPanel', () => {
+  assert.equal((src.match(/__STAR_INLINE_BEGIN__/g) || []).length, 1, '只允许一份内联 star 实现')
+  assert.equal((src.match(/function lsGet\(k\)/g) || []).length, 1, '键读取只允许一份 lsGet 实现')
+  assert.equal((src.match(/function lsSet\(k\)/g) || []).length, 1, '键写入只允许一份 lsSet 实现')
+  assert.equal((src.match(/key: 'dsh-star-settings'[\s\S]{0,240}?window\.__StarPanel\.mount\(\)/g) || []).length, 1, '设置卡挂载点复用 window.__StarPanel.mount()')
+  assert.equal((src.match(/key: 'dsh-star-panel'[\s\S]{0,240}?window\.__StarPanel\.mount\(\)/g) || []).length, 1, '右侧面板挂载点同样复用 __StarPanel.mount()')
+})
 

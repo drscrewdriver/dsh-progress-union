@@ -23,8 +23,8 @@ window.__ModuleLoader__.load({
 (function () {
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
-  var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.13.0"; /* ladder:ver */
+  var STAR_GEN = "v1"; /* ladder:gen */
+  var STAR_VERSION = "0.14.0-rc.1"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -3566,6 +3566,11 @@ window.__ModuleLoader__.load({
           h('span', { className: 'dsu-hint dsu-spacer' }, hasDirty ? t('setDirty') : ''),
           status ? h('span', { className: 'dsu-hint' }, status) : null,
         ),
+        // star 快车道行（内联手写，_tools/star-row 阶梯；改本段无效，回 gens/inline.star-panel.js 真源）
+        h('div', {
+          key: 'dsh-star-settings',
+          ref: (n) => { if (n && !n.firstChild && window.__StarPanel) n.appendChild(window.__StarPanel.mount()) },
+        }),
       )
     }
     function ProgressSidePanel(props) {

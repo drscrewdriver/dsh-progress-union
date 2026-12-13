@@ -472,6 +472,10 @@ headless 档缺该 provider 适配器、农场格宿主没有 agent 会话——
 
 两个已经踩实的坑：**一** 叶路径只写用户真正动过的字段，顺便避免了旧写法的隐患——`assistant.apiKey` 是 `role('secret')`，快照里只有脱敏值，整对象铺回一旦成功就是用脱敏串盖掉真密钥；**二** 从 profile 的 `cordis.patch.yml` 手工覆盖时，条目 `id` 必须是插件自身 `insert:` 里的 **entry id**（本插件 = `progress-union`），写成包名或 `dsh-external/<包名>` 会整段静默不下发（不报错，只是配置始终是默认值）；且同层覆盖**按顶层键整体替换、不深合并**。
 
+## 设置页 / bundle 卡尾的 star 行（v0.14.0）
+
+内联 star 面板（`window.__StarPanel`）此前只挂在右侧进度面板底部；v0.14.0 起同一个挂载点也进**主设置分节**（`settings.section`）与**插件详情页配置卡**（`plugins.bundle.config`）——两个座位共用 `ProgressUnionSettings`，一处插入即覆盖两处，没有第二套实现、也没有第二个收敛键。收敛键仍是 `dsh.star.progress-union.v4.supported`：在任一面点过「我已支持」，三面同时收敛成「仓库地址 + 💬 issue」（`test/star-panel.test.mjs` 与 `test/settings.test.mjs` 各钉一半）。版本侧同步加固：`scripts/star-version.mjs --check` 现在同时校验 `dsh.plugin.json` 与 `package.json` 同版本，双清单漂移即退码 1；`prepack` 已接线，日常 `npm pack` / `npm publish` 都会先派生再校验。
+
 ## 重大变更落输入队列（v0.7.0）
 
 用户在面板直接改板（或经侧边栏 LLM 操作改板）导致**结构性**变化（add / remove / `order`）时，插件把这件事递到模型的收件队列，而不是等下一次审查才发现板变了：

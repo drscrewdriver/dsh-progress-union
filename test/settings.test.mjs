@@ -580,7 +580,9 @@ function createRuntime(options = {}) {
     dicts,
     writes,
     fetchCalls,
+    window: windowStub,
     mount: (props) => mount(seats.get('settings.section'), props || {}),
+    mountSeat: (seat, props) => mount(seats.get(seat), props || {}),
   }
 }
 
@@ -761,4 +763,51 @@ test('0.12.0：辅助链文案 zh/en 成对且非空', () => {
     assert.ok(String(zh[key]).trim() !== '' && String(en[key]).trim() !== '', `${key} 不能是空串`)
   }
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort(), 'zh/en 键集必须一致')
+})
+
+/* progress-union-settings-star-and-ladder task_3：设置卡 star 挂载点。
+ * 挂载点必须是 `key: 'dsh-star-settings'` 的宿主节点（不是文本），ref 幂等；
+ * 删掉 client.js 里那 5 行挂载节点 → 本组用例必红。 */
+test('R1/R2：设置卡返回树含 dsh-star-settings 挂载点', async () => {
+  const runtime = createRuntime({ value: configValue(), fetch: catalogOk })
+  const ui = runtime.mount({})
+  await tick()
+  const nodes = ui.find((node) => node.props && node.props.key === 'dsh-star-settings')
+  assert.equal(nodes.length, 1, '设置卡必须渲染唯一的 dsh-star-settings 挂载点')
+  assert.equal(nodes[0].tag, 'div', '挂载点应是 div 容器')
+  assert.equal(typeof nodes[0].props.ref, 'function', '挂载点必须用 ref 挂载（本仓无 react 依赖）')
+})
+
+test('R2：dsh-star-settings 的 ref 把 star 面板挂进容器，且重复调用幂等', async () => {
+  const runtime = createRuntime({ value: configValue(), fetch: catalogOk })
+  const ui = runtime.mount({})
+  await tick()
+  const node = ui.find((n) => n.props && n.props.key === 'dsh-star-settings')[0]
+  assert.ok(node, '缺 dsh-star-settings 挂载点')
+
+  // 迷你 DOM 下把 window.__StarPanel 打桩计数（真实 mount 需要完整 document）。
+  let mounts = 0
+  const star = { className: 'dsh-star-foot' }
+  runtime.window.__StarPanel = { mount: () => { mounts += 1; return star } }
+  const container = { firstChild: null, appendChild(child) { this.firstChild = child } }
+
+  node.props.ref(container)
+  assert.equal(mounts, 1, 'ref 必须调用 window.__StarPanel.mount() 一次')
+  assert.equal(container.firstChild, star, 'ref 必须把 star 面板 append 进挂载点')
+
+  node.props.ref(container)
+  assert.equal(mounts, 1, '已有子节点时不得重复挂载（幂等守卫 !n.firstChild）')
+
+  delete runtime.window.__StarPanel
+  const noPanel = { firstChild: null, appendChild() { throw new Error('无 __StarPanel 时不得挂载') } }
+  node.props.ref(noPanel)
+  assert.equal(noPanel.firstChild, null, '无 __StarPanel 时 ref 必须静默跳过')
+})
+
+test('R1：bundle 详情页配置卡（plugins.bundle.config）渲染同一个 star 挂载点', async () => {
+  const runtime = createRuntime({ value: configValue(), fetch: catalogOk })
+  const card = runtime.mountSeat('plugins.bundle.config', {})
+  await tick()
+  const nodes = card.find((node) => node.props && node.props.key === 'dsh-star-settings')
+  assert.equal(nodes.length, 1, 'bundle 卡与主设置页共用组件，必须同样渲染 star 挂载点')
 })
