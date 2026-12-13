@@ -27,8 +27,12 @@ export const ARCHIVE_ROUTES = {
   version: '/progress-union/archive/version',
 }
 
-/** 每会话保留版本数上限（含 head 与 head-1）。 */
-export const ARCHIVE_KEEP_VERSIONS = 10
+/**
+ * 每会话保留版本数上限（含 head 与 head-1）。
+ * 0.18.0 R4：10→30——「刚才那一版」不该因为写板次数多被挤掉；天数仍是主判据，
+ * 条数只兜「同一天写了三十版以上」这种极端。
+ */
+export const ARCHIVE_KEEP_VERSIONS = 30
 /** 版本保留天数；超期只留 head 与 head-1。 */
 export const ARCHIVE_KEEP_DAYS = 7
 /** 单版上限（字节）：超限先砍 doneSoFar 尾部、再砍 filesTouched，标 truncated。 */
@@ -248,7 +252,10 @@ export function pickRestoreTarget(index, have) {
 }
 
 /**
- * 保留策略：head 与 head-1 永不删；其余版本「age ≤ keepDays 且总数 < keep」才留。
+ * 保留策略（0.18.0 R4：天数优先、条数兜底）：
+ *  - head 与 head-1 永不删；
+ *  - 7 天内的版本全留（按 seq 新→旧，遇到第一条超期就停：后面只会更老）；
+ *  - 超过 keep（默认 30）才按条数截断。
  * 删多余 .json/.md 后原子重写 index.json，返回 { kept, removed }。
  */
 export function pruneArchives(dir, keep = ARCHIVE_KEEP_VERSIONS, keepDays = ARCHIVE_KEEP_DAYS, nowMs = Date.now()) {
@@ -271,7 +278,8 @@ export function pruneArchives(dir, keep = ARCHIVE_KEEP_VERSIONS, keepDays = ARCH
   for (const seq of candidates) {
     if (kept.length >= maxKeep) break
     const at = Math.trunc(num(meta.get(seq) && meta.get(seq).at) || 0) || mtimeOf(dir, seq)
-    if (at > 0 && nowMs - at > maxAgeMs) break // 新的都超期，更老的只会更超期
+    // 天数优先：超期的一律不留（排序新→旧，遇到第一条超期就停）。
+    if (at > 0 && nowMs - at > maxAgeMs) break
     kept.push(seq)
   }
   const keptSet = new Set(kept)

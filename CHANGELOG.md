@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- 归档保留 10→30 版且天数优先；归档版追加 `undo:{batchId,origin,changes}` 回放摘要（版本握手不变）。
+
 - 设置卡新增「思考强度」下拉（空/off/low/medium/high），写 `ops.thinkingEffort`（zh/en）。
 
 - 自动改板默认禁删：新增 `assistant.allowRemove`（默认 false），observer 助手的 remove 一律丢弃并在观察块报 `dropped-removes:N`。

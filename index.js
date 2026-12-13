@@ -7388,8 +7388,22 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       const dir = archiveDirOf(sid)
       if (!dir) return null
       const entry = buildArchiveEntry(sid, state, reason, extra)
-      // 0.18.0 R3：整理批次在归档里留批次号——事后能对上「这一版是哪次整理写出来的」。
-      if (reason === 'tidy' && isObject(extra) && extra.batchId) entry.tidy = { batchId: String(extra.batchId).slice(0, 60), origin: 'tidy' }
+      // 0.18.0 R4：批次在归档里留可回放的撤销摘要——事后能对上「这一版是哪次整理/误删写出来的」。
+      // 只追加字段（batchId/origin/前 20 条变更的 kind+itemId+title），版本握手 ARCHIVE_VERSION 不变。
+      if (isObject(extra) && extra.batchId) {
+        const log = Array.isArray(state.undoLog) ? state.undoLog : []
+        const batch = log.find((entry) => isObject(entry) && String(entry.batchId || '') === String(extra.batchId))
+        entry.undo = {
+          batchId: String(extra.batchId).slice(0, 60),
+          origin: String((batch && batch.origin) || 'tidy').slice(0, 12),
+          changes: (batch && Array.isArray(batch.records) ? batch.records : []).slice(0, 20).map((record) => ({
+            kind: String(record.kind || ''),
+            itemId: String(record.itemId || ''),
+            title: String(record.title || '').slice(0, 80),
+          })),
+        }
+        if (entry.undo.origin === 'tidy') entry.tidy = { batchId: entry.undo.batchId, origin: 'tidy' }
+      }
       const result = writeArchiveVersion(dir, entry)
       state.archiveSeq = result.seq
       state.archiveError = ''

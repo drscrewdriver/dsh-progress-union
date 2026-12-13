@@ -54,10 +54,11 @@ function freshDir(name) {
   return d
 }
 
-test('契约常量：版本 1、三条路由、10 版 / 7 天', () => {
+test('契约常量：版本 1、三条路由、30 版 / 7 天', () => {
   assert.equal(ARCHIVE_VERSION, 1)
   assert.deepEqual(Object.keys(ARCHIVE_ROUTES).sort(), ['latest', 'version', 'versions'])
-  assert.equal(ARCHIVE_KEEP_VERSIONS, 10)
+  // 0.18.0 R4：10→30（天数优先，条数兜底）。
+  assert.equal(ARCHIVE_KEEP_VERSIONS, 30)
   assert.equal(ARCHIVE_KEEP_DAYS, 7)
 })
 
@@ -221,4 +222,21 @@ test('archiveLine：rev/百分比/年龄三段；坏形状返回空串', () => {
   const line = archiveLine(makeEntry({ revision: 12, at: now - 2 * 3600 * 1000 }))
   assert.match(line, /^rev 12 · 50% 1\/2 · 2h前$/)
   assert.equal(archiveLine({}), '')
+})
+
+
+// ── 0.18.0 R4：保留策略天数优先、条数兜底 ────────────────────────────────
+test('R4 保留：7 天内 15 版一版不丢；超期只留 head 与 head-1', () => {
+  const d = freshDir('keep-30')
+  const now = Date.now()
+  for (let i = 1; i <= 15; i += 1) writeArchiveVersion(d, makeEntry({ at: now - (15 - i) * 1000, revision: i }))
+  const kept = pruneArchives(d, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, now)
+  assert.ok(kept.kept.includes(1), '首版必须还在（10→30 的意义）')
+  assert.equal(kept.kept.length, 15, '7 天内的版本全留')
+  assert.equal(ARCHIVE_KEEP_VERSIONS, 30)
+
+  const d2 = freshDir('keep-stale')
+  for (let i = 1; i <= 5; i += 1) writeArchiveVersion(d2, makeEntry({ at: now - 8 * DAY, revision: i }))
+  const stale = pruneArchives(d2, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, now)
+  assert.deepEqual(stale.kept, [4, 5], '超期只留 head/head-1')
 })

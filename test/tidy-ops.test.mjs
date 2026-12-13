@@ -14,7 +14,7 @@ import test from 'node:test'
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
 const { appendTidyBatch } = await import('../index.js')
-const { archiveDir, readIndex, readArchiveVersion } = await import('../archive.js')
+const { archiveDir, readIndex, readArchiveVersion, isArchive } = await import('../archive.js')
 
 const OPS = '/progress-union/ops'
 const UNDO = '/progress-union/tidy/undo'
@@ -239,6 +239,12 @@ test('归档：整理批次落 reason:tidy 并带 batchId', async () => {
   const entry = readArchiveVersion(dir, index.headSeq)
   assert.equal(entry.reason, 'tidy')
   assert.equal(entry.tidy.batchId, tidy.json.undoBatchId)
+  // 0.18.0 R4：追加 undo 摘要（batchId + origin + 前 20 条变更），版本握手不破。
+  assert.equal(isArchive(entry), true, '追加字段后仍必须过 isArchive')
+  assert.equal(entry.undo.batchId, tidy.json.undoBatchId)
+  assert.equal(entry.undo.origin, 'tidy')
+  assert.equal(entry.undo.changes.length, 7, '7 条删除都要留 kind/itemId/title')
+  assert.ok(entry.undo.changes.every((change) => change.kind === 'remove' && change.itemId && change.title))
 })
 
 function observerTick(harness) {
