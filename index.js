@@ -26,6 +26,7 @@ import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
 import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
 import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
+import { MAX_TIDY_OPS, planTidy, validateTidy } from './tidy.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
@@ -830,7 +831,7 @@ function planSlugFromText(text) {
   const m = /\.agents[\\/]+plans[\\/]+([A-Za-z0-9._-]{2,80})(?![A-Za-z0-9._-])/.exec(String(text || ''))
   return m ? m[1] : ''
 }
-const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate'])
+const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate', 'tidy'])
 const OPS_CHANGE_KINDS = new Set(['add', 'edit', 'remove'])
 // edit 至少要动这一个字段，否则这条改动落下去什么都没变（模型爱犯的空转）。
 const OPS_EDIT_FIELDS = ['title', 'status', 'percent', 'current', 'next', 'note', 'order']
@@ -1120,7 +1121,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText, assistantTimeoutPlan, DEFAULT_CONFIG }
+export { appendTidyBatch, parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText, assistantTimeoutPlan, DEFAULT_CONFIG }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1190,6 +1191,21 @@ function sessionKey(sessionId) {
   return Buffer.from(sessionId, 'utf8').toString('base64url')
 }
 
+// 0.18.0 R3：整理撤销环的批次数上限。再多就记不住「这一批到底改了什么」，撤销容易撤错。
+const TIDY_LOG_MAX = 10
+
+/**
+ * 撤销环推进：只保留最近 max 批。抽成纯函数是为了让「12 批只剩 10 批」有独立断言，
+ * 不必为了凑 12 批去构造 12 次真实写板。
+ */
+function appendTidyBatch(log, batch, max = TIDY_LOG_MAX) {
+  const out = Array.isArray(log) ? log.slice() : []
+  out.push(batch)
+  const limit = Math.max(1, Math.trunc(Number(max) || TIDY_LOG_MAX))
+  if (out.length > limit) out.splice(0, out.length - limit)
+  return out
+}
+
 function emptyState(sessionId) {
   const now = Date.now()
   return {
@@ -1209,6 +1225,8 @@ function emptyState(sessionId) {
     // v0.6.0：会话归档（版号 / 最近一次归档失败原因；只回显，不阻断板）
     archiveSeq: 0,
     archiveError: '',
+    // 0.18.0 R3：整理批次撤销环（保留最近 TIDY_LOG_MAX 批，每批只记被动过的项的 before/after 快照）
+    tidyLog: [],
     // v0.6.2：冷启动从归档回灌的痕迹（null=自建板；读取处一律 isObject 判空，老记录零迁移）
     restoredFrom: null,
   }
@@ -2635,6 +2653,7 @@ export async function apply(ctx, config) {
     if (typeof state.enabled !== 'boolean') state.enabled = false
     if (!isObject(state.restoredFrom)) state.restoredFrom = null
     if (state.todoMirror !== null && !isObject(state.todoMirror)) state.todoMirror = null
+    if (!Array.isArray(state.tidyLog)) state.tidyLog = []
     if (!isObject(state.goal)) state.goal = emptyGoal()
     else {
       const g = state.goal
@@ -3291,6 +3310,8 @@ export async function apply(ctx, config) {
       throw error
     }
 
+    // 0.18.0 R3（Phase 5）：整理是可撤销的——动手之前先留全字段快照（只留被这一批动过的项）。
+    const beforeById = origin === 'tidy' ? new Map(state.items.map((item) => [item.id, JSON.parse(JSON.stringify(item))])) : null
     // 批量改动在一次性克隆上验证并应用：半途失败会经由 HTTP 重试与 409 重放
     // 变成重复或半应用任务（board 原教训，原样保留）。
     const working = clone(state)
@@ -3320,6 +3341,29 @@ export async function apply(ctx, config) {
       if (record.kind === 'add') verified.added += 1
       else if (record.kind === 'edit') verified.edited += 1
       else if (record.kind === 'remove') verified.removed += 1
+    }
+
+    // 0.18.0 R3（Phase 5）：origin='tidy' 的整批改动写进撤销环。after 快照用于 undoTidy 判断
+    // 「批后是否又被改过」——改过的条目不覆盖，回 undo-partial 明细（绝不静默吞掉）。
+    let tidyBatchId = ''
+    if (origin === 'tidy' && records.length > 0) {
+      const afterById = new Map(working.items.map((item) => [item.id, item]))
+      const log = Array.isArray(working.tidyLog) ? working.tidyLog : []
+      const batch = {
+        batchId: newItemId(),
+        at,
+        revision: working.revision + 1,
+        origin: 'tidy',
+        records: records.map((record) => ({
+          kind: record.kind,
+          itemId: record.itemId,
+          title: record.title,
+          before: record.kind === 'add' ? null : (beforeById.get(record.itemId) || null),
+          after: record.kind === 'remove' ? null : (afterById.get(record.itemId) ? JSON.parse(JSON.stringify(afterById.get(record.itemId))) : null),
+        })),
+      }
+      working.tidyLog = appendTidyBatch(log, batch, TIDY_LOG_MAX)
+      tidyBatchId = batch.batchId
     }
 
     let revisionChanged = false
@@ -3406,7 +3450,66 @@ export async function apply(ctx, config) {
       // verified 是计数 + 板指纹，调用方不必自己 diff 快照就能自证结果。
       effectState,
       verified: { ...verified, boardDigest: boardDigest(working.items) },
+      // 0.18.0 R3：整理批次号——调用方拿它去 /progress-union/tidy/undo 撤销整批。
+      tidyBatchId,
     }
+  }
+
+  /**
+   * 0.18.0 R3（Phase 5）：按 batchId 逐字还原一批整理。批后被改过的条目记 undo-partial
+   * 并列出——撤销不许覆盖人或模型在整理之后做的正确改动。
+   */
+  async function undoTidy(sessionId, batchId) {
+    if (typeof sessionId !== 'string' || !sessionId) throw boardFail('INVALID_SESSION', '无效的 sessionId', {})
+    const state = ensureState(sessionId)
+    const id = String(batchId || '').trim()
+    if (!id) throw boardFail('INVALID_BATCH', '缺少 batchId', {})
+    const log = Array.isArray(state.tidyLog) ? state.tidyLog : []
+    const batch = log.find((entry) => isObject(entry) && String(entry.batchId || '') === id)
+    if (!batch) {
+      throw boardFail('BATCH_NOT_FOUND', '找不到该整理批次（可能已被后续批次挤出撤销环）', { batchId: id, batches: log.map((entry) => String(entry.batchId || '')).slice(-TIDY_LOG_MAX) }, state)
+    }
+    const working = clone(state)
+    const restored = []
+    const partial = []
+    const records = Array.isArray(batch.records) ? batch.records.slice().reverse() : []
+    for (const record of records) {
+      const itemId = String(record.itemId || '')
+      const current = working.items.find((item) => item.id === itemId)
+      const afterKey = record.after ? JSON.stringify(record.after) : ''
+      if (record.kind === 'add') {
+        if (!current) { partial.push({ id: itemId, title: String(record.title || ''), reason: 'missing' }); continue }
+        if (afterKey !== JSON.stringify(current)) { partial.push({ id: itemId, title: current.title, reason: 'changed-after-tidy' }); continue }
+        working.items = working.items.filter((item) => item.id !== itemId)
+        restored.push(itemId)
+        continue
+      }
+      if (record.kind === 'remove') {
+        if (current) { partial.push({ id: itemId, title: String(record.title || ''), reason: 'already-present' }); continue }
+        if (!isObject(record.before)) { partial.push({ id: itemId, title: String(record.title || ''), reason: 'no-snapshot' }); continue }
+        working.items.push(clone(record.before))
+        restored.push(itemId)
+        continue
+      }
+      if (!current) { partial.push({ id: itemId, title: String(record.title || ''), reason: 'missing' }); continue }
+      if (afterKey !== JSON.stringify(current)) { partial.push({ id: itemId, title: current.title, reason: 'changed-after-tidy' }); continue }
+      if (!isObject(record.before)) { partial.push({ id: itemId, title: current.title, reason: 'no-snapshot' }); continue }
+      Object.assign(current, clone(record.before))
+      restored.push(itemId)
+    }
+    if (restored.length === 0) {
+      return { ok: true, undone: 0, partial, batchId: id, revision: state.revision, snapshot: publicSnapshot(state) }
+    }
+    working.revision += 1
+    working.updatedAt = now()
+    working.tidyLog = log.filter((entry) => String(entry.batchId || '') !== id)
+    normalizeItems(working.items)
+    states.set(sessionId, working)
+    await persist(sessionId)
+    notifyAnchor(sessionId, working.revision)
+    scheduleTodoMirror(sessionId)
+    scheduleArchive(sessionId)
+    return { ok: true, undone: restored.length, partial, batchId: id, revision: working.revision, snapshot: publicSnapshot(working) }
   }
 
   // ==========================================================================
@@ -5169,9 +5272,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const sessionId = String(body && body.sessionId ? body.sessionId : '')
     if (!sessionId || sessionId.length > 240) badRequest('缺少有效的 sessionId')
     const op = String(body && body.op ? body.op : '').toLowerCase()
-    if (!OPS_KINDS.has(op)) badRequest(`未知操作：${op || '(空)'}（可用 refine|mutate|ask|validate）`)
-    // ops.enabled=false 只封花 token 的三个 LLM 动作；validate 是纯本地零 token 的板面体检，照常可用。
-    if (op !== 'validate' && cfg.ops.enabled !== true) forbidden('LLM 任务操作已在设置页关闭（ops.enabled=false）')
+    if (!OPS_KINDS.has(op)) badRequest(`未知操作：${op || '(空)'}（可用 refine|mutate|ask|validate|tidy）`)
+    // ops.enabled=false 只封花 token 的 LLM 动作；validate 是纯本地零 token 的板面体检，tidy 是
+    // 确定性、带护栏、可撤销的本地整理——两者都不进 LLM，照常可用。
+    if (op !== 'validate' && op !== 'tidy' && cfg.ops.enabled !== true) forbidden('LLM 任务操作已在设置页关闭（ops.enabled=false）')
     const state = ensureState(sessionId)
     const question = text(body && body.question, 1200) || ''
     const targetId = String(body && body.targetId ? body.targetId : '')
@@ -5194,6 +5298,46 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
     if (op === 'mutate' && !question) badRequest('增删改操作需要一句指令')
     if (op === 'ask' && !question) badRequest('问询需要一个问题')
+
+    // 0.18.0 R3（Phase 5）：整理是确定性本地动作（planTidy 规则 + validateTidy 护栏），
+    // 不进 LLM、不花 token；一批 ≤12 条且整批可撤销（batchId 见回执）。
+    if (op === 'tidy') {
+      const plan = scanPlan(sessionId)
+      const planTasks = []
+      if (plan) for (const phase of plan.phases) for (const task of (phase.tasks || [])) planTasks.push(task)
+      const planned = planTidy(state.items, { planTasks, maxOps: MAX_TIDY_OPS })
+      const check = validateTidy(planned.ops, state.items, { maxOps: MAX_TIDY_OPS })
+      const base = {
+        op,
+        ops: planned.ops.length,
+        stats: planned.stats,
+        skipped: planned.skipped.slice(0, 20),
+      }
+      if (!check.ok) {
+        // 护栏不放行 = 整批不落盘（宁可不动，也不动错）。
+        return { ok: false, ...base, applied: false, changes: [], warnings: check.errors }
+      }
+      if (planned.ops.length === 0) {
+        return { ok: true, ...base, applied: false, changes: [], warnings: [], board: { total: state.items.length, listed: 0, omitted: 0 }, answer: '没有可整理项' }
+      }
+      const changes = planned.ops.map((entry) => {
+        if (entry.kind === 'add') return { title: String(entry.title || ''), key: String(entry.key || ''), status: 'todo' }
+        if (entry.kind === 'remove') return { id: String(entry.id || ''), remove: true }
+        return { id: String(entry.id || ''), status: 'done', percent: 100 }
+      })
+      const result = await applyChanges({ sessionId, changes, origin: 'tidy' })
+      return {
+        ok: true,
+        ...base,
+        applied: true,
+        changes: result.changed,
+        warnings: result.warnings || [],
+        undoBatchId: result.tidyBatchId || '',
+        board: { total: result.snapshot.items.length, listed: 0, omitted: 0 },
+        snapshot: result.snapshot,
+        answer: `已整理 ${result.changed.length} 项` + (result.tidyBatchId ? `；撤销请用 batchId=${result.tidyBatchId}` : ''),
+      }
+    }
 
     const choice = opsRouteChoice(body)
     if (choice.error === 'unconfigured') {
@@ -7148,6 +7292,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       sessionId: String(sessionId || ''),
       revision: state ? state.revision : 0,
       updatedAt: state ? Number(state.updatedAt) || 0 : 0,
+      // 0.17.1：显式绑定的计划目录名（空串=未绑定）。只追加字段，ANCHOR_VERSION 保持 1。
+      planSlug: String((state && state.planSlug) || ''),
       board: {
         enabled: Boolean(state && state.enabled),
         summary,
@@ -7539,6 +7685,39 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           } catch (error) {
             const status = error && error.statusCode ? error.statusCode : 400
             sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
+          }
+        },
+      }),
+    )
+
+    // 0.18.0 R3（Phase 5）：整理撤销路由。batchId 来自 /ops 回执（op:tidy 的 undoBatchId）。
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_BASE}/tidy/undo`,
+        handler: async (req, res) => {
+          if (req.method !== 'POST') {
+            res.writeHead(405, { allow: 'POST' })
+            res.end()
+            return
+          }
+          if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+            sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
+            return
+          }
+          try {
+            const body = await readJson(req)
+            const result = await undoTidy(body.sessionId, body.batchId)
+            sendJson(res, 200, {
+              ok: true,
+              undone: result.undone,
+              partial: result.partial,
+              batchId: result.batchId,
+              ...result.snapshot,
+            })
+          } catch (error) {
+            const status = error && error.statusCode ? error.statusCode : 400
+            sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error), code: (error && error.code) || '' })
           }
         },
       }),

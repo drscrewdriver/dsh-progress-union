@@ -13,6 +13,21 @@ function isObject(value) {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * 归一化会给重名项补唯一后缀（tag:c2-1 / tag:c2-1-2），所以「同 key」的判定要去掉后缀：
+ * 后缀差异只表示「这条和哪条重名过」，不表示两条身份不同。两侧都为空时按「无 key」处理。
+ */
+function keyBase(key) {
+  // 唯一后缀可能不止一层（tag:c2-1 本身以 -1 结尾，重名后又成了 tag:c2-1-2），
+  // 所以把所有尾随 -N 段都剥掉再比。
+  return String(key || '').replace(/(?:-\d+)+$/, '')
+}
+
+function sameKeyBase(a, b) {
+  if (!a && !b) return true
+  return Boolean(a) && Boolean(b) && keyBase(a) === keyBase(b)
+}
+
 function keyOf(item) {
   return isObject(item) && typeof item.key === 'string' ? item.key.trim() : ''
 }
@@ -213,7 +228,7 @@ export function validateTidy(ops, items, { maxOps = MAX_TIDY_OPS } = {}) {
         errors.push(at + 'remove 必须带 keep（保留项 id）')
         continue
       }
-      if (!keyOf(target) || keyOf(target) !== keyOf(keep)) errors.push(at + 'remove 只允许 key 相同的重复项')
+      if (!sameKeyBase(keyOf(target), keyOf(keep))) errors.push(at + 'remove 只允许 key 相同的重复项')
       if (!titleOf(target) || titleOf(target) !== titleOf(keep)) errors.push(at + 'remove 只允许归一标题相同的重复项')
     }
     if (kind === 'edit' && op.status !== 'done') errors.push(at + '整理只允许把项 close 成 done')
