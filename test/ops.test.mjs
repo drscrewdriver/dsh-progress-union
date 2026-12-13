@@ -416,7 +416,8 @@ test('op=mutate 能把指令翻成删除（只认板上真 id），并触发 R4 
   const before2 = harness.followups.length
   const other = after.items.find((i) => i.title !== '补测试')
   reply = JSON.stringify({ changes: [{ kind: 'remove', id: other.id }] })
-  const r2 = await ops(harness, { sessionId: SESSION, op: 'mutate', question: '再删一项' })
+  // 0.18.0 R5：删除必须点名对象，所以这里显式给 id（语义见 intent 护栏）。
+  const r2 = await ops(harness, { sessionId: SESSION, op: 'mutate', question: '删除 ' + other.id })
   assert.equal(r2.json.applied, true)
   assert.equal(r2.json.notified, false, '同回合第二次 ops 改板被合并，不得假装新投了一条')
   assert.equal(r2.json.noticeMerged, true, '但必须让客户端知道“本回合已经提醒过”，否则它会另发 wake')

@@ -31,6 +31,15 @@
 - 落伍：新增 `stale.js`（doing 停摆 / todo 有 done 孪生）；`percentChangedAt` 只在 percent/status
   实质变化时推进（只改文案不解除停摆）；`progress_update` 回执带 `stale`（≤5），观察块注入
   `【落伍项】`（≤2 行，带 id），ops 板面给落伍项标 `⏳`。
+- 思考：新增 `callAssistantDetailed`——registered 透传 `reasoningEffort`/`maxTokens` 并累
+  `reasoning-delta.text`，direct 追加 `reasoning_effort`（thinking 时 `max_tokens` 2000）并读
+  `message.reasoning_content`（服务端不认该字段时去掉字段重试一次）；`/ops` 回执带
+  `reasoning`（≤4000）与 `effort`。`ops.thinkingEffort` 软校验（off/low/medium/high，
+  非法值回落宿主默认并 warn），默认不带任何推理字段。
+- 删除：「已完成 / 没跟上 / 进度不对」是纠错不是删除——`OPS_REMOVE_RULE` 追加进 mutate/refine/
+  assistant 三处 system prompt；`validateProposal` 增 op 感知的 remove 授权（缺删除动词或未点名
+  id/标题 → 打回），打回耗尽且唯一问题是未授权删除时交 `guardRemovals` 丢弃并回
+  `droppedRemoves` + warning（绝不静默、绝不 502）。
 - 可见：ops 提示词按字符预算三层渲染（问题相关前 20 项 → order 填额度 → 省略行列出 id），
   回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
 

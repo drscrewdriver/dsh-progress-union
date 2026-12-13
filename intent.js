@@ -80,6 +80,25 @@ function targetsChange(change, targets, items) {
  * @param {{op?: string, instruction?: string, changes?: Array<object>, items?: Array<object>}} input
  * @returns {{changes: Array<object>, dropped: Array<{id:string,title:string,reason:string}>, reask: string}}
  */
+/** 指令正文里直接写了这一项的标题/键，也算「点名」（「把补测试删掉」）。 */
+function mentionsInInstruction(change, instruction, items) {
+  const body = textOf(instruction).toLowerCase()
+  if (!body) return false
+  const id = textOf(change.id).trim()
+  const known = (Array.isArray(items) ? items : []).find((item) => String(item.id || '') === id)
+  const candidates = [
+    textOf(change.title),
+    textOf(change.key),
+    known ? textOf(known.title) : '',
+    known ? textOf(known.key) : '',
+  ]
+  for (const candidate of candidates) {
+    const needle = candidate.trim().toLowerCase()
+    if (needle.length >= 2 && body.includes(needle)) return true
+  }
+  return false
+}
+
 export function guardRemovals({ op, instruction, changes, items } = {}) {
   const list = Array.isArray(changes) ? changes : []
   const kind = String(op || '').trim()
@@ -99,7 +118,7 @@ export function guardRemovals({ op, instruction, changes, items } = {}) {
   const allowed = []
   const dropped = []
   for (const change of removals) {
-    if (targetsChange(change, intent.targets, items)) allowed.push(change)
+    if (targetsChange(change, intent.targets, items) || mentionsInInstruction(change, instruction, items)) allowed.push(change)
     else dropped.push({ id: textOf(change.id), title: textOf(change.title), reason: 'target-not-named' })
   }
   return {

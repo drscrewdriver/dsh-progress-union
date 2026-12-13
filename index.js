@@ -24,6 +24,7 @@ import os from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
+import { guardRemovals } from './intent.js'
 import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
 import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
 import { MAX_TIDY_OPS, planTidy, validateTidy } from './tidy.js'
@@ -205,6 +206,9 @@ export const Config = z.object({
       auto: z.boolean().default(false).volatile(),
       everyMs: z.number().default(120000).volatile(),
     }).default({}),
+    // 0.18.0 R5（Phase 7）：思考强度（'' / off 表示不带推理字段）。软校验见 opsEffortOf：
+    // 非法值回落宿主默认并 warn，绝不因为一个错字就封掉动板。
+    thinkingEffort: z.string().default('').volatile(),
     // 有序降级链（每条各享全额 timeoutMs；与主路由同 provider+model 的条目剔除）。
     // v0.8.1：改叶级 volatile，让设置面的路由链编辑器能直接增删排序并即时落盘。
     // 宿主成文规则（vendor/schemastery/src/index.ts:481-496）：数组可以作为 volatile
@@ -909,6 +913,65 @@ function validateBoard(input) {
 }
 
 /**
+ * 0.18.0 R5（Phase 7）：direct（OpenAI 兼容端点）的一次推理调用。
+ * 带 reasoning_effort；服务端不认这个字段（非 2xx 且回文提到 reasoning/thinking/effort）
+ * 就去掉字段重试一次——只重试一次，绝不掩盖真失败。返回 HTTP 现场供诊断。
+ */
+async function directChatRequest({ baseUrl, apiKey, model, system, user, maxTokens, effort, signal } = {}) {
+  const url = String(baseUrl || '').replace(/\/+$/, '') + '/chat/completions'
+  const wantEffort = String(effort || '').trim()
+  const cap = Number(maxTokens) > 0 ? Math.trunc(Number(maxTokens)) : (wantEffort ? 2000 : 600)
+  const post = async (effortValue) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        ...(String(apiKey || '') !== '' ? { authorization: 'Bearer ' + String(apiKey) } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        temperature: 0,
+        max_tokens: cap,
+        messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
+        ...(effortValue ? { reasoning_effort: effortValue } : {}),
+      }),
+      signal,
+    })
+    const status = Number(response.status) || 0
+    if (!response.ok) {
+      let text = ''
+      try { text = await response.text() } catch (_err) {}
+      const failure = new Error('HTTP ' + status)
+      failure.httpStatus = status
+      failure.httpBody = text
+      throw failure
+    }
+    let body = null
+    try {
+      body = await response.json()
+    } catch (err) {
+      let text = ''
+      try { text = await response.clone().text() } catch (_err) {}
+      const bad = new Error('assistant-bad-json: ' + (err instanceof Error ? err.message : String(err)))
+      bad.httpStatus = status
+      bad.httpBody = text
+      throw bad
+    }
+    return { body, httpStatus: status, httpBody: '' }
+  }
+  try {
+    return await post(wantEffort)
+  } catch (err) {
+    const said = String((err && err.httpBody) || '')
+    // 只认「参数不被支持」这一类回文；网络错/限流/鉴权错照旧原样抛出。
+    // 只认「推理参数不被支持」这一类回文（reasoning/thinking/effort）；401/429 等照旧原样抛出。
+    const rejected = wantEffort !== '' && /reason|thinking|effort/i.test(said)
+    if (!rejected) throw err
+    return post('')
+  }
+}
+
+/**
  * 校验辅助模型「这一次的输出」吃不吃得下 —— 与 validateBoard 分工不同：
  * validateBoard 管板数据本身合不合法，validateProposal 管模型给回来的形状，
  * 它的 errors 就是打回时要逐条喂回去的话术。绝不抛错。
@@ -918,7 +981,7 @@ function validateBoard(input) {
  * 不拦（走截断或丢弃）：条数超 OPS_MAX_CHANGES（截断后仍可部分交付）、
  *   ask 硬塞 changes（路由丢弃，不改板就算通过）。
  */
-function validateProposal(state, proposal, op) {
+function validateProposal(state, proposal, op, opts) {
   const errors = []
   if (!isObject(proposal)) {
     return { ok: false, errors: ['输出不是可解析的 JSON 对象（只许输出一个对象，不要解释或代码围栏）'] }
@@ -970,6 +1033,26 @@ function validateProposal(state, proposal, op) {
       errors.push(`${at} order 不是数字：${c.order}`)
     }
   })
+  // 0.18.0 R5（Phase 7）：remove 必须有指令授权——「已完成/没跟上」是纠错，不是删除。
+  const instruction = isObject(opts) ? String(opts.instruction || '') : ''
+  if ((op === 'mutate' || op === 'refine') && instruction.trim() !== '') {
+    raw.slice(0, OPS_MAX_CHANGES).forEach((c, index) => {
+      if (!isObject(c)) return
+      const kind = String(c.kind || (c.id ? 'edit' : 'add')).toLowerCase()
+      if (kind !== 'remove') return
+      const one = guardRemovals({
+        op,
+        instruction,
+        changes: [{ id: String(c.id || ''), title: String(c.title || ''), remove: true }],
+        items,
+      })
+      if (one.dropped.length === 0) return
+      const why = one.dropped[0].reason === 'no-remove-verb'
+        ? '本条指令不是删除（缺删除动词）'
+        : '删除未点名对象（id 或标题）'
+      errors.push(`第 ${index + 1} 条 kind=remove 未获授权：${why}。${one.reask}`)
+    })
+  }
   return { ok: errors.length === 0, errors }
 }
 
@@ -1092,6 +1175,12 @@ const OPS_STRICT_NOTE = ' Your output is checked line by line before it touches 
   + 'kind must be add|edit|remove, status must be one of todo|doing|done|blocked, percent must be 0-100. '
   + 'If anything fails you get the exact reasons back and must output the object again.'
 
+// 0.18.0 R5（Phase 7）：删除规则硬化。「已完成/没跟上/进度不对」是纠错，不是删除。
+const OPS_REMOVE_RULE = ' Removal rule: when the instruction says a task is done, finished, behind, out of date, or needs syncing/updating, '
+  + 'that is a PROGRESS CORRECTION — use kind="edit" to change status/percent and NEVER kind="remove". '
+  + 'Only remove when the instruction explicitly asks to delete/remove/drop AND names the item by id or title. '
+  + 'When unsure, propose zero changes and say why in the answer.'
+
 const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is easier to track. '
   + 'Given the board checklist and an optional focus item, split coarse items into smaller verifiable ones, '
   + 'give each a concrete title and (when known) current/next text. '
@@ -1107,6 +1196,7 @@ const OPS_REFINE_SYSTEM = 'You refine a user-facing task board so the work is ea
   + 'Never claim you cannot read files: the plan text is already in front of you. '
   + 'Rules: at most ' + OPS_MAX_CHANGES + ' changes; only ONE item may be doing; keep existing ids when editing; '
   + 'never invent completed work; never touch items outside the given board. '
+  + OPS_REMOVE_RULE
   + 'Output strictly ONE JSON object: '
   + OPS_JSON_SHAPE + '.' + OPS_STRICT_NOTE
   + ' Respond with the JSON object only — no prose, no code fences.'
@@ -1116,6 +1206,7 @@ const OPS_MUTATE_SYSTEM = 'You apply one user instruction to a user-facing task 
   + 'Rules: change only what the instruction asks for; at most ' + OPS_MAX_CHANGES + ' changes; use the ids given in the board for edit/remove; '
   + 'use "order" (0-based) to reorder; never invent completed work; if the instruction is not actionable on a task board, '
   + 'return zero changes and say why in the answer. '
+  + OPS_REMOVE_RULE
   + 'Output strictly ONE JSON object: '
   + OPS_JSON_SHAPE + '.' + OPS_STRICT_NOTE
   + ' Respond with the JSON object only — no prose, no code fences.'
@@ -1128,7 +1219,7 @@ const OPS_ASK_SYSTEM = 'You answer ONE short question about a task board, using 
   + 'Respond with the JSON object only — no prose, no code fences.'
 
 // 纯解析函数导出（仅供 test/plan.test.mjs 单测；不在 dsh 契约面上，勿在插件间消费）。
-export { appendTidyBatch, parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText, assistantTimeoutPlan, DEFAULT_CONFIG }
+export { directChatRequest, appendTidyBatch, parseChecklistMarkdown, parseSpecOutline, buildPlanDrift, normalizeStatus, planDirCandidates, pickPlanDir, boardTokens, planDirScore, classifyDownload, parseProgress, unwrapAct, isDownloadItem, describeToolStep, glossCommand, resultDigest, validateBoard, validateProposal, withOpsFeedback, isLocalRouteName, buildOpsChain, buildAssistantChain, planSlugFromText, assistantTimeoutPlan, DEFAULT_CONFIG }
 
 const PROGRESS_POLICY = `## 进度板
 progress_update 维护用户可见的实时进度板。每项含 title/status/percent/current/next/approach/note。
@@ -1146,7 +1237,7 @@ progress_update 维护用户可见的实时进度板。每项含 title/status/pe
 
 // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）的 system prompt。
 // 事实进输入、判断不进输入：助手可改槽位/产轮次草案，但判断权归主模型。
-const ASSISTANT_SYSTEM = 'You are a progress assistant for a task board in a long-running goal session. ' +
+const ASSISTANT_SYSTEM = OPS_REMOVE_RULE + ' ' + 'You are a progress assistant for a task board in a long-running goal session. ' +
   'Given the board checklist and recent assistant output / tool activity / file changes, produce two things: ' +
   '(1) board slot changes that make the board match reality (you MAY add, edit, or remove items); ' +
   '(2) a ROUND suggestion stating whether work should continue, is complete, or is blocked, with evidence. ' +
@@ -2384,7 +2475,7 @@ const DEFAULT_CONFIG = {
   notifyMajorChanges: true,
   // v0.7.0 R3：侧边栏 LLM 任务操作块。enabled=false 时 providers 面报 disabled、
   //   POST /ops 直接 403，客户端整块收起（不依赖 assistant 是否已配）。
-  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [], tidy: { auto: false, everyMs: 120000 } },
+  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [], thinkingEffort: '', tidy: { auto: false, everyMs: 120000 } },
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -2870,7 +2961,16 @@ export async function apply(ctx, config) {
   // 通用助手传输：registered 走 llm.stream，direct 走 fetch；两条链路共用。
   // 0.12.1：任何失败（超时/abort/空响应/finish 非 stop/HTTP 错/解析抛错）都落一条
   // 诊断日志——没有这层，调用方只能看到「调用失败（assistant-empty）」。
-  async function callAssistant({ system, user, a, sessionId, phase }) {
+  /**
+   * 0.18.0 R5（Phase 7）：详细版模型调用。
+   * registered：透传 reasoningEffort / maxTokens，并累 reasoning-delta.text；
+   * direct：追加 reasoning_effort（thinking 时 max_tokens 抬到 2000），读 message.reasoning_content；
+   *   服务端不认推理字段时去掉字段重试一次（只一次，见 directChatRequest）。
+   * 返回 { raw, reasoning, effort, maxTokens }；callAssistant 仍是薄包装，老调用不用改签名。
+   */
+  async function callAssistantDetailed({ system, user, a, sessionId, phase, reasoningEffort, maxTokens }) {
+    const effort = String(reasoningEffort || '').trim()
+    const cap = Number(maxTokens) > 0 ? Math.trunc(Number(maxTokens)) : (effort ? 2000 : 600)
     const startedAt = now()
     // 0.13.0：超时按 provider 分档。本地 35B 一次 review 远超 20s，写死 20000 等于
     // 「注定超时」；显式配置（>0）永远优先，未配时才按 isLocalRouteName 分档。
@@ -2880,6 +2980,7 @@ export async function apply(ctx, config) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     let raw = ''
+    let reasoning = ''
     let finishReason = ''
     let httpStatus = 0
     let httpBody = ''
@@ -2892,11 +2993,14 @@ export async function apply(ctx, config) {
           system,
           messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
           signal: controller.signal,
+          ...(effort ? { reasoningEffort: effort } : {}),
+          ...(cap > 0 && Number(maxTokens) > 0 ? { maxTokens: cap } : {}),
           ...(sessionId ? { sessionId } : {}),
         })
         for await (const chunk of stream) {
           if (controller.signal.aborted) break
           if (chunk && chunk.type === 'text-delta' && typeof chunk.text === 'string') raw += chunk.text
+          else if (chunk && chunk.type === 'reasoning-delta' && typeof chunk.text === 'string') reasoning += chunk.text
           else if (chunk && chunk.type === 'finish' && chunk.reason && chunk.reason.kind) {
             finishReason = String(chunk.reason.kind)
             if (finishReason !== 'stop' && finishReason !== 'max-tokens') {
@@ -2907,38 +3011,25 @@ export async function apply(ctx, config) {
         // 超时先到：abort 会把 stream 打断，别把「没收到内容」误报成空响应。
         if (controller.signal.aborted) throw assistantTimeoutError(timeoutMs)
         if (raw.trim() === '') throw new Error('assistant-empty')
-        return raw
+        return { raw, reasoning, effort, maxTokens: cap }
       }
       const base = String(a.baseUrl || '').replace(/\/+$/, '')
-      const response = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          ...(String(a.apiKey || '') !== '' ? { authorization: `Bearer ${a.apiKey}` } : {}),
-        },
-        body: JSON.stringify({
-          model: a.model,
-          temperature: 0,
-          max_tokens: 600,
-          messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-        }),
+      const post = await directChatRequest({
+        baseUrl: base,
+        apiKey: String(a.apiKey || ''),
+        model: a.model,
+        system,
+        user,
+        maxTokens: cap,
+        effort,
         signal: controller.signal,
       })
-      httpStatus = Number(response.status) || 0
-      if (!response.ok) {
-        try { httpBody = await response.text() } catch (_err) {}
-        throw new Error(`HTTP ${response.status}`)
-      }
-      let body = null
-      try {
-        body = await response.json()
-      } catch (err) {
-        try { httpBody = await response.clone().text() } catch (_err) {}
-        throw new Error(`assistant-bad-json: ${err instanceof Error ? err.message : String(err)}`)
-      }
-      raw = String(body?.choices?.[0]?.message?.content ?? '')
+      httpStatus = post.httpStatus
+      httpBody = post.httpBody
+      raw = String(post.body?.choices?.[0]?.message?.content ?? '')
+      reasoning = String(post.body?.choices?.[0]?.message?.reasoning_content ?? post.body?.choices?.[0]?.message?.reasoning ?? '')
       if (raw.trim() === '') throw new Error('assistant-empty')
-      return raw
+      return { raw, reasoning, effort, maxTokens: cap }
     } catch (err) {
       // 超时统一打码：AbortController 触发的 fetch abort 是 AbortError，必须一并识别，
       // 否则 direct 链会把「注定超时」当普通传输失败逐条重试。
@@ -2971,6 +3062,12 @@ export async function apply(ctx, config) {
     } finally {
       clearTimeout(timer)
     }
+  }
+
+  /** 既有调用面：只要 raw 文本（签名不变，老调用不用动）。 */
+  async function callAssistant({ system, user, a, sessionId, phase }) {
+    const detail = await callAssistantDetailed({ system, user, a, sessionId, phase })
+    return detail.raw
   }
 
   /**
@@ -5176,6 +5273,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
+  // 0.18.0 R5：思考强度软校验。只认 off/low/medium/high，其它值回落「不带推理字段」并给提示。
+  function opsEffortOf() {
+    const raw = String(cfg.ops.thinkingEffort || '').trim().toLowerCase()
+    if (raw === '' || raw === 'off') return { effort: '', warning: '' }
+    if (raw === 'low' || raw === 'medium' || raw === 'high') return { effort: raw, warning: '' }
+    return { effort: '', warning: `ops.thinkingEffort=${raw} 不合法（只认 off/low/medium/high），已回落为不带推理字段` }
+  }
+
   // 选定这次动作用哪条路由（v0.8.0）：面板给了 provider/model 就必须命中链上条目
   // （链外一律 403）；没给就取链首。恒走宿主 registered —— ops 不再沿用 assistant
   // 的 mode，也不再用 direct 端点：白名单里的 provider 必须是宿主已注册渠道。
@@ -5194,11 +5299,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       return { chain, index, route: chain[index], args: null, error: 'no-llm' }
     }
     const route = chain[index]
+    const effortPlan = opsEffortOf()
     return {
       chain,
       index,
       route,
-      args: { ...liveAssistant(), mode: 'registered', provider: route.provider, model: route.model, maxSlotChanges: OPS_MAX_CHANGES },
+      effort: effortPlan.effort,
+      effortWarning: effortPlan.warning,
+      args: { ...liveAssistant(), mode: 'registered', provider: route.provider, model: route.model, maxSlotChanges: OPS_MAX_CHANGES, ...(effortPlan.effort ? { reasoningEffort: effortPlan.effort } : {}) },
     }
   }
 
@@ -5437,6 +5545,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     // 「哪条路由为什么不行」是用户唯一能据此改配置的信号。
     const basePrompt = lines.join('\n')
     const opsStartedAt = now()
+    // 0.18.0 R5：删除护栏丢弃项与思考强度回落的提示都从这里汇入回执，绝不静默。
+    const opWarnings = []
+    const droppedRemoves = []
+    let guardOnly = null
+    let reasoning = ''
+    if (choice.effortWarning) opWarnings.push(choice.effortWarning)
     let proposal = null
     let served = null
     const failures = []
@@ -5451,13 +5565,15 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         attempts += 1
         let raw
         try {
-          raw = await callAssistant({ system, user: withOpsFeedback(basePrompt, reject), a, sessionId, phase: `ops-${op}` })
+          const detail = await callAssistantDetailed({ system, user: withOpsFeedback(basePrompt, reject), a, sessionId, phase: `ops-${op}`, reasoningEffort: choice.effort, maxTokens: choice.effort ? 2000 : 0 })
+          raw = detail.raw
+          reasoning = detail.reasoning || ''
         } catch (err) {
           transport = err instanceof Error ? err.message : String(err)
           break
         }
         const parsed = parseProposal(raw)
-        const check = validateProposal(state, parsed, op)
+        const check = validateProposal(state, parsed, op, { instruction: question })
         if (check.ok) {
           proposal = parsed
           reject = null
@@ -5465,6 +5581,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
           break
         }
         reject = check.errors
+        // 只剩「remove 未获授权」：留着这份提案，打回耗尽时交 guardRemovals 丢弃删除。
+        if (check.errors.length > 0 && check.errors.every((line) => line.includes('kind=remove 未获授权'))) {
+          guardOnly = { proposal: parsed, route, index: i, attempts }
+        }
       }
       if (proposal) break
       failures.push(`${route.provider}/${route.model}：${transport ? `调用失败（${transport}）` : (reject || []).join('；')}`)
@@ -5476,6 +5596,12 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         transport: transport || '',
         reject: Array.isArray(reject) ? reject.slice(0, 6) : [],
       })
+    }
+    // 0.18.0 R5：整轮打回只因「remove 未获授权」时不把用户堵在 502 上——收下这份
+    // 提案，让 guardRemovals 把删除丢掉、其余改动照常落盘，并在回执里说清。
+    if (!proposal && guardOnly) {
+      proposal = guardOnly.proposal
+      served = { route: guardOnly.route, index: guardOnly.index, attempts: guardOnly.attempts }
     }
     if (!proposal) {
       // 0.12.1：整条链全挂时把「哪条路由、第几次、什么错、原始请求」一次写清，
@@ -5507,11 +5633,16 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       // 0.18.0 R3：问询必须自报只读，否则用户以为「说了就会落板」。
       const readOnly = '本次为只读问询，未改板；要落板请用「按指令改板」。'
       const wantsWrite = /(改|设为|标记|删|移除|去掉|清理|完成掉)/.test(question) ? '\n（这句话要落板：请改用 mutate /「按指令改板」。）' : ''
-      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: `${readOnly}\n${answer || '（模型未给出回答）'}${wantsWrite}` }
+      return { ok: true, op, applied: false, changes: [], warnings: opWarnings.slice(), thinking, reasoning: text(reasoning, 4000), effort: choice.effort || '', droppedRemoves, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: `${readOnly}\n${answer || '（模型未给出回答）'}${wantsWrite}` }
     }
-    const mapped = opsChanges(state, proposal)
+    const mappedAll = opsChanges(state, proposal)
+    // 0.18.0 R5：第二道锁——校验放行了也再拦一次（自动/模型自造删除一律丢弃并说明）。
+    const guarded = guardRemovals({ op, instruction: question, changes: mappedAll, items: state.items })
+    const mapped = guarded.changes
+    for (const drop of guarded.dropped) droppedRemoves.push({ id: drop.id, title: drop.title, reason: drop.reason })
+    if (droppedRemoves.length > 0) opWarnings.push(`已丢弃 ${droppedRemoves.length} 条删除：${guarded.reask || '删除未获授权'}`)
     if (mapped.length === 0) {
-      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: answer || '无需改动' }
+      return { ok: true, op, applied: false, changes: [], warnings: [...(answer ? [] : ['模型未提出可用改动']), ...opWarnings], thinking, reasoning: text(reasoning, 4000), effort: choice.effort || '', droppedRemoves, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: answer || '无需改动' }
     }
     const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
     const post = validateBoard(result.snapshot.items)
@@ -5521,8 +5652,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       applied: true,
       board: boardReport,
       changes: result.changed,
-      warnings: result.warnings || [],
+      warnings: [...(result.warnings || []), ...opWarnings],
       thinking,
+      reasoning: text(reasoning, 4000),
+      effort: choice.effort || '',
+      droppedRemoves,
       attempts: served.attempts,
       route: served.route,
       routeIndex: served.index,
