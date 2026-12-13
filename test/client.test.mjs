@@ -541,3 +541,34 @@ test('0.14.0：心跳上限/步数无一漏（zh/en 成对 + 表单输入位 + s
   assert.match(index, /heartbeatSteps: z\.number\(\)[^\n]*default\(3\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
   assert.match(index, /heartbeatMaxMs: 100 \* 1000,/, 'DEFAULT_CONFIG 必须与 schema 一致')
 })
+
+test('面板镜像行：被上限挡掉的项必须自证（zh/en + 两处渲染 + 文案口径）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8')
+  // 两种语言都必须有这条文案，否则镜像行会退化成裸 key。
+  for (const k of ['mirrorTag', 'mirrorHidden', 'mirrorHiddenHint']) {
+    const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
+    assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
+  }
+  // 渲染面：迷你条与侧栏都要出这行（只加文案不接线 = 用户看不到）。
+  assert.match(src, /const mirrorLine = formatMirrorLine\(/, '迷你条必须算镜像行')
+  assert.match(src, /if \(mirrorLine\) sub\.push\(mirrorLine\)/, '迷你条必须把镜像行塞进副标题')
+  assert.match(src, /className: 'pb-side-sub pb-side-mirror'/, '侧栏必须渲染镜像行')
+  // 行为面：把真实源码里的纯函数取出来跑，钉住文案口径与「不该出现的场合」。
+  const start = src.indexOf('function formatMirrorLine(')
+  const end = src.indexOf('function usageLabel(', start)
+  assert.ok(start > 0 && end > start, 'formatMirrorLine 必须存在于 client.js')
+  const t = (k) => ({ mirrorTag: '镜像', mirrorHidden: '隐藏' })[k] || k
+  const formatMirrorLine = new Function('t', `${src.slice(start, end)}; return formatMirrorLine`)(t)
+  assert.equal(
+    formatMirrorLine({ listed: 50, hidden: 38, hiddenByStatus: { done: 28, todo: 10 } }, t),
+    '镜像 50/88（隐藏 38：todo 10 / done 28）',
+  )
+  // 隐藏分布按 doing/blocked/todo/done 固定序，零值不出现。
+  assert.equal(
+    formatMirrorLine({ listed: 2, hidden: 3, hiddenByStatus: { doing: 1, blocked: 0, todo: 2, done: 0 } }, t),
+    '镜像 2/5（隐藏 3：doing 1 / todo 2）',
+  )
+  // 没有隐藏项（镜像没截断）与没开镜像时都不占行。
+  assert.equal(formatMirrorLine({ listed: 66, hidden: 0, hiddenByStatus: {} }, t), '')
+  assert.equal(formatMirrorLine(null, t), '')
+})

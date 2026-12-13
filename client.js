@@ -325,7 +325,25 @@ window.__ModuleLoader__.load({
       return `¥${value < 0.01 ? value.toFixed(4) : value.toFixed(2)}`
     }
 
-    function usageLabel(view) {
+    // 0.18.0 R2：镜像自证行（纯函数，面板两处共用）。
+// 输入就是 snapshot.todo.mirrorReport：listed=真正进官方 todo 的条数，hidden=被上限挡掉的条数，
+// hiddenByStatus 给出被挡掉那批的状态分布。没有隐藏项（或没开镜像）返回空串，面板不占行。
+function formatMirrorLine(report, t) {
+  if (!report) return ''
+  const listed = Number(report.listed) || 0
+  const hidden = Number(report.hidden) || 0
+  if (listed <= 0 || hidden <= 0) return ''
+  const byStatus = report.hiddenByStatus || {}
+  const parts = []
+  for (const status of ['doing', 'blocked', 'todo', 'done']) {
+    const n = Number(byStatus[status]) || 0
+    if (n > 0) parts.push(`${status} ${n}`)
+  }
+  const detail = parts.length > 0 ? `${t('mirrorHidden')} ${hidden}：${parts.join(' / ')}` : `${t('mirrorHidden')} ${hidden}`
+  return `${t('mirrorTag')} ${listed}/${listed + hidden}（${detail}）`
+}
+
+function usageLabel(view) {
       if (!view) return ''
       const tokens = `${formatTokens(view.total)} tok`
       return view.cost == null ? tokens : `${tokens} · ≈${formatCny(view.cost)}`
@@ -429,6 +447,11 @@ window.__ModuleLoader__.load({
       allDone: '全部完成',
       noDoing: '当前没有进行中的任务。',
       blockedCount: '项等待确认',
+      // 0.18.0 R2：镜像自证行——官方 todo 只列前 N 条，隐藏项的分布必须摊开，
+      // 否则面板看着像「板只有 N 项」。隐藏不等于板上丢了任务。
+      mirrorTag: '镜像',
+      mirrorHidden: '隐藏',
+      mirrorHiddenHint: '板项超出官方 todo 镜像上限：只列前若干条，其余按状态隐藏（板上并没有丢项）。',
       percent: '进度',
       dockHint: '点击打开完整进度板',
       dockExpand: '展开',
@@ -724,6 +747,9 @@ window.__ModuleLoader__.load({
       allDone: 'All done',
       noDoing: 'Nothing is in progress right now.',
       blockedCount: 'waiting for you',
+      mirrorTag: 'mirror',
+      mirrorHidden: 'hidden',
+      mirrorHiddenHint: 'Board items exceed the official todo mirror limit: only the first few are listed, the rest are hidden by status (nothing is lost from the board).',
       percent: 'Progress',
       dockHint: 'Open the full progress board',
       dockExpand: 'Expand',
@@ -2257,6 +2283,9 @@ window.__ModuleLoader__.load({
       else if (todo) focusLine = `${t('dockNext')}：${todo.title}`
 
       const sub = [`${summary.done}/${summary.total} ${t('doneCount')}`]
+      // 0.18.0 R2：镜像自证行（板项超出官方 todo 上限时才有）——告诉看板的人「少了的那批在哪」。
+      const mirrorLine = formatMirrorLine(snapshot.todo && snapshot.todo.mirrorReport, t)
+      if (mirrorLine) sub.push(mirrorLine)
       if (summary.blocked) sub.push(`${summary.blocked} ${t('blockedCount')}`)
       // 全部完成时时间面（预计剩/已超预估/中断）没有意义——完成态只留计数与令牌用量。
       const allDone = summary.total > 0 && summary.done === summary.total
@@ -3722,6 +3751,8 @@ window.__ModuleLoader__.load({
         )
       }
 
+      const mirrorLine = formatMirrorLine(snapshot?.todo?.mirrorReport, t)
+
       return h(
         React.Fragment,
         null,
@@ -3752,6 +3783,9 @@ window.__ModuleLoader__.load({
             ),
           ),
           h('p', { className: 'pb-side-sub' }, t('subtitle')),
+          mirrorLine
+            ? h('p', { className: 'pb-side-sub pb-side-mirror', title: t('mirrorHiddenHint') }, mirrorLine)
+            : null,
           snapshot?.restoredFrom
             ? h(
                 'div',
