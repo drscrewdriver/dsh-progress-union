@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## [Unreleased]
+
+**0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
+
+- 身份：新增 `identity.js`，按 key 与归一标题推导稳定任务身份，重复标题加后缀。
+- 镜像：`mirror.js` 保语义镜像（doing 百分比 / blocked 阻塞 / done 只留标题），隐藏项按状态计入
+  `mirrorReport`，面板出「镜像 50/88（隐藏 38：done 28 / todo 10）」自证行。
+- 写板：`remove` 方言归一、零改动回 `effectState:'noop'`、写板收据 `verified`、结构化错误与
+  完成门 blockers/suggestions、并发写与写路径零 fetch 断言。
+- 可见：ops 提示词按字符预算三层渲染（问题相关前 20 项 → order 填额度 → 省略行列出 id），
+  回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
+
 ## 0.17.0 (2026-12-13)
 
 **0.17.0 正式版（阶梯终点）：v4 形态 + 设置页 / bundle 卡 star 行；dist-tags 终态 `latest=0.17.0` / `rc=0.17.0-rc.1`。**

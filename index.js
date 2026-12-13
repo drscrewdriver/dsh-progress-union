@@ -814,6 +814,9 @@ const OPS_MAX_ITEMS = 60
 const OPS_MAX_TITLE = 180
 const OPS_MAX_CHANGES = 8
 const OPS_MAX_ATTEMPTS = 3
+// 0.18.0 R3：板面按字符预算渲染（三层），另有 20 项相关命中上限。
+const OPS_BOARD_MAX_CHARS = 8000
+const OPS_BOARD_RELEVANT = 20
 // v0.8.1：设置面路由链编辑器的链长上限（含主路由那一行）。客户端截断、
 // 服务端只读回显，不拿它拒写（配置手写超上限时降级链照旧逐条试）。
 const OPS_MAX_CHAIN = 6
@@ -5047,18 +5050,60 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
   }
 
-  // 喂给模型的板必须带 id，否则它无法指认“edit/remove 哪一项”。
-  function renderOpsBoard(state, maxItems) {
+  // 0.18.0 R3：喂给模型的板必须带 id，否则它无法指认“edit/remove 哪一项”。
+  // 三层渲染：① 与问题相关的前 20 项先占位（问 B9 必见 B9）；② 剩余字符额度按 order
+  // 继续填；③ 未入选项折成一行列出 id，模型仍能指认，不必等整板照抄。
+  function opsBoardItemLine(item) {
+    const bits = [`${item.id} | ${item.status} ${item.percent}% | ${item.title}`]
+    if (item.current) bits.push(`当前：${item.current}`)
+    if (item.next) bits.push(`下一步：${item.next}`)
+    if (item.note) bits.push(`备注：${item.note.slice(0, 160)}`)
+    return bits.join(' · ')
+  }
+
+  function opsRelevantItems(items, tokens, limit) {
+    if (!tokens || !tokens.size) return []
+    const scored = []
+    for (const item of items) {
+      const lower = String(item.title || '').toLowerCase()
+      let hit = 0
+      for (const w of tokens) if (w && lower.includes(w)) hit += 1
+      if (hit > 0) scored.push({ item, hit })
+    }
+    scored.sort((a, b) => b.hit - a.hit || a.item.order - b.item.order)
+    return scored.slice(0, Math.max(1, limit)).map((row) => row.item)
+  }
+
+  function renderOpsBoard(state, opts) {
+    const options = isObject(opts) ? opts : { maxChars: opts }
+    const budget = Math.max(1200, Number(options.maxChars) || OPS_BOARD_MAX_CHARS)
     const items = state.items.slice().sort((a, b) => a.order - b.order)
-    const lines = items.slice(0, maxItems).map((item) => {
-      const bits = [`${item.id} | ${item.status} ${item.percent}% | ${item.title}`]
-      if (item.current) bits.push(`当前：${item.current}`)
-      if (item.next) bits.push(`下一步：${item.next}`)
-      if (item.note) bits.push(`备注：${item.note.slice(0, 160)}`)
-      return bits.join(' · ')
-    })
-    if (items.length > maxItems) lines.push(`…另有 ${items.length - maxItems} 项未列出`)
-    return lines
+    const lengths = new Map(items.map((item) => [item.id, opsBoardItemLine(item).length + 1]))
+    const picked = new Set()
+    // 第一层：相关命中先占额度（可能撑满预算，但最多 20 项，不致于挤掉整板）。
+    let used = 0
+    for (const item of opsRelevantItems(items, options.tokens, OPS_BOARD_RELEVANT)) {
+      const len = lengths.get(item.id) || 0
+      if (used + len > budget) continue
+      picked.add(item.id)
+      used += len
+    }
+    // 第二层：剩余额度按 order 从前往后填（不跳过，填到放不下为止）。
+    for (const item of items) {
+      if (picked.has(item.id)) continue
+      const len = lengths.get(item.id) || 0
+      if (used + len > budget) break
+      picked.add(item.id)
+      used += len
+    }
+    const lines = items.filter((item) => picked.has(item.id)).map(opsBoardItemLine)
+    const omitted = items.filter((item) => !picked.has(item.id))
+    // 第三层：省略项必须能被指认——列 id（有 key 时附 key），否则模型会臆造 id。
+    if (omitted.length) {
+      const refs = omitted.map((item) => (item.key && item.key !== item.id ? `${item.id}(${item.key})` : item.id))
+      lines.push(`…省略 ${omitted.length} 项：${refs.join(', ')}`)
+    }
+    return { lines, total: items.length, listed: picked.size, omitted: omitted.length }
   }
 
   // 模型返的 changes → applyChanges 能吃的形状（≤ 8 条、只认板上已有 id、
@@ -5159,13 +5204,15 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
     if (choice.error === 'no-llm') badRequest('宿主未暴露 llm.stream，ops 无法调用模型')
 
-    const cap = Math.max(Number(cfg.observer.maxItems) || 12, 24)
+    // 0.18.0 R3：按字符预算渲染，不再按条数硬截断（24 项下限会把长板切掉）。
+    const boardRender = renderOpsBoard(state, { tokens: boardTokens([], `${question} ${targetId}`) })
+    const boardReport = { total: boardRender.total, listed: boardRender.listed, omitted: boardRender.omitted }
     const lines = [
       `操作：${op}`,
-      `板 rev=${state.revision} · 共 ${state.items.length} 项`,
+      `板 rev=${state.revision} · 共 ${state.items.length} 项 · 列出 ${boardRender.listed} 项${boardRender.omitted ? `，省略 ${boardRender.omitted} 项（id 见省略行）` : ''}`,
       '',
       '<progress-board ids="true">',
-      ...renderOpsBoard(state, cap),
+      ...boardRender.lines,
       '</progress-board>',
       '',
     ]
@@ -5261,11 +5308,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     const answer = text(String(proposal.answer || proposal.note || ''), 1200)
     if (op === 'ask') {
       // 问询只回文本：即使模型硬塞了 changes 也不落盘。
-      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, answer: answer || '（模型未给出回答）' }
+      // 0.18.0 R3：问询必须自报只读，否则用户以为「说了就会落板」。
+      const readOnly = '本次为只读问询，未改板；要落板请用「按指令改板」。'
+      const wantsWrite = /(改|设为|标记|删|移除|去掉|清理|完成掉)/.test(question) ? '\n（这句话要落板：请改用 mutate /「按指令改板」。）' : ''
+      return { ok: true, op, applied: false, changes: [], warnings: [], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: `${readOnly}\n${answer || '（模型未给出回答）'}${wantsWrite}` }
     }
     const mapped = opsChanges(state, proposal)
     if (mapped.length === 0) {
-      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, answer: answer || '无需改动' }
+      return { ok: true, op, applied: false, changes: [], warnings: answer ? [] : ['模型未提出可用改动'], thinking, attempts: served.attempts, route: served.route, routeIndex: served.index, plan: plan.meta, board: boardReport, answer: answer || '无需改动' }
     }
     const result = await applyChanges({ sessionId, changes: mapped, origin: 'ops' })
     const post = validateBoard(result.snapshot.items)
@@ -5273,6 +5323,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       ok: true,
       op,
       applied: true,
+      board: boardReport,
       changes: result.changed,
       warnings: result.warnings || [],
       thinking,

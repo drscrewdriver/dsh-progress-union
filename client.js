@@ -492,7 +492,8 @@ function usageLabel(view) {
       opsQuestion: '指令或问题（可选）',
       opsRefine: '细化拆分',
       opsMutate: '按指令改板',
-      opsAsk: '问询',
+      // 0.18.0 R3：问询是只读动作，按钮文案必须自证，否则用户以为说了就会落板。
+      opsAsk: '问询（只读）',
       opsBusy: '处理中…',
       opsNoChanges: '没有可落地的改动',
       opsThink: '思考',
@@ -790,7 +791,7 @@ function usageLabel(view) {
       opsQuestion: 'Instruction or question (optional)',
       opsRefine: 'Refine',
       opsMutate: 'Apply',
-      opsAsk: 'Ask',
+      opsAsk: 'Ask (read-only)',
       opsBusy: 'Working…',
       opsNoChanges: 'Nothing to apply',
       opsThink: 'Thinking',

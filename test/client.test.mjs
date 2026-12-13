@@ -468,6 +468,12 @@ test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两
   }
 })
 
+test('0.18.0 R3：问询按钮自证只读（zh/en 都带 read-only 语义）', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  assert.match(src, /opsAsk: '问询（只读）'/, 'zh 按钮必须写明只读')
+  assert.match(src, /opsAsk: 'Ask \(read-only\)'/, 'en 按钮必须写明 read-only')
+})
+
 // v0.8.1：路由链编辑器的文案。这批键全部是面板上看得见的字，漏一语就是
 // 渲染时直接露键名（而不是退成中文）。
 test('v0.8.1：链编辑器文案 zh/en 成对', () => {
