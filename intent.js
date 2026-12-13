@@ -9,8 +9,14 @@
  * 护栏只做「丢弃 + 说明」，不擅自把 remove 改写成 edit——改什么由模型决定。
  */
 
-const REMOVE_VERB_RE = /删除|删掉|删了|删|移除|去掉|干掉|清理掉|清理|剔除|清除|\bdelete\b|\bremove\b|\bdrop\b/i
+const REMOVE_VERB_RE = /删除|删掉|删了|删|移除|去掉|干掉|清理掉|清理|剔除|清除|清空|归档|\bdelete\b|\bremove\b|\bdrop\b|\bpurge\b|\bclear\b|\bclean\b/i
 const PROGRESS_VERB_RE = /完成|做完|已完成|没跟上|没进展|落后|进度不对|进度有误|同步|更新|刷新|标记|改成|改为|补上|\bdone\b|\bfinished\b|catch[\s-]?up|\bbehind\b|\bmark\b|\bupdate\b/i
+// 0.18.2：集合语义——「清理已完成 / 清空 done / 归档旧完成」不是点名删除，
+// 它清的是**一类**对象（status=done）。这两条正则认两种语序，中间最多隔 12 字。
+const BULK_DONE_RES = [
+  /(?:清理|清空|归档|删除|移除|剔除|清除|purge|clear|clean)[^\n]{0,12}(?:已完成|完成项|完成的|旧完成|\bdone\b|\bfinished\b)/i,
+  /(?:已完成|旧完成|完成的|\bdone\b|\bfinished\b)[^\n]{0,12}(?:清理|清空|归档|删除|移除|剔除|清除|purge|clear|clean)/i,
+]
 
 /** 指令里被点名的对象：id（p_xxx / task_12）、引号包起来的标题、或「删除 X 这一条」里的 X。 */
 const ID_TOKEN_RE = /\b(?:p_[A-Za-z0-9_]{3,}|task_\d+)\b/g
@@ -21,13 +27,17 @@ function textOf(value) {
   return typeof value === 'string' ? value : ''
 }
 
+function isObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
 /**
  * @param {string} instruction
- * @returns {{removeVerb: boolean, progressVerb: boolean, targets: string[]}}
+ * @returns {{removeVerb: boolean, progressVerb: boolean, targets: string[], bulkDone: boolean}}
  */
 export function classifyOpsInstruction(instruction) {
   const text = textOf(instruction)
-  if (!text.trim()) return { removeVerb: false, progressVerb: false, targets: [] }
+  if (!text.trim()) return { removeVerb: false, progressVerb: false, targets: [], bulkDone: false }
   const targets = []
   const push = (value) => {
     const token = String(value || '').trim()
@@ -43,6 +53,7 @@ export function classifyOpsInstruction(instruction) {
     removeVerb: REMOVE_VERB_RE.test(text),
     progressVerb: PROGRESS_VERB_RE.test(text),
     targets,
+    bulkDone: BULK_DONE_RES.some((re) => re.test(text)),
   }
 }
 
@@ -113,6 +124,26 @@ export function guardRemovals({ op, instruction, changes, items } = {}) {
       changes: list.filter((change) => !isRemoveChange(change)),
       dropped: removals.map((change) => ({ id: textOf(change.id), title: textOf(change.title), reason: 'no-remove-verb' })),
       reask: '这是纠错进度（完成/没跟上/落后），不是删除：请改用 edit 更新 status/percent；确要删除请在指令里写明「删除 <id 或标题>」。',
+    }
+  }
+  // 0.18.2 R1：集合语义放行——「清理已完成 / 清空 done」清的是**一类**对象，
+  // 不再要求逐项点名，但只放行 status==='done'；进行中/未开始一律丢弃。
+  if (intent.bulkDone) {
+    const all = (Array.isArray(items) ? items : []).filter(isObject)
+    const byId = new Map(all.map((item) => [String(item.id || ''), item]))
+    const allowed = []
+    const dropped = []
+    for (const change of removals) {
+      const id = textOf(change.id).trim()
+      const title = textOf(change.title).trim().toLowerCase()
+      const item = byId.get(id) || (title ? all.find((it) => textOf(it.title).trim().toLowerCase() === title) : null)
+      if (item && String(item.status) === 'done') allowed.push(change)
+      else dropped.push({ id, title: textOf(change.title), reason: item ? 'target-not-done' : 'target-unknown' })
+    }
+    return {
+      changes: list.filter((change) => !isRemoveChange(change) || allowed.includes(change)),
+      dropped,
+      reask: dropped.length > 0 ? '批量清理只清已完成项：进行中/未开始的项不会被删除（要删单条请点名 id）。' : '',
     }
   }
   const allowed = []

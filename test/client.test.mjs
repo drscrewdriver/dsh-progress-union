@@ -424,8 +424,14 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   const blockEnd = src.indexOf('\n    }\n', blockStart)
   const block = src.slice(blockStart, blockEnd)
   assert.match(block, /if \(data\.disabled\) \{[\s\S]*setOff\(true\)/, 'disabled 必须先于 setProviders 短路')
-  assert.match(block, /if \(off\) return null/, '开关关掉时整个操作块不渲染')
-  assert.ok(block.indexOf('if (off) return null') > block.indexOf('useEffect('), '早退必须在全部 hooks 之后，不破坏 hook 顺序')
+  // 0.18.2：ops 关掉时不再整块消失——「清理已完成」是零 LLM 的本地动作，必须留着出口；
+  // 模型选择/指令框仍然收起（不然用户会以为关了开关还能让模型动板）。
+  assert.match(block, /if \(off\) \{/, '开关关掉时走早退分支')
+  assert.match(block, /if \(off\) \{[\s\S]{0,600}pruneButton/, '早退分支只留「清理已完成」按钮')
+  assert.match(block, /if \(off\) \{[\s\S]{0,600}pb-ops-btns/, '早退分支仍是标准按钮排')
+  const offBranch = block.slice(block.indexOf('if (off) {'), block.indexOf('return h(\n        \'section\''))
+  assert.equal(offBranch.includes("t('opsQuestion')"), false, '关掉 LLM 操作后不得再露出指令输入框')
+  assert.ok(block.indexOf('if (off) {') > block.indexOf('useEffect('), '早退必须在全部 hooks 之后，不破坏 hook 顺序')
   // 两区渲染：思考区只在模型给了 thinking 时出现，不留空框
   // 0.18.0 R4：思考区改为 details 折叠，头仍是「思考」，位置仍在输出区之前。
   assert.match(block, /out && out\.think \? h\(\s*'details',\s*\{ className: 'pb-ops-think' \}/, '思考区挂在输出区之前（可折叠）')

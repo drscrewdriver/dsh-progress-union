@@ -3,6 +3,24 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.18.2 (2026-12-15)
+
+- 新增（清理已完成）：`POST /progress-union/ops` 的 `op:"prune"` 是确定性集合动作（零 LLM、零 token）：
+  一次把板上**所有**已完成项清出板（按 `order` 升序选片），`doing/todo/blocked` 一项不动；
+  计划里仍未勾的 task 绑定项跳过并记 `plan-open`（`recent` 未到期、`unknown-age` 无时间戳同列 `skipped`）。
+  整批一个 `undoBatchId`，可经既有 `POST /progress-union/tidy/undo`（或 `/ops/undo`）逐字还原。
+  内部上限 `MAX_PRUNE_OPS=500`，不受模型面单次 50 条、ops 单次 8 条限制。
+- 新增（面板）：「LLM 操作」块多一颗「清理已完成 (N)」按钮（N=当前 done 数，0 时禁用），
+  结果就地写回板面；`ops.enabled=false` 时该块只保留这颗按钮——清理不需要模型，不能把出口一起关掉。
+- 修复（集合语义被逐项点名挡死）：「清理旧完成todo槽」这类指令过去在 `guardRemovals` 里
+  永远拿不到 targets（reason `target-not-named`），一次也放行不了。`classifyOpsInstruction`
+  新增 `bulkDone` 判定（清理已完成 / 清空 done / 归档旧完成 …），该类指令放行 **done 项** 的
+  remove，非 done 仍丢弃（reason `target-not-done`）；点名删除的旧路径行为不变。
+- 修复（ops 8 条上限拒答）：`op:"mutate"` 的指令命中集合语义时，服务端直接走本地 prune，
+  **不进 LLM**，回执 `via:"prune"`——「没点名 id」「一次超过 8 条」都不再是拒答理由。
+- 修复（撤销批次口径）：`applyChanges` 新增可选 `limit`（只给本地确定性动作），
+  `origin:"prune"` 纳入 before 快照 / 撤销环 / 归档 hint（`reason:"prune"`）。
+
 ## 0.18.1 (2026-12-15)
 
 - 修复（越权暂停）：只有 `source.kind === 'user'` 的用户消息可以抢占并暂停 progress-goal；

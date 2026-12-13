@@ -128,12 +128,29 @@ test('validateProposal：吃不下的一律打回（非对象/缺 changes/kind �
   assert.match(validateProposal(state, { changes: [{ kind: 'edit', id: 'a', order: 'x' }] }, 'refine').errors.join(' '), /order 不是数字/)
 })
 
-test('validateProposal：条数超上限只截断不打回；ask 只硬要求 answer', () => {
-  const state = { items: [{ id: 'a', title: '甲' }] }
+test('validateProposal：条数超上限只截断不打回；ask 只硬要求 answer', () => {  const state = { items: [{ id: 'a', title: '甲' }] }
   const many = { changes: Array.from({ length: 12 }, (_, i) => ({ kind: 'add', title: '拆项 ' + i })) }
   assert.equal(validateProposal(state, many, 'refine').ok, true, '超上限走截断（可部分交付），不因此烧 token 重问')
   assert.equal(validateProposal(state, { changes: [], answer: '  ' }, 'ask').ok, false, 'ask 没 answer 等于没回答')
   assert.equal(validateProposal(state, { changes: [{ kind: 'add', title: '丙' }], answer: '好' }, 'ask').ok, true, 'ask 硬塞 changes 由路由丢弃，不算格式错')
+})
+
+// 0.18.2：集合语义的批量 remove 必须过得了格式门——「清理已完成」不要求逐项点名；
+// 换个不含集合措辞的指令，同一批 remove 仍然被打回（回退即红）。
+test('0.18.2 validateProposal：清理已完成 → 批量 remove done 通过；非集合指令仍按点名判定', () => {
+  const state = {
+    items: [
+      { id: 'p_1', title: '写测试', status: 'done' },
+      { id: 'p_2', title: '修文档', status: 'done' },
+      { id: 'p_3', title: '进行中', status: 'doing' },
+    ],
+  }
+  const removes = [{ kind: 'remove', id: 'p_1' }, { kind: 'remove', id: 'p_2' }]
+  const bulk = validateProposal(state, { changes: removes }, 'mutate', { instruction: '清理已完成' })
+  assert.equal(bulk.ok, true, JSON.stringify(bulk.errors))
+  const named = validateProposal(state, { changes: removes }, 'mutate', { instruction: '同步一下进度' })
+  assert.equal(named.ok, false)
+  assert.match(named.errors.join('\n'), /未获授权/)
 })
 
 // ── 路由链纯函数（v0.8.0 白名单）───────────────────────────────

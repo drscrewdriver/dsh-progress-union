@@ -358,3 +358,33 @@ assistant.allowRemove 默认 false，observer 助手提议的 remove 一律丢�
 
 暂停的归因收口：`pausedReason` 只有 `control-plane`（`POST /progress-union/goal`）、`command`
 （`/progress-goal pause`）、`preempt:user` 三种；其余来源不会走到暂停路径。
+
+### 8.7 清理已完成（prune）：集合动作（0.18.2）
+
+板堆满时（典型：27 项 done 占着镜像槽）不需要逐项点名 id，也不需要模型：
+
+```bash
+# 一次清掉全部已完成项（doing/todo/blocked 不动），回执带 undoBatchId
+curl -s -X POST "http://127.0.0.1:8729/progress-union/ops" \
+  -H 'content-type: application/json' \
+  -d '{"sessionId":"<sid>","op":"prune"}'
+
+# 只清 7 天前完成的，保留最近 3 条
+-d '{"sessionId":"<sid>","op":"prune","olderThanDays":7,"keep":3}'
+
+# 空跑：只回将清理的清单，不落盘
+-d '{"sessionId":"<sid>","op":"prune","dryRun":true}'
+```
+
+回执：`applied` / `changes[]`（`{id,title,removed}`）/ `undoBatchId` /
+`stats{done,removed,kept,planOpen,recent,unknownAge}` / `skipped[]{id,title,reason}`。
+
+口径：
+
+- 只清 `status === 'done'`；选片按 `order` 升序（可复现，与镜像让位同口径），与 `updatedAt` 无关。
+- 计划里**未勾**的 task 绑定项（key/title 命中）跳过并报 `plan-open`——那是计划没勾，不是垃圾。
+- 一次单批上限 500 项（`MAX_PRUNE_OPS`）；模型面 `MAX_CHANGES=50`、ops 的 8 条上限都不适用。
+- 撤销与整理共用一条环：`POST /progress-union/tidy/undo`（或 `/ops/undo`，body 为 `sessionId` + `batchId`）。
+- 指令面同效：`op:"mutate"` 的 `question` 命中「清理已完成 / 清空 done / 归档旧完成」时，
+  服务端本地 prune（回执 `via:"prune"`），不调用任何模型；`ops.enabled=false` 也放行。
+  点名删除（「删除 p_xxx」）与纠错（「标记完成」）的旧口径不变。

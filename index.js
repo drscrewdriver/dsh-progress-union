@@ -24,10 +24,11 @@ import os from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
-import { guardRemovals } from './intent.js'
+import { classifyOpsInstruction, guardRemovals } from './intent.js'
 import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
 import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
 import { MAX_TIDY_OPS, planTidy, validateTidy } from './tidy.js'
+import { MAX_PRUNE_OPS, planPrune, validatePrune } from './prune.js'
 import { staleItems } from './stale.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
@@ -852,7 +853,8 @@ function planSlugFromText(text) {
   const m = /\.agents[\\/]+plans[\\/]+([A-Za-z0-9._-]{2,80})(?![A-Za-z0-9._-])/.exec(String(text || ''))
   return m ? m[1] : ''
 }
-const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate', 'tidy'])
+// 0.18.2：prune = 确定性「清理已完成」（本地算目标、零 LLM、可撤销）。
+const OPS_KINDS = new Set(['refine', 'mutate', 'ask', 'validate', 'tidy', 'prune'])
 const OPS_CHANGE_KINDS = new Set(['add', 'edit', 'remove'])
 // edit 至少要动这一个字段，否则这条改动落下去什么都没变（模型爱犯的空转）。
 const OPS_EDIT_FIELDS = ['title', 'status', 'percent', 'current', 'next', 'note', 'order']
@@ -3487,13 +3489,16 @@ export async function apply(ctx, config) {
     }
   }
 
-  async function applyChanges({ sessionId, changes, origin, expectedRevision, ackUserRevision }) {
+  async function applyChanges({ sessionId, changes, origin, expectedRevision, ackUserRevision, limit }) {
     const applyStartedAt = now()
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 240) {
       throw boardFail('INVALID_SESSION', '无效的 sessionId', { sessionId: String(sessionId ?? '').slice(0, 60) })
     }
     if (!Array.isArray(changes)) throw boardFail('INVALID_CHANGES', 'changes 必须是数组', { kind: typeof changes })
-    if (changes.length > MAX_CHANGES) throw boardFail('TOO_MANY_CHANGES', `一次最多提交 ${MAX_CHANGES} 项改动`, { max: MAX_CHANGES, got: changes.length })
+    // 0.18.2：limit 只给本地确定性动作（prune）用——集合语义不该被模型面的 50 条上限挡住；
+    // 模型工具面 / ops 提案仍走 MAX_CHANGES。
+    const changeLimit = Math.max(1, Math.trunc(finiteNumber(limit) === undefined ? MAX_CHANGES : Math.min(MAX_PRUNE_OPS, finiteNumber(limit))))
+    if (changes.length > changeLimit) throw boardFail('TOO_MANY_CHANGES', `一次最多提交 ${changeLimit} 项改动`, { max: changeLimit, got: changes.length })
     if (expectedRevision !== undefined && finiteNumber(expectedRevision) === undefined) {
       throw boardFail('INVALID_EXPECTED_REVISION', 'expectedRevision 必须是数字', { expectedRevision: String(expectedRevision).slice(0, 40) })
     }
@@ -3512,7 +3517,7 @@ export async function apply(ctx, config) {
     }
 
     // 0.18.0 R3（Phase 5）：整理是可撤销的——动手之前先留全字段快照（只留被这一批动过的项）。
-    const beforeById = (origin === 'tidy' || origin === 'ops') ? new Map(state.items.map((item) => [item.id, JSON.parse(JSON.stringify(item))])) : null
+    const beforeById = (origin === 'tidy' || origin === 'ops' || origin === 'prune') ? new Map(state.items.map((item) => [item.id, JSON.parse(JSON.stringify(item))])) : null
     // 批量改动在一次性克隆上验证并应用：半途失败会经由 HTTP 重试与 409 重放
     // 变成重复或半应用任务（board 原教训，原样保留）。
     const working = clone(state)
@@ -3548,6 +3553,7 @@ export async function apply(ctx, config) {
     // 「批后是否又被改过」——改过的条目不覆盖，回 undo-partial 明细（绝不静默吞掉）。
     let undoBatchId = ''
     const wantsUndoBatch = (origin === 'tidy' && records.length > 0) ||
+      (origin === 'prune' && records.length > 0) ||
       (origin === 'ops' && records.some((record) => record.kind === 'remove'))
     if (wantsUndoBatch) {
       const afterById = new Map(working.items.map((item) => [item.id, item]))
@@ -3556,7 +3562,7 @@ export async function apply(ctx, config) {
         batchId: newItemId(),
         at,
         revision: working.revision + 1,
-        origin: origin === 'ops' ? 'ops' : 'tidy',
+        origin: origin === 'ops' ? 'ops' : (origin === 'prune' ? 'prune' : 'tidy'),
         records: records.map((record) => ({
           kind: record.kind,
           itemId: record.itemId,
@@ -3567,6 +3573,7 @@ export async function apply(ctx, config) {
       }
       setUndoLog(working, appendTidyBatch(log, batch, TIDY_LOG_MAX))
       if (origin === 'tidy') pendingArchiveHint.set(sessionId, { reason: 'tidy', batchId: batch.batchId })
+      if (origin === 'prune') pendingArchiveHint.set(sessionId, { reason: 'prune', batchId: batch.batchId })
       undoBatchId = batch.batchId
     }
 
@@ -5511,6 +5518,14 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     throw error
   }
 
+  /** tidy / prune 共用：计划文档里的 task 行（未完成的才是「计划还没勾」）。 */
+  function planTaskRows(sid) {
+    const plan = scanPlan(sid)
+    const rows = []
+    if (plan) for (const phase of plan.phases) for (const task of (phase.tasks || [])) rows.push(task)
+    return rows
+  }
+
   async function runOps(body) {
     const sessionId = String(body && body.sessionId ? body.sessionId : '')
     if (!sessionId || sessionId.length > 240) badRequest('缺少有效的 sessionId')
@@ -5518,7 +5533,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!OPS_KINDS.has(op)) badRequest(`未知操作：${op || '(空)'}（可用 refine|mutate|ask|validate|tidy）`)
     // ops.enabled=false 只封花 token 的 LLM 动作；validate 是纯本地零 token 的板面体检，tidy 是
     // 确定性、带护栏、可撤销的本地整理——两者都不进 LLM，照常可用。
-    if (op !== 'validate' && op !== 'tidy' && cfg.ops.enabled !== true) forbidden('LLM 任务操作已在设置页关闭（ops.enabled=false）')
+    // 0.18.2：集合语义的 mutate（清理已完成）由本地 prune 承接，同样不花 token——
+    // ops.enabled=false 也放行；其余 LLM 动作照旧 403。
+    const bulkDoneLocal = op === 'mutate' && classifyOpsInstruction(text(body && body.question, 1200) || '').bulkDone
+    if (op !== 'validate' && op !== 'tidy' && op !== 'prune' && !bulkDoneLocal && cfg.ops.enabled !== true) forbidden('LLM 任务操作已在设置页关闭（ops.enabled=false）')
     const state = ensureState(sessionId)
     const question = text(body && body.question, 1200) || ''
     const targetId = String(body && body.targetId ? body.targetId : '')
@@ -5541,6 +5559,48 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     }
     if (op === 'mutate' && !question) badRequest('增删改操作需要一句指令')
     if (op === 'ask' && !question) badRequest('问询需要一个问题')
+
+    // 0.18.2 R1：「清理已完成」= 确定性集合动作。用户不需要背 id，也不受模型面单次 8 条限制：
+    // 目标由板自己算（status=done，按 order 升序），单批原子提交，可撤销，逐条回报。
+    async function runPrune({ keep = 0, olderThanDays = 0, dryRun = false } = {}) {
+      const planned = planPrune(state.items, { keep, olderThanDays, planTasks: planTaskRows(sessionId) })
+      const check = validatePrune(planned.ops, state.items, { maxOps: MAX_PRUNE_OPS })
+      const base = { stats: planned.stats, skipped: planned.skipped.slice(0, 40) }
+      if (!check.ok) return { ok: false, ...base, applied: false, changes: [], warnings: check.errors }
+      if (planned.ops.length === 0) {
+        const why = planned.stats.done === 0
+          ? '板上没有已完成项，无需清理'
+          : `没有可清理的已完成项（保留 ${planned.stats.kept} · 计划未勾 ${planned.stats.planOpen} · 未到期 ${planned.stats.recent}）`
+        return { ok: true, ...base, applied: false, changes: [], warnings: [], answer: why }
+      }
+      if (dryRun) {
+        return {
+          ok: true,
+          ...base,
+          applied: false,
+          changes: planned.ops.map((entry) => ({ id: entry.id, title: entry.title, removed: true })),
+          undoBatchId: '',
+          answer: `将清理 ${planned.ops.length} 项已完成（dryRun，未落盘）`,
+        }
+      }
+      const result = await applyChanges({
+        sessionId,
+        changes: planned.ops.map((entry) => ({ id: entry.id, remove: true })),
+        origin: 'prune',
+        limit: MAX_PRUNE_OPS,
+      })
+      return {
+        ok: true,
+        ...base,
+        applied: true,
+        changes: result.changed,
+        warnings: result.warnings || [],
+        undoBatchId: result.undoBatchId || '',
+        board: { total: result.snapshot.items.length, listed: 0, omitted: 0 },
+        snapshot: result.snapshot,
+        answer: `已清理 ${result.changed.length} 项已完成` + (result.undoBatchId ? `；撤销请用 batchId=${result.undoBatchId}` : ''),
+      }
+    }
 
     // 0.18.0 R3（Phase 5）：整理是确定性本地动作（planTidy 规则 + validateTidy 护栏），
     // 不进 LLM、不花 token；一批 ≤12 条且整批可撤销（batchId 见回执）。
@@ -5579,6 +5639,28 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
         board: { total: result.snapshot.items.length, listed: 0, omitted: 0 },
         snapshot: result.snapshot,
         answer: `已整理 ${result.changed.length} 项` + (result.tidyBatchId ? `；撤销请用 batchId=${result.tidyBatchId}` : ''),
+      }
+    }
+
+    // 0.18.2 R1：显式 prune 动作（面板「清理已完成 (N)」按钮）。零 LLM、零 token。
+    if (op === 'prune') {
+      const keep = Math.max(0, Math.trunc(Number(body && body.keep) || 0))
+      const olderThanDays = Math.max(0, Number(body && body.olderThanDays) || 0)
+      const out = await runPrune({ keep, olderThanDays, dryRun: body && body.dryRun === true })
+      return { op, ...out }
+    }
+
+    // 0.18.2 R1：mutation 指令是集合语义（清理已完成 / 清空 done / 归档旧完成）时，
+    // 本地直接 prune——不再进 LLM，也就不会因为「没点名 id / 超过 8 条」拒答。
+    if (op === 'mutate' && classifyOpsInstruction(question).bulkDone) {
+      const out = await runPrune({ keep: Math.max(0, Math.trunc(Number(body && body.keep) || 0)), olderThanDays: Math.max(0, Number(body && body.olderThanDays) || 0), dryRun: body && body.dryRun === true })
+      return {
+        op,
+        via: 'prune',
+        ...out,
+        answer: out.answer && out.answer.startsWith('已清理')
+          ? `按集合语义（清理已完成）本地执行，未调用模型：${out.answer}`
+          : out.answer,
       }
     }
 

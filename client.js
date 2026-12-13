@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.18.1"; /* ladder:ver */
+  var STAR_VERSION = "0.18.2"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -515,6 +515,11 @@ function usageLabel(view) {
       opsMutate: '按指令改板',
       // 0.18.0 R3：问询是只读动作，按钮文案必须自证，否则用户以为说了就会落板。
       opsAsk: '问询（只读）',
+      // 0.18.2：清理已完成是确定性本地动作（零 LLM）；按钮带完成数，数字就是这次会清掉的条数。
+      opsPrune: '清理已完成 ({n})',
+      opsPruneHint: '确定性本地动作：把已完成项整批清出板（进行中/未开始/计划未勾的一项不动），可撤销，不调用模型。',
+      opsPruneDone: '已清理 {n} 项已完成',
+      opsPruneNone: '没有可清理的已完成项',
       // 0.18.0 R4：整理卡——pendingTidy 一键应用 + 最近一批撤销（自动整理开着时只留撤销）。
       tidyTitle: '整理建议',
       tidyApply: '整理 {n} 项',
@@ -830,6 +835,11 @@ function usageLabel(view) {
       opsRefine: 'Refine',
       opsMutate: 'Apply',
       opsAsk: 'Ask (read-only)',
+      // 0.18.2: clearing done items is deterministic and local (zero LLM calls).
+      opsPrune: 'Clear done ({n})',
+      opsPruneHint: 'Deterministic local action: clears completed items off the board (doing/todo and plan-open items stay), undoable, no model call.',
+      opsPruneDone: 'Cleared {n} done items',
+      opsPruneNone: 'No completed items to clear',
       // 0.18.0 R4: tidy card — one-click apply of pendingTidy, undo of the last batch.
       tidyTitle: 'Tidy suggestions',
       tidyApply: 'Tidy {n} items',
@@ -1984,7 +1994,7 @@ function usageLabel(view) {
       return { think, kind, text, undoBatchId: String(json.undoBatchId || ''), applied: json.applied === true }
     }
 
-    function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError, tidy, onRefresh }) {
+    function LlmOpsBlock({ t, sessionId, disabled, onApplied, onError, tidy, onRefresh, doneCount }) {
       const [providers, setProviders] = useState([])
       const [provider, setProvider] = useState('')
       const [model, setModel] = useState('')
@@ -2073,6 +2083,30 @@ function usageLabel(view) {
         }
       }
 
+      // 0.18.2 R1：清理已完成 = 零 LLM 的确定性集合动作（服务端 planPrune + 单批原子删除 + 撤销批次）。
+      // 板满 50 槽、done 堆成山时，这颗按钮就是「不用背 id、不用调模型」的出口。
+      const [pruneBusy, setPruneBusy] = React.useState(false)
+      async function runPrune() {
+        if (pruneBusy || disabled || !sessionId) return
+        setPruneBusy(true)
+        setOut(null)
+        try {
+          const { response, body } = await postOps({ sessionId, op: 'prune' })
+          if (!response.ok || !body || body.ok === false) throw new Error((body && body.error) || ('HTTP ' + response.status))
+          const digest = opsOutcome(t, body)
+          // 板面自证：清掉 0 项时把服务端给的理由（保留 N / 计划未勾 N）原样透出。
+          setOut(digest)
+          if (body.applied === true && body.snapshot) onApplied(body.snapshot)
+          else if (typeof onRefresh === 'function') onRefresh()
+        } catch (caught) {
+          const message = errorText(caught)
+          setOut({ kind: 'bad', text: message })
+          onError(message)
+        } finally {
+          setPruneBusy(false)
+        }
+      }
+
       const tidyLine = formatTidyLine(tidy, t)
       const [tidyBusy, setTidyBusy] = React.useState(false)
       const [undoBusy, setUndoBusy] = React.useState(false)
@@ -2143,7 +2177,39 @@ function usageLabel(view) {
         }
       }
 
-      if (off) return null
+      const pruneButton = h(
+        'button',
+        {
+          key: 'prune',
+          type: 'button',
+          className: 'pb-btn',
+          disabled: Boolean(busy) || pruneBusy || disabled || doneCount <= 0,
+          title: t('opsPruneHint'),
+          onClick: () => { void runPrune() },
+        },
+        pruneBusy ? t('opsBusy') : t('opsPrune').replace('{n}', String(doneCount)),
+      )
+
+      // 0.18.2：清理已完成不花 token、不需要模型——ops 关了也保留这颗按钮，
+      // 否则「板堆满想清」的人会撞在一个整块消失的开关上。
+      if (off) {
+        return h(
+          'section',
+          { className: 'pb-ops' },
+          h(
+            'div',
+            { className: 'pb-ops-head' },
+            h('span', { className: 'pb-ops-title' }, t('opsTitle')),
+            h('span', { className: 'pb-ops-hint' }, t('opsPruneHint')),
+          ),
+          h('div', { className: 'pb-ops-btns' }, pruneButton),
+          out && out.text ? h(
+            'div',
+            { className: out.kind === 'ok' ? 'pb-ops-out' : `pb-ops-out ${out.kind}` },
+            out.text,
+          ) : null,
+        )
+      }
 
       return h(
         'section',
@@ -2219,6 +2285,7 @@ function usageLabel(view) {
             },
             busy === pair[0] ? t('opsBusy') : t(pair[1]),
           )),
+          pruneButton,
         ),
         tidyLine ? h(
           'div',
@@ -4138,6 +4205,7 @@ function usageLabel(view) {
                   onApplied: applyRemoteSnapshot,
                   onError: setActionError,
                   tidy: snapshot.tidy,
+                  doneCount: items.filter((item) => item.status === 'done').length,
                   onRefresh: refresh,
                 }),
                 h(
