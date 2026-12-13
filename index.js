@@ -209,6 +209,8 @@ export const Config = z.object({
       auto: z.boolean().default(false).volatile(),
       everyMs: z.number().default(120000).volatile(),
     }).default({}),
+    // 0.18.0 R4：ops 提示词里板面的字符预算（第二层额度；第一层相关命中最多 OPS_BOARD_RELEVANT 项）。
+    boardCharBudget: z.number().step(100).min(1200).default(8000).volatile(),
     // 0.18.0 R5（Phase 7）：思考强度（'' / off 表示不带推理字段）。软校验见 opsEffortOf：
     // 非法值回落宿主默认并 warn，绝不因为一个错字就封掉动板。
     thinkingEffort: z.string().default('').volatile(),
@@ -2493,7 +2495,7 @@ const DEFAULT_CONFIG = {
   notifyMajorChanges: true,
   // v0.7.0 R3：侧边栏 LLM 任务操作块。enabled=false 时 providers 面报 disabled、
   //   POST /ops 直接 403，客户端整块收起（不依赖 assistant 是否已配）。
-  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [], thinkingEffort: '', tidy: { auto: false, everyMs: 120000 } },
+  ops: { enabled: true, routeProvider: '', routeModel: '', preferLocal: true, fallbacks: [], thinkingEffort: '', boardCharBudget: OPS_BOARD_MAX_CHARS, tidy: { auto: false, everyMs: 120000 } },
   // 辅助 LLM（审查/监视 + 槽位管理 + 轮次草案）：
   //   mode: 'registered' 走宿主 llm.stream（选已注册 llm-pi-ai provider/model）；
   //         'direct' 走自建 OpenAI 兼容端点（baseUrl/apiKey/model）；'' 关。
@@ -5380,7 +5382,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
 
   function renderOpsBoard(state, opts) {
     const options = isObject(opts) ? opts : { maxChars: opts }
-    const budget = Math.max(1200, Number(options.maxChars) || OPS_BOARD_MAX_CHARS)
+    // 0.18.0 R4：字符预算可由 ops.boardCharBudget 覆盖（默认 8000，下限 1200）。
+    const budget = Math.max(1200, Number(options.maxChars) || Number(cfg.ops.boardCharBudget) || OPS_BOARD_MAX_CHARS)
     const items = state.items.slice().sort((a, b) => a.order - b.order)
     const staleIds = new Set(staleItems(state, now()).map((entry) => entry.id))
     const lengths = new Map(items.map((item) => [item.id, opsBoardItemLine(item, staleIds).length + 1]))

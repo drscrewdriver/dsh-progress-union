@@ -292,3 +292,40 @@ if (view && isArchive({ ...view, version: ARCHIVE_VERSION, board: { summary: {} 
 - [ ] ETA 缓存不超过 `staleMin`
 - [ ] 归档读不到时先看 `degraded` / `reason`，不要把 `missing` 当坏版
 - [ ] 归档路径用 `ARCHIVE_ROUTES`，`handoff` 只读不写
+
+## 8. 0.18.0 新增面：身份 key / 镜像格式 / 整理与撤销 / 错误码 / 思考强度
+
+### 8.1 身份 key：item.key
+
+快照里的每一项都带 key：由归一标题派生（折叠空白、去掉尾部 -2 这类重名后缀），改标题不改变身份。
+id 与 key 都可作为改动目标；快照另给 percentChangedAt（最近一次 status/percent 实质变化的时间，
+legacy 项回落 updatedAt），落伍/停摆判定读它。
+
+### 8.2 todo 镜像格式
+
+一条板项对应一条官方 todo，镜像 content 即该行：done 只有标题；doing/blocked 带进度与当前动作
+（例如「[~] 标题（40%）· 当前：跑集成测试」）。镜像条数上限是 todo.maxMirrorItems（0 = 跟随单次改动上限 50），
+超出部分不写镜像，改在 snapshot.mirrorReport 里给 listed / hidden / hiddenByStatus——
+镜像条数少于板是截断所致，不得据此删板。
+
+### 8.3 整理（tidy）与撤销（undo）
+
+/ops 的 op=tidy 是确定性动作（零 LLM）：同 key / 归一标题 100% 相同合并、close done 孪生、补 plan 缺项，
+回执带 undoBatchId。撤销有两条入口，共用同一条环：POST /progress-union/tidy/undo 与
+POST /progress-union/ops/undo（body 为 sessionId + batchId）。环存在 state.undoLog（旧板写在 tidyLog 下，
+读到即搬），保留最近 10 批；批后被改过的条目不会被覆盖，回执给 partial 明细（id/title/reason）。
+origin=ops 的批次只在含删除时入环（每条带 before 快照），这是「误删可整批还原」的依据。
+
+### 8.4 结构化错误码
+
+写板/撤销失败一律是返回值，不是异常：ok:false + error:{ code, message, details, snapshot? }。
+常见 code：INVALID_SESSION、INVALID_BATCH、BATCH_NOT_FOUND（批次已被挤出环）、
+AMBIGUOUS_TITLE（归一标题多义，details 给候选）、GATE_BOARD（目标收口时板未完成，
+details.blockers 与 details.suggestions 可照抄修复）、GATE_PLAN（板已完成但 tasks.md 有余项，
+details.unchecked 带 file:line）。
+
+### 8.5 思考强度
+
+ops.thinkingEffort 取空串 / off / low / medium / high（空 = 不带推理字段；非法值回落宿主默认并 warn）。
+/ops 回执给 effort 与 reasoning（不超过 4000 字，面板折叠显示）。自动改板默认禁删：
+assistant.allowRemove 默认 false，observer 助手提议的 remove 一律丢弃并在观察块报 dropped-removes:N。

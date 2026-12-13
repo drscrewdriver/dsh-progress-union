@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- 版本阶梯到 `0.18.0-rc.1`（仅 rc）；`ops.boardCharBudget` 进配置面；consumer-guide 增 8.1–8.5 五节；README 增配置键一览。
+
 - 归档保留 10→30 版且天数优先；归档版追加 `undo:{batchId,origin,changes}` 回放摘要（版本握手不变）。
 
 - 设置卡新增「思考强度」下拉（空/off/low/medium/high），写 `ops.thinkingEffort`（zh/en）。
