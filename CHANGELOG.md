@@ -3,19 +3,10 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
-## 0.18.0-rc.1 (2026-12-14)
+## 0.18.0 (2026-12-15)
 
-**0.18.0 预发布（板面真相）：板面是唯一真相，面板 / 官方 todo 镜像 / ops 提示词三面同步且可指认。**
+**0.18.0 正式版（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
 
-- 已发布到 npm 的 `rc` 线（`dist-tags`: `latest=0.17.1` / `rc=0.18.0-rc.1`），`latest` 不动。
-- `0.17.1-rc.1` 的 anchor `planSlug` 已并入本线（merge `d4b9af7`，与 `0.18.0` 的特性并存，`ANCHOR_VERSION` 仍为 1）。
-- 版本阶梯到 `0.18.0-rc.1`（仅 rc）；`ops.boardCharBudget` 进配置面；consumer-guide 增 8.1–8.5 五节；README 增配置键一览。
-- 归档保留 10→30 版且天数优先；归档版追加 `undo:{batchId,origin,changes}` 回放摘要（版本握手不变）。
-- 设置卡新增「思考强度」下拉（空/off/low/medium/high），写 `ops.thinkingEffort`（zh/en）。
-- 自动改板默认禁删：新增 `assistant.allowRemove`（默认 false），observer 助手的 remove 一律丢弃并在观察块报 `dropped-removes:N`。
-- ops 回执：思考区折叠（reasoning 优先）、删除拦截单独成行、误删批次给「撤销本次改动」按钮（zh/en）。
-- 撤销环统一：tidy 与 ops 共用一条 `state.undoLog`（旧板 `tidyLog` 读到即搬），ops 误删批次落 before 快照，新增 `POST /progress-union/ops/undo`。
-**0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
 - 身份：新增 `identity.js`，按 key 与归一标题推导稳定任务身份，重复标题加后缀。
 - 镜像：`mirror.js` 保语义镜像（doing 百分比 / blocked 阻塞 / done 只留标题），隐藏项按状态计入
   `mirrorReport`，面板出「镜像 50/88（隐藏 38：done 28 / todo 10）」自证行。
@@ -39,8 +30,11 @@
   `droppedRemoves` + warning（绝不静默、绝不 502）。
 - 可见：ops 提示词按字符预算三层渲染（问题相关前 20 项 → order 填额度 → 省略行列出 id），
   回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
-- 通道说明：本版走 `rc` 预发布线（`latest` 仍指 `0.17.0`），供 `dsh-union-taskboard` 0.7.0-rc.9 的
-  执行区计划名 chip 消费。
+- 通道：走 `latest` 正式线（`0.18.0-rc.1` 已在 `rc` 线验证同一内容）。`0.17.1-rc.1` 的 anchor
+  `planSlug` 已并入本线（merge `d4b9af7`），`ANCHOR_VERSION` 仍为 1。
+- `ops.boardCharBudget` 进配置面；consumer-guide 增 8.1–8.5 五节；README 增配置键一览。
+- 归档保留 10→30 版且天数优先；归档版追加 `undo:{batchId,origin,changes}` 回放摘要（版本握手不变）。
+
 
 ## 0.17.1 (2026-12-14)
 
