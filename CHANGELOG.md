@@ -2,6 +2,18 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.14.0 (2026-12-13)
+
+**0.14.0 正式版：设置页 / bundle 卡 star 行落地，双清单版本校验进入 prepack 主链路。**
+
+- star 挂载点 `dsh-star-settings` 进 `ProgressUnionSettings` 返回树：主设置分节 + 插件详情页配置卡
+  两个座位与右侧面板共用 `window.__StarPanel` 与收敛键 `dsh.star.progress-union.v4.supported`——
+  任一面点过「我已支持」，三面同时收敛成「仓库地址 + 💬 issue」，不分面计数。
+- `scripts/star-version.mjs --check` 同时校验 `dsh.plugin.json` 与 `package.json` 同版本，漂移时
+  打印两侧值并退码 1；写入模式（`prepack`）一并改回真源值。`test/version-single-source.test.mjs` 钉住。
+- 面板代际 v1；下一版起升到 v2。
+- 全量 `npm test`：421 passed / 0 failed。
+
 ## 0.14.0-rc.1 (2026-12-13)
 
 **feat(settings)：star 行进主设置分节与 bundle 详情页配置卡——同一个挂载点、同一套收敛键。**
