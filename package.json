@@ -56,6 +56,8 @@
     "identity.js",
     "mirror.js",
     "tidy.js",
+    "stale.js",
+    "intent.js",
     "client.js",
     "cordis.patch.yml",
     "dsh.plugin.json",

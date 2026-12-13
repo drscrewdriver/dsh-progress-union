@@ -1,0 +1,112 @@
+/**
+ * 0.18.0 R5（Phase 7）：ops 指令意图分类与删除护栏。纯函数、零依赖、零 LLM。
+ *
+ * 事故背景：「已完成 / 没跟上 / 落后」被模型读成「删掉这条」→ 一次纠错把整条任务
+ * 从板上抹掉，且用户看不见发生了什么。这里用确定性规则兜底：
+ *  - 只有指令里出现显式删除动词，remove 才可能被放行；
+ *  - 有删除动词但没点名对象，同样不放行（要求点名 id / 标题）；
+ *  - 纠错类动词（完成/没跟上/落后/同步/更新/标记/改成…）只许 edit，删的一律丢弃并要求重问。
+ * 护栏只做「丢弃 + 说明」，不擅自把 remove 改写成 edit——改什么由模型决定。
+ */
+
+const REMOVE_VERB_RE = /删除|删掉|删了|删|移除|去掉|干掉|清理掉|清理|剔除|清除|\bdelete\b|\bremove\b|\bdrop\b/i
+const PROGRESS_VERB_RE = /完成|做完|已完成|没跟上|没进展|落后|进度不对|进度有误|同步|更新|刷新|标记|改成|改为|补上|\bdone\b|\bfinished\b|catch[\s-]?up|\bbehind\b|\bmark\b|\bupdate\b/i
+
+/** 指令里被点名的对象：id（p_xxx / task_12）、引号包起来的标题、或「删除 X 这一条」里的 X。 */
+const ID_TOKEN_RE = /\b(?:p_[A-Za-z0-9_]{3,}|task_\d+)\b/g
+const QUOTED_RE = /[「『"']([^」』"']{1,80})[」』"']/g
+const AFTER_REMOVE_RE = /(?:删除|删掉|移除|去掉|剔除|清除|delete|remove|drop)\s*[:：]?\s*([^\s，。,；;]{2,60})/gi
+
+function textOf(value) {
+  return typeof value === 'string' ? value : ''
+}
+
+/**
+ * @param {string} instruction
+ * @returns {{removeVerb: boolean, progressVerb: boolean, targets: string[]}}
+ */
+export function classifyOpsInstruction(instruction) {
+  const text = textOf(instruction)
+  if (!text.trim()) return { removeVerb: false, progressVerb: false, targets: [] }
+  const targets = []
+  const push = (value) => {
+    const token = String(value || '').trim()
+    if (!token) return
+    if (targets.some((existing) => existing.toLowerCase() === token.toLowerCase())) return
+    targets.push(token)
+  }
+  for (const m of text.matchAll(ID_TOKEN_RE)) push(m[0])
+  for (const m of text.matchAll(QUOTED_RE)) push(m[1])
+  // 「删除 X」里没加引号的对象也算点名；只取紧跟在删除动词后的第一个词。
+  for (const m of text.matchAll(AFTER_REMOVE_RE)) push(m[1])
+  return {
+    removeVerb: REMOVE_VERB_RE.test(text),
+    progressVerb: PROGRESS_VERB_RE.test(text),
+    targets,
+  }
+}
+
+function isRemoveChange(change) {
+  if (!change || typeof change !== 'object') return false
+  return change.remove === true || String(change.kind || '').trim() === 'remove'
+}
+
+/** 这条 remove 指向的对象是否在点名列表里（按 id / key / 归一标题/标题包含判断）。 */
+function targetsChange(change, targets, items) {
+  if (targets.length === 0) return false
+  const id = textOf(change.id).trim()
+  const key = textOf(change.key).trim()
+  const title = textOf(change.title).trim()
+  const known = new Map((Array.isArray(items) ? items : []).map((item) => [String(item.id || ''), item]))
+  const knownItem = id ? known.get(id) : null
+  const haystack = [
+    id,
+    key,
+    title,
+    knownItem ? textOf(knownItem.title) : '',
+    knownItem ? textOf(knownItem.key) : '',
+  ].filter(Boolean).map((value) => value.toLowerCase())
+  for (const target of targets) {
+    const needle = target.toLowerCase()
+    if (!needle) continue
+    for (const value of haystack) {
+      if (value === needle || value.includes(needle)) return true
+    }
+  }
+  return false
+}
+
+/**
+ * @param {{op?: string, instruction?: string, changes?: Array<object>, items?: Array<object>}} input
+ * @returns {{changes: Array<object>, dropped: Array<{id:string,title:string,reason:string}>, reask: string}}
+ */
+export function guardRemovals({ op, instruction, changes, items } = {}) {
+  const list = Array.isArray(changes) ? changes : []
+  const kind = String(op || '').trim()
+  const removals = list.filter(isRemoveChange)
+  // 只有带工具的指令面需要护栏；ask / validate / tidy 不在此列。
+  if ((kind !== 'mutate' && kind !== 'refine') || removals.length === 0) {
+    return { changes: list, dropped: [], reask: '' }
+  }
+  const intent = classifyOpsInstruction(instruction)
+  if (!intent.removeVerb) {
+    return {
+      changes: list.filter((change) => !isRemoveChange(change)),
+      dropped: removals.map((change) => ({ id: textOf(change.id), title: textOf(change.title), reason: 'no-remove-verb' })),
+      reask: '这是纠错进度（完成/没跟上/落后），不是删除：请改用 edit 更新 status/percent；确要删除请在指令里写明「删除 <id 或标题>」。',
+    }
+  }
+  const allowed = []
+  const dropped = []
+  for (const change of removals) {
+    if (targetsChange(change, intent.targets, items)) allowed.push(change)
+    else dropped.push({ id: textOf(change.id), title: textOf(change.title), reason: 'target-not-named' })
+  }
+  return {
+    changes: list.filter((change) => !isRemoveChange(change) || allowed.includes(change)),
+    dropped,
+    reask: dropped.length > 0
+      ? '删除必须点名对象：请在指令里带上要删除任务的 id 或标题（例如「删除 p_xxx」）。'
+      : '',
+  }
+}
