@@ -24,6 +24,7 @@ import os from 'node:os'
 import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
+import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
@@ -1800,16 +1801,77 @@ function todoMirrorOf(state) {
   }
 }
 
+// 0.18.0 R1：key 是身份，title 只是显示字段。旧板一次性补算并保证唯一（冲突加 -2/-3 后缀），
+// 按 (order,id) 的稳定顺序分配——同一份板反复读取得到同一组 key，改名不重算。
+function ensureItemKeys(items) {
+  const ordered = [...items].sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0) || String(a.id || '').localeCompare(String(b.id || '')))
+  const used = new Set()
+  for (const item of ordered) {
+    let key = typeof item.key === 'string' ? item.key.trim() : ''
+    if (!key) {
+      key = deriveKey({ planTaskId: item.planTaskId, title: item.title })
+      item.key = key
+    }
+    if (!used.has(key)) {
+      used.add(key)
+      continue
+    }
+    let suffix = 2
+    while (used.has(`${key}-${suffix}`)) suffix += 1
+    item.key = `${key}-${suffix}`
+    used.add(item.key)
+  }
+}
+
 function normalizeItems(items) {
   items.sort((a, b) => a.order - b.order || a.updatedAt - b.updatedAt || a.id.localeCompare(b.id))
   items.forEach((item, index) => {
     item.order = index
   })
+  ensureItemKeys(items)
+}
+
+function codedError(code, message, details) {
+  const error = new Error(message)
+  error.code = code
+  if (isObject(details)) error.details = details
+  return error
+}
+
+function normalizedKey(value) {
+  return String(value ?? '').trim().slice(0, 120)
+}
+
+// 新增时确定 key：调用方显式给的优先（同一件事在别处已有身份时沿用），否则派生一次后不再重算。
+function adoptRequestedKey(change, title) {
+  const wanted = normalizedKey(change.key)
+  return wanted || deriveKey({ planTaskId: change.planTaskId, title })
+}
+
+// ID_NOT_FOUND 的可执行形态：带上 2–3 个近似候选（id + title），让调用方下一次就能改对。
+function idNotFound(state, change, { remove = false } = {}) {
+  const wantedId = typeof change.id === 'string' ? change.id.trim() : ''
+  const wantedKey = normalizedKey(change.key)
+  const wantedTitle = typeof change.title === 'string' ? change.title.trim() : ''
+  const near = wantedTitle ? suggestSimilar(state.items, wantedTitle, 3) : []
+  const wanted = wantedId || wantedKey || wantedTitle || '(未提供 id/title)'
+  // 删除路径保留旧文案前缀「找不到要删除的任务」，外部诊断与既有断言依赖它。
+  const base = remove
+    ? `找不到要删除的任务：${wanted}`
+    : wantedId
+      ? `找不到 id 为「${wantedId}」的任务；若要新增请同时提供 title（新增时 id 可省略，或与 title 一起传以固定 id）`
+      : wantedKey
+        ? `找不到 key 为「${wantedKey}」的任务；请用 id 或 title 指定，或带 title 新增`
+        : '新增任务必须提供 title；更新任务必须提供 id、key 或精确 title'
+  const message = near.length ? `${base}。近似候选：${near.map((c) => `${c.id}「${c.title}」`).join('；')}` : base
+  return codedError('ID_NOT_FOUND', message, { id: wantedId, key: wantedKey, title: wantedTitle, candidates: near })
 }
 
 function itemView(item) {
   return {
     id: item.id,
+    // 0.18.0 R1：身份随快照外露，模型下一轮可直接用 key 更新。
+    key: typeof item.key === 'string' ? item.key : '',
     title: item.title,
     status: item.status,
     percent: item.percent,
@@ -2489,6 +2551,8 @@ export async function apply(ctx, config) {
       if (typeof g.pausedReason !== 'string') g.pausedReason = ''
       if (!Number.isFinite(g.pausedAt) || g.pausedAt < 0) g.pausedAt = 0
     }
+    // 0.18.0 R1：旧板首次读取即补 key（无独立迁移脚本）；改标题不改变身份。
+    ensureItemKeys(state.items)
     hydrateOnce(sessionId)
     return state
   }
@@ -2956,24 +3020,15 @@ export async function apply(ctx, config) {
   }
 
   function findItem(state, change) {
-    // id 命中即返回；id 给了但板上没有时**继续用 title 兜底**——模型常常在新增时
-    // 自己编一个语义 id（如 "verify-theory"），下一步又拿它更新。旧实现 id 未命中就
-    // 直接 return undefined，于是下一步被当成"新增却缺 title"而整批抛错（实测会话
-    // 22590b8b turn 10 第 24 步）。兜底后同批带 title 的更新仍能落到正确的条目上。
-    if (typeof change.id === 'string' && change.id.trim()) {
-      const id = change.id.trim()
-      const byId = state.items.find((item) => item.id === id)
-      if (byId) return byId
-    }
-    if (typeof change.title === 'string' && change.title.trim()) {
-      const title = change.title.trim()
-      const matches = state.items.filter((item) => item.title === title)
-      if (matches.length > 1) {
-        throw new Error(`标题「${title}」对应多个任务，请用 id 指定`)
-      }
-      return matches[0]
-    }
-    return undefined
+    // 0.18.0 R1：id → key → 归一标题。id 给了但板上没有时继续用 key/title 兜底——
+    // 模型常在新增时自编语义 id，下一步又拿它更新（原兜底动机保留）。
+    // 多义返回 { item: null, candidates }：绝不静默取第一个（旧实现按原始 title 精确比对，
+    // 空白/截断差异会漏命中，同一条被反复新增）。
+    return findItemCandidates(state.items, {
+      id: typeof change.id === 'string' ? change.id.trim() : '',
+      key: normalizedKey(change.key),
+      title: typeof change.title === 'string' ? change.title : '',
+    })
   }
 
   /**
@@ -2988,10 +3043,17 @@ export async function apply(ctx, config) {
   function applyOneChange(state, change, origin, at, records, warnings) {
     if (!isObject(change)) throw new Error('changes 的每一项必须是对象')
     const remove = change.remove === true
-    const existing = findItem(state, change)
+    const found = findItem(state, change)
+    if (found.item === null) {
+      const wanted = normalizeIdentityTitle(change.title || change.key || change.id)
+      throw codedError('AMBIGUOUS_TITLE', `标题「${wanted}」对应多个任务，请用 id 或 key 指定`, {
+        candidates: found.candidates.slice(0, 5),
+      })
+    }
+    const existing = found.item
 
     if (remove) {
-      if (!existing) throw new Error(`找不到要删除的任务：${change.id || change.title || '(未提供 id/title)'}`)
+      if (!existing) throw idNotFound(state, change, { remove: true })
       state.items = state.items.filter((item) => item.id !== existing.id)
       records.push({ kind: 'remove', itemId: existing.id, title: existing.title, fields: [] })
       return
@@ -2999,12 +3061,7 @@ export async function apply(ctx, config) {
 
     const hasTitle = typeof change.title === 'string' && change.title.trim()
     if (!existing && !hasTitle) {
-      const wanted = typeof change.id === 'string' && change.id.trim() ? change.id.trim() : ''
-      throw new Error(
-        wanted
-          ? `找不到 id 为「${wanted}」的任务；若要新增请同时提供 title（新增时 id 可省略，或与 title 一起传以固定 id）`
-          : '新增任务必须提供 title；更新任务必须提供 id 或精确 title',
-      )
+      throw idNotFound(state, change)
     }
 
     if (!existing) {
@@ -3021,6 +3078,8 @@ export async function apply(ctx, config) {
       const percent = status === 'done' ? 100 : Math.max(0, Math.min(100, Math.round(finiteNumber(change.percent) ?? 0)))
       const item = {
         id: adoptRequestedId(change),
+        // 0.18.0 R1：身份写在新增时，之后编辑一律不重算（改名不改身份）。
+        key: adoptRequestedKey(change, title),
         title,
         status,
         percent,
@@ -7420,7 +7479,7 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       tools.register({
         name: 'progress_update',
         description:
-          '维护用户可见进度板。每个用户回合开始时若板为空，先调用本工具建立任务，再执行其他操作。只在子目标完成、状态/百分比实质变化、用户新任务或用户改动时增量更新；只发变化项，不重发整份计划。用户改动处理后传 ackUserRevision；仅确认传 changes=[]。',
+          '维护用户可见进度板。每个用户回合开始时若板为空，先调用本工具建立任务，再执行其他操作。只在子目标完成、状态/百分比实质变化、用户新任务或用户改动时增量更新；只发变化项，不重发整份计划。用户改动处理后传 ackUserRevision；仅确认传 changes=[]。身份约定：更新优先传 id，其次传 key，最后才用 title；**标题是显示字段**，可以改写/截断，改名不会改变身份（key 不变）。title 命中多义会报 AMBIGUOUS_TITLE（附候选 id/key），请改用 id/key；找不到项报 ID_NOT_FOUND 并附近似候选。删除传 remove:true（或 kind:"remove"）。',
         parameters: {
           type: 'object',
           additionalProperties: false,
@@ -7434,7 +7493,11 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
                 additionalProperties: false,
                 properties: {
                   id: { type: 'string' },
-                  title: { type: 'string' },
+                  // 0.18.0 R1：身份字段。更新优先 id，其次 key，最后才用 title；
+                  // 新增可自带 key 以固定身份（省略时按 plan 任务号/标题任务号/标题指纹派生）。
+                  key: { type: 'string', description: '任务身份（如 tag:b9 / plan:task_1 / t:1a2b3c4d）；标题可改，key 不变。' },
+                  kind: { type: 'string', enum: ['add', 'edit', 'remove'], description: '改动类型；remove 与 remove:true 等价。' },
+                  title: { type: 'string', description: '显示标题；可改写、可截断，改名不改变身份（key 不变）。' },
                   status: { type: 'string', enum: ['todo', 'doing', 'done', 'blocked'] },
                   percent: { type: 'number', minimum: 0, maximum: 100 },
                   current: { type: 'string' },
@@ -7446,6 +7509,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               },
             },
             ackUserRevision: { type: 'integer', minimum: 0 },
+            // 0.18.0 R1：乐观并发。与板上 revision 不符时返回 REVISION_CONFLICT（不写板）。
+            expectedRevision: { type: 'integer', minimum: 0 },
           },
           required: ['changes'],
         },
