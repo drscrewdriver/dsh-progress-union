@@ -42,6 +42,7 @@
     "./client": "./client.js",
     "./anchor": "./anchor.js",
     "./archive": "./archive.js",
+    "./identity": "./identity.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -51,6 +52,7 @@
     "index.js",
     "anchor.js",
     "archive.js",
+    "identity.js",
     "client.js",
     "cordis.patch.yml",
     "dsh.plugin.json",
