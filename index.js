@@ -3265,6 +3265,7 @@ export async function apply(ctx, config) {
   }
 
   async function applyChanges({ sessionId, changes, origin, expectedRevision, ackUserRevision }) {
+    const applyStartedAt = now()
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 240) {
       throw boardFail('INVALID_SESSION', '无效的 sessionId', { sessionId: String(sessionId ?? '').slice(0, 60) })
     }
@@ -3352,6 +3353,12 @@ export async function apply(ctx, config) {
     const wasGoalComplete = Boolean(working.goal && working.goal.phase === 'complete')
     let goalReopened = false
     if (revisionChanged || (origin === 'agent' && ackUserRevision !== undefined)) {
+      // 0.18.0 R2：排障埋点——只在存储记录里，不进 publicSnapshot（不占模型上下文）。
+      working.timing = {
+        lastApplyMs: Math.max(0, Math.round(now() - applyStartedAt)),
+        lastAt: now(),
+        lastRecords: records.length,
+      }
       states.set(sessionId, working)
       await persist(sessionId)
       // 0.12.0 R2：persist 里的 enforceGoalComplete 可能把 complete 回退成 active。
