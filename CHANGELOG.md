@@ -2,36 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
-## 0.17.1 (2026-12-14)
-## 0.17.1-rc.1 (2026-12-14)
 
-**进度锚点只追加一个字段：`planSlug`（会话显式绑定的计划目录名）。`ANCHOR_VERSION` 仍为 `1`。**
+## 0.18.0-rc.1 (2026-12-14)
 
-- `buildAnchor()` 的返回体在 `updatedAt` 之后追加 `planSlug: String((state && state.planSlug) || '')`：
-  绑定过计划的会话给出 slug，未绑定给出空串（不是 `null`、不是 `undefined`），消费方可以直接当字符串拼。
-- 只追加、不改既有键：`version` / `sessionId` / `revision` / `updatedAt` / `board` / `time` / `userEdits` /
-  `persistent` / `slotTrail` / `archive` 逐键仍在，老 consumer 忽略未知键即可，因此 `ANCHOR_VERSION` 不升。
-- 断言：`test/anchor.test.mjs` 新增一例，钉住「绑定后带出 slug / 未绑定带出空串 / `version === 1` /
-  顶层键集合只多 `planSlug` 一个」。
-- 顺带补上两个「用了但没定义」的样式类（`.pb-dock-enable` / `.pb-side-mirror`），并让
-  `scripts/check-surface-classes.mjs` 跳过注释行——它此前把自己的文档示例当成漏洞报出来。
+**0.18.0 预发布（板面真相）：板面是唯一真相，面板 / 官方 todo 镜像 / ops 提示词三面同步且可指认。**
 
-## [Unreleased]
-
+- 已发布到 npm 的 `rc` 线（`dist-tags`: `latest=0.17.1` / `rc=0.18.0-rc.1`），`latest` 不动。
+- `0.17.1-rc.1` 的 anchor `planSlug` 已并入本线（merge `d4b9af7`，与 `0.18.0` 的特性并存，`ANCHOR_VERSION` 仍为 1）。
 - 版本阶梯到 `0.18.0-rc.1`（仅 rc）；`ops.boardCharBudget` 进配置面；consumer-guide 增 8.1–8.5 五节；README 增配置键一览。
-
 - 归档保留 10→30 版且天数优先；归档版追加 `undo:{batchId,origin,changes}` 回放摘要（版本握手不变）。
-
 - 设置卡新增「思考强度」下拉（空/off/low/medium/high），写 `ops.thinkingEffort`（zh/en）。
-
 - 自动改板默认禁删：新增 `assistant.allowRemove`（默认 false），observer 助手的 remove 一律丢弃并在观察块报 `dropped-removes:N`。
-
 - ops 回执：思考区折叠（reasoning 优先）、删除拦截单独成行、误删批次给「撤销本次改动」按钮（zh/en）。
-
 - 撤销环统一：tidy 与 ops 共用一条 `state.undoLog`（旧板 `tidyLog` 读到即搬），ops 误删批次落 before 快照，新增 `POST /progress-union/ops/undo`。
-
 **0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
-
 - 身份：新增 `identity.js`，按 key 与归一标题推导稳定任务身份，重复标题加后缀。
 - 镜像：`mirror.js` 保语义镜像（doing 百分比 / blocked 阻塞 / done 只留标题），隐藏项按状态计入
   `mirrorReport`，面板出「镜像 50/88（隐藏 38：done 28 / todo 10）」自证行。
@@ -57,6 +41,29 @@
   回执带 `board:{total,listed,omitted}`；问询按钮与回执自报「只读」。
 - 通道说明：本版走 `rc` 预发布线（`latest` 仍指 `0.17.0`），供 `dsh-union-taskboard` 0.7.0-rc.9 的
   执行区计划名 chip 消费。
+
+## 0.17.1 (2026-12-14)
+
+**0.17.1 正式版：把 `0.17.1-rc.1` 的 anchor `planSlug` 收为稳定补丁，`latest` 指到本版。**
+
+- 内容与 `0.17.1-rc.1` 一致：`buildAnchor()` 只在 `updatedAt` 之后追加 `planSlug`（未绑定给空串，
+  不是 `null`/`undefined`），`ANCHOR_VERSION` 仍为 `1`，顶层键集合只多这一个键。
+- 为什么单独发一个补丁版：`dsh-union-taskboard` 0.7.0-rc.9 的执行区计划名 chip 消费该字段，
+  而 `0.18.0` 主线还在 rc 阶段；用正式补丁把这条依赖钉在稳定线上，不逼面板依赖预发布版本。
+- 通道：走 `latest` 正式线；`rc` 标签留给 `0.18.0` 预发布线，互不覆盖。
+
+
+## 0.17.1-rc.1 (2026-12-14)
+**进度锚点只追加一个字段：`planSlug`（会话显式绑定的计划目录名）。`ANCHOR_VERSION` 仍为 `1`。**
+
+- `buildAnchor()` 的返回体在 `updatedAt` 之后追加 `planSlug: String((state && state.planSlug) || '')`：
+  绑定过计划的会话给出 slug，未绑定给出空串（不是 `null`、不是 `undefined`），消费方可以直接当字符串拼。
+- 只追加、不改既有键：`version` / `sessionId` / `revision` / `updatedAt` / `board` / `time` / `userEdits` /
+  `persistent` / `slotTrail` / `archive` 逐键仍在，老 consumer 忽略未知键即可，因此 `ANCHOR_VERSION` 不升。
+- 断言：`test/anchor.test.mjs` 新增一例，钉住「绑定后带出 slug / 未绑定带出空串 / `version === 1` /
+  顶层键集合只多 `planSlug` 一个」。
+- 顺带补上两个「用了但没定义」的样式类（`.pb-dock-enable` / `.pb-side-mirror`），并让
+  `scripts/check-surface-classes.mjs` 跳过注释行——它此前把自己的文档示例当成漏洞报出来。
 
 ## 0.17.0 (2026-12-13)
 
