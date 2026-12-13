@@ -205,4 +205,13 @@ test('0.18.1 R3 回灌防护：板超镜像上限（66 项）→ prune 也 0 个
   assert.equal(sig(), first)
   assert.equal(sig(), first)
   assert.equal(JSON.parse(first).length, 8)
+  // 新任务进板：镜像仍 50 条、新任务照常进（活动项优先于被让位的 done），done 让位数不变
+  const withNew = { items: items.concat([{ id: 'p_new', key: 'k_new', title: '新加的任务', status: 'todo', percent: 0, order: 66 }]) }
+  const next = buildMirror(withNew, 50)
+  assert.equal(next.listed, 50)
+  assert.equal(next.total, 67)
+  assert.ok(next.todos.some((todo) => todo.content.startsWith('新加的任务')), '新任务必须进镜像')
+  // 上限固定 50：多一条活动项 = 多让位一条 done（16 → 17），但仍只隐藏不删
+  assert.equal(next.evictedTotal, 17)
+  assert.equal(next.evictedTotal, next.hiddenByStatus.done, '让位总数与 hiddenByStatus.done 同口径')
 })
