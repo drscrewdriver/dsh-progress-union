@@ -60,8 +60,9 @@ test('映射：done→completed、仅首条 doing→in_progress、todo/blocked�
   const writes = harness.appends.filter((w) => w.type === 'todo/write')
   assert.equal(writes.length, 1, '去抖后只写一次')
   const todos = writes[0].data.todos
-  assert.deepEqual(todos.map((t) => t.status), ['completed', 'pending', 'in_progress', 'pending'])
-  assert.deepEqual(todos.map((t) => t.content), ['甲', '乙', '丙', '丁'])
+  // 0.18.0 R2：状态优先选片（doing > blocked > todo > done），content 带百分比/阻塞标记。
+  assert.deepEqual(todos.map((t) => t.status), ['in_progress', 'pending', 'pending', 'completed'])
+  assert.deepEqual(todos.map((t) => t.content), ['丙 · 0%', '丁 · 阻塞', '乙', '甲'])
   assert.equal(todos.filter((t) => t.status === 'in_progress').length, 1)
   assert.equal((await snapshot(harness)).todo.sync, 'reconcile')
 })

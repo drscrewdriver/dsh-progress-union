@@ -25,6 +25,7 @@ import path from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { ANCHOR_VERSION, ANCHOR_ROUTES, BOARD_STATUSES } from './anchor.js'
 import { deriveKey, findItemCandidates, suggestSimilar, normalizeTitle as normalizeIdentityTitle } from './identity.js'
+import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
@@ -1722,36 +1723,11 @@ function readCapped(file, maxBytes) {
   }
 }
 
-// —— v0.3.0：板 → 官方 todo 的纯映射（content 唯一非空、in_progress ≤1）——
+// —— v0.3.0：板 → 官方 todo 的纯映射 ——
+// 0.18.0 R2：委托 mirror.buildMirror——状态优先选片（doing 不再被条数预算挤出窗口）、
+// 富 content（百分比/当前动作/阻塞）、仅首条 doing → in_progress、content 去重。
 function boardToTodos(state, maxItems, opts) {
-  const limit = Math.max(1, Number(maxItems) || 12)
-  const items = (Array.isArray(state && state.items) ? state.items : [])
-    .slice()
-    .sort((a, b) => a.order - b.order || a.updatedAt - b.updatedAt || a.id.localeCompare(b.id))
-    .slice(0, limit)
-  const todos = []
-  const seen = new Set()
-  let doingSeen = false
-  // v0.5.0：rich 模式把 group / percent 一并带出（任务表转出的步骤细节不再被削平）。
-  const rich = Boolean(opts && opts.rich)
-  for (const item of items) {
-    const content = String(item && item.title || '').trim()
-    if (!content || seen.has(content)) continue
-    seen.add(content)
-    let status = 'pending'
-    if (item.status === 'done') status = 'completed'
-    else if (item.status === 'doing') {
-      if (!doingSeen) { status = 'in_progress'; doingSeen = true }
-    }
-    const todo = { content, status }
-    if (rich) {
-      if (item.group) todo.group = String(item.group)
-      if (typeof item.percent === 'number') todo.percent = item.percent
-      if (item.status === 'blocked') todo.blocked = true
-    }
-    todos.push(todo)
-  }
-  return todos
+  return buildMirror(state, maxItems, { rich: Boolean(opts && opts.rich) }).todos
 }
 
 // 稳定内容哈希（顺序敏感）：同一批 todos 同值，顺序变化不同值。
@@ -1777,7 +1753,74 @@ function mirrorBudget(state, cfgRef) {
   const configured = Math.trunc(Number(cfgRef && cfgRef.todo && cfgRef.todo.maxMirrorItems) || 0)
   const ceiling = configured > 0 ? Math.min(configured, MIRROR_MAX_ITEMS) : MIRROR_MAX_ITEMS
   const limit = Math.min(total, ceiling)
-  return { limit, total, truncated: total > limit }
+  // 0.18.0 R2：预算必须自报被隐藏项的状态分布（调用方/面板据此区分「没有」与「被截断」）。
+  const { hiddenByStatus } = selectMirrorItems(state, limit)
+  return { limit, total, truncated: total > limit, hiddenByStatus }
+}
+
+// 0.18.0 R2：镜像回灌纯函数（模块级导出以便断言回环；调用方在 apply() 内）。
+export function todoItemsToBoardChanges(state, todos, opts) {
+  const byTitle = new Map()
+  for (const item of state.items) {
+    const title = normalizeIdentityTitle(item.title, MAX_TITLE)
+    if (title && !byTitle.has(title)) byTitle.set(title, item)
+  }
+  const titleKeys = [...byTitle.keys()]
+  // 镜像 content 上限 120 字，长标题会被截断；回灌时用「解析出的标题是板上标题的前缀」兜底命中，
+  // 太短的标题不做前缀匹配（避免「B9」这类前缀吞掉多条）。
+  const matchItem = (title) => {
+    const exact = byTitle.get(title)
+    if (exact) return exact
+    if (title.length < 8) return undefined
+    let hit
+    for (const key of titleKeys) {
+      if (!key.startsWith(title)) continue
+      if (hit) return undefined
+      hit = byTitle.get(key)
+    }
+    return hit
+  }
+  const changes = []
+  const seen = new Set()
+  for (const t of Array.isArray(todos) ? todos : []) {
+    if (changes.length >= MAX_CHANGES) break
+    if (!isObject(t)) continue
+    // 0.18.0 R2：先解析富镜像串（title · % · 当前：… · 阻塞），再归一标题命中；
+    // 解析失败（无标题）不猜，交既有 reconcile/漂移裁决。
+    const parsed = parseMirrorContent(text(String(t.content ?? ''), MAX_TITLE + 48))
+    const title = normalizeIdentityTitle(parsed.title, MAX_TITLE)
+    if (!title || seen.has(title)) continue
+    seen.add(title)
+    const st = String(t.status || '')
+    // 官方槽位只有 completed/in_progress/pending：doing 镜像带百分比、blocked 镜像带「阻塞」，
+    // 回环时据此还原状态，避免把其余 doing 降级成 todo。
+    const status = st === 'completed' ? 'done'
+      : st === 'in_progress' ? 'doing'
+        : parsed.blocked ? 'blocked'
+          : parsed.percent !== undefined ? 'doing'
+            : 'todo'
+    const existing = matchItem(title)
+    if (existing) {
+      const change = { id: existing.id, status }
+      if (status === 'doing' && parsed.percent !== undefined && parsed.percent !== existing.percent) change.percent = parsed.percent
+      changes.push(change)
+    } else {
+      const change = { title, status }
+      if (status === 'doing' && parsed.percent !== undefined) change.percent = parsed.percent
+      changes.push(change)
+    }
+  }
+  // R2：删除只在显式 prune 时发生，且跳过用户手改项。
+  if (opts && opts.prune === true) {
+    for (const item of state.items) {
+      if (changes.length >= MAX_CHANGES) break
+      const itemTitle = normalizeIdentityTitle(item.title, MAX_TITLE)
+      if (seen.has(itemTitle) || [...seen].some((t) => t.length >= 8 && itemTitle.startsWith(t))) continue
+      if (item.updatedBy === 'user') continue
+      changes.push({ id: item.id, remove: true })
+    }
+  }
+  return changes.slice(0, MAX_CHANGES)
 }
 
 // 0.13.0-rc.4 R2：只有镜像完整覆盖板时，缺席项才等于被删。
@@ -1798,6 +1841,9 @@ function todoMirrorOf(state) {
     truncated: m.truncated === true,
     unsupported: m.unsupported === true,
     error: typeof m.error === 'string' ? m.error : '',
+    // 0.18.0 R2：镜像自证字段（旧存储缺省 0 / 全零，不影响旧客户端）。
+    listed: finiteNumber(m.listed) ?? finiteNumber(m.count) ?? 0,
+    hiddenByStatus: normalizeHiddenByStatus(m.hiddenByStatus),
   }
 }
 
@@ -1865,6 +1911,13 @@ function idNotFound(state, change, { remove = false } = {}) {
         : '新增任务必须提供 title；更新任务必须提供 id、key 或精确 title'
   const message = near.length ? `${base}。近似候选：${near.map((c) => `${c.id}「${c.title}」`).join('；')}` : base
   return codedError('ID_NOT_FOUND', message, { id: wantedId, key: wantedKey, title: wantedTitle, candidates: near })
+}
+
+function normalizeHiddenByStatus(raw) {
+  const out = { doing: 0, blocked: 0, todo: 0, done: 0 }
+  if (!isObject(raw)) return out
+  for (const status of Object.keys(out)) out[status] = Math.max(0, Math.trunc(Number(raw[status]) || 0))
+  return out
 }
 
 function itemView(item) {
@@ -2618,12 +2671,15 @@ export async function apply(ctx, config) {
     const state = states.get(sessionId)
     if (!state || !state.enabled) return false
     const budget = mirrorBudget(state, cfg)
-    const todos = boardToTodos(state, budget.limit)
+    const mirrorData = buildMirror(state, budget.limit)
+    const todos = mirrorData.todos
     const hash = hashTodos(todos)
     const mirror = (unsupported, error) => {
       state.todoMirror = {
         hash: unsupported ? '' : hash, at, count: todos.length,
         total: budget.total, truncated: budget.truncated, unsupported, error,
+        // 0.18.0 R2：可自证清单——listed/hiddenByStatus 之和恒等于 total - listed。
+        listed: mirrorData.listed, hiddenByStatus: mirrorData.hiddenByStatus,
       }
       void persist(sessionId)
       return !unsupported
@@ -2670,38 +2726,6 @@ export async function apply(ctx, config) {
     }
   }
 
-  function todoItemsToBoardChanges(state, todos, opts) {
-    const byTitle = new Map()
-    for (const item of state.items) {
-      const title = String(item.title || '').trim().slice(0, MAX_TITLE)
-      if (title && !byTitle.has(title)) byTitle.set(title, item)
-    }
-    const changes = []
-    const seen = new Set()
-    for (const t of Array.isArray(todos) ? todos : []) {
-      if (changes.length >= MAX_CHANGES) break
-      if (!isObject(t)) continue
-      const title = text(String(t.content ?? ''), MAX_TITLE)
-      if (!title || seen.has(title)) continue
-      seen.add(title)
-      const st = String(t.status || '')
-      const status = st === 'completed' ? 'done' : st === 'in_progress' ? 'doing' : 'todo'
-      const existing = byTitle.get(title)
-      // R2：命中已有项只改状态，保留 id/percent/current/next/note；未命中才新增。
-      if (existing) changes.push({ id: existing.id, status })
-      else changes.push({ title, status })
-    }
-    // R2：删除只在显式 prune 时发生，且跳过用户手改项。
-    if (opts && opts.prune === true) {
-      for (const item of state.items) {
-        if (changes.length >= MAX_CHANGES) break
-        if (seen.has(String(item.title || '').trim().slice(0, MAX_TITLE))) continue
-        if (item.updatedBy === 'user') continue
-        changes.push({ id: item.id, remove: true })
-      }
-    }
-    return changes.slice(0, MAX_CHANGES)
-  }
 
   async function maybeReconcileTodo(sid, incomingTodos, incomingHash) {
     if (String(cfg.todoSync || '') !== 'reconcile') return
@@ -2969,6 +2993,12 @@ export async function apply(ctx, config) {
           truncated: m ? m.truncated : false,
           unsupported: m ? m.unsupported : false,
           error: m ? m.error : '',
+          // 0.18.0 R2：镜像自证（listed/hidden/hiddenByStatus），面板与 /snapshot 共用一份口径。
+          mirrorReport: {
+            listed: m ? m.listed : 0,
+            hidden: m ? Math.max(0, m.total - m.listed) : 0,
+            hiddenByStatus: m ? m.hiddenByStatus : { doing: 0, blocked: 0, todo: 0, done: 0 },
+          },
         }
       })(),
       // /progress-goal 迷你目标域回声
