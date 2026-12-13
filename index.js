@@ -6876,6 +6876,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       sessionId: String(sessionId || ''),
       revision: state ? state.revision : 0,
       updatedAt: state ? Number(state.updatedAt) || 0 : 0,
+      // 0.17.1：会话显式绑定的计划目录名（只追加字段，ANCHOR_VERSION 仍为 1）。
+      // 未绑定给空串——不是 null / undefined，消费方可直接当字符串拼。
+      planSlug: String((state && state.planSlug) || ''),
       board: {
         enabled: Boolean(state && state.enabled),
         summary,

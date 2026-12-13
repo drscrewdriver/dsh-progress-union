@@ -2,6 +2,19 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.17.1-rc.1 (2026-12-14)
+
+**进度锚点只追加一个字段：`planSlug`（会话显式绑定的计划目录名）。`ANCHOR_VERSION` 仍为 `1`。**
+
+- `buildAnchor()` 的返回体在 `updatedAt` 之后追加 `planSlug: String((state && state.planSlug) || '')`：
+  绑定过计划的会话给出 slug，未绑定给出空串（不是 `null`、不是 `undefined`），消费方可以直接当字符串拼。
+- 只追加、不改既有键：`version` / `sessionId` / `revision` / `updatedAt` / `board` / `time` / `userEdits` /
+  `persistent` / `slotTrail` / `archive` 逐键仍在，老 consumer 忽略未知键即可，因此 `ANCHOR_VERSION` 不升。
+- 断言：`test/anchor.test.mjs` 新增一例，钉住「绑定后带出 slug / 未绑定带出空串 / `version === 1` /
+  顶层键集合只多 `planSlug` 一个」。
+- 通道说明：本版走 `rc` 预发布线（`latest` 仍指 `0.17.0`），供 `dsh-union-taskboard` 0.7.0-rc.9 的
+  执行区计划名 chip 消费。
+
 ## 0.17.0 (2026-12-13)
 
 **0.17.0 正式版（阶梯终点）：v4 形态 + 设置页 / bundle 卡 star 行；dist-tags 终态 `latest=0.17.0` / `rc=0.17.0-rc.1`。**
