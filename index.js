@@ -1304,6 +1304,21 @@ function appendTidyBatch(log, batch, max = TIDY_LOG_MAX) {
   return out
 }
 
+/**
+ * 0.18.0 R4：撤销环统一。tidy 与 ops 共用一条环；旧记录写在 tidyLog 键下，
+ * 读时兼容、首次规范化即搬进 undoLog（零迁移脚本）。
+ */
+function undoLogOf(state) {
+  if (Array.isArray(state.undoLog)) return state.undoLog
+  if (Array.isArray(state.tidyLog)) return state.tidyLog
+  return []
+}
+
+function setUndoLog(state, log) {
+  state.undoLog = Array.isArray(log) ? log : []
+  if (Object.prototype.hasOwnProperty.call(state, 'tidyLog')) delete state.tidyLog
+}
+
 function emptyState(sessionId) {
   const now = Date.now()
   return {
@@ -1323,8 +1338,8 @@ function emptyState(sessionId) {
     // v0.6.0：会话归档（版号 / 最近一次归档失败原因；只回显，不阻断板）
     archiveSeq: 0,
     archiveError: '',
-    // 0.18.0 R3：整理批次撤销环（保留最近 TIDY_LOG_MAX 批，每批只记被动过的项的 before/after 快照）
-    tidyLog: [],
+    // 0.18.0 R4：统一撤销环（tidy 与 ops 共用；保留最近 TIDY_LOG_MAX 批，每批只记被动过的项的 before/after 快照）
+    undoLog: [],
     // v0.6.2：冷启动从归档回灌的痕迹（null=自建板；读取处一律 isObject 判空，老记录零迁移）
     restoredFrom: null,
   }
@@ -2771,7 +2786,9 @@ export async function apply(ctx, config) {
     if (typeof state.enabled !== 'boolean') state.enabled = false
     if (!isObject(state.restoredFrom)) state.restoredFrom = null
     if (state.todoMirror !== null && !isObject(state.todoMirror)) state.todoMirror = null
-    if (!Array.isArray(state.tidyLog)) state.tidyLog = []
+    // 0.18.0 R4：撤销环统一为 undoLog；旧板写在 tidyLog 下，读到即搬（兼容一版，不写迁移脚本）。
+    if (!Array.isArray(state.undoLog)) state.undoLog = Array.isArray(state.tidyLog) ? state.tidyLog : []
+    if (Object.prototype.hasOwnProperty.call(state, 'tidyLog')) delete state.tidyLog
     if (!isObject(state.goal)) state.goal = emptyGoal()
     else {
       const g = state.goal
@@ -3192,7 +3209,7 @@ export async function apply(ctx, config) {
       // 0.18.0 R3：整理建议回声（pending 时面板给「整理 N 项」按钮；applied 后由 tidyLog 支撑撤销）
       tidy: (() => {
         const pending = isObject(state.pendingTidy) ? state.pendingTidy : null
-        const log = Array.isArray(state.tidyLog) ? state.tidyLog : []
+        const log = undoLogOf(state)
         const last = log.length ? log[log.length - 1] : null
         return {
           auto: opsTidyNow().auto === true,
@@ -3456,7 +3473,7 @@ export async function apply(ctx, config) {
     }
 
     // 0.18.0 R3（Phase 5）：整理是可撤销的——动手之前先留全字段快照（只留被这一批动过的项）。
-    const beforeById = origin === 'tidy' ? new Map(state.items.map((item) => [item.id, JSON.parse(JSON.stringify(item))])) : null
+    const beforeById = (origin === 'tidy' || origin === 'ops') ? new Map(state.items.map((item) => [item.id, JSON.parse(JSON.stringify(item))])) : null
     // 批量改动在一次性克隆上验证并应用：半途失败会经由 HTTP 重试与 409 重放
     // 变成重复或半应用任务（board 原教训，原样保留）。
     const working = clone(state)
@@ -3490,15 +3507,17 @@ export async function apply(ctx, config) {
 
     // 0.18.0 R3（Phase 5）：origin='tidy' 的整批改动写进撤销环。after 快照用于 undoTidy 判断
     // 「批后是否又被改过」——改过的条目不覆盖，回 undo-partial 明细（绝不静默吞掉）。
-    let tidyBatchId = ''
-    if (origin === 'tidy' && records.length > 0) {
+    let undoBatchId = ''
+    const wantsUndoBatch = (origin === 'tidy' && records.length > 0) ||
+      (origin === 'ops' && records.some((record) => record.kind === 'remove'))
+    if (wantsUndoBatch) {
       const afterById = new Map(working.items.map((item) => [item.id, item]))
-      const log = Array.isArray(working.tidyLog) ? working.tidyLog : []
+      const log = undoLogOf(working)
       const batch = {
         batchId: newItemId(),
         at,
         revision: working.revision + 1,
-        origin: 'tidy',
+        origin: origin === 'ops' ? 'ops' : 'tidy',
         records: records.map((record) => ({
           kind: record.kind,
           itemId: record.itemId,
@@ -3507,9 +3526,9 @@ export async function apply(ctx, config) {
           after: record.kind === 'remove' ? null : (afterById.get(record.itemId) ? JSON.parse(JSON.stringify(afterById.get(record.itemId))) : null),
         })),
       }
-      working.tidyLog = appendTidyBatch(log, batch, TIDY_LOG_MAX)
-      pendingArchiveHint.set(sessionId, { reason: 'tidy', batchId: batch.batchId })
-      tidyBatchId = batch.batchId
+      setUndoLog(working, appendTidyBatch(log, batch, TIDY_LOG_MAX))
+      if (origin === 'tidy') pendingArchiveHint.set(sessionId, { reason: 'tidy', batchId: batch.batchId })
+      undoBatchId = batch.batchId
     }
 
     let revisionChanged = false
@@ -3596,8 +3615,9 @@ export async function apply(ctx, config) {
       // verified 是计数 + 板指纹，调用方不必自己 diff 快照就能自证结果。
       effectState,
       verified: { ...verified, boardDigest: boardDigest(working.items) },
-      // 0.18.0 R3：整理批次号——调用方拿它去 /progress-union/tidy/undo 撤销整批。
-      tidyBatchId,
+      // 0.18.0 R4：撤销批次号（tidy/ops 共用环）。tidyBatchId 保留给旧调用方，新调用方读 undoBatchId。
+      tidyBatchId: origin === 'tidy' ? undoBatchId : '',
+      undoBatchId,
     }
   }
 
@@ -3605,12 +3625,12 @@ export async function apply(ctx, config) {
    * 0.18.0 R3（Phase 5）：按 batchId 逐字还原一批整理。批后被改过的条目记 undo-partial
    * 并列出——撤销不许覆盖人或模型在整理之后做的正确改动。
    */
-  async function undoTidy(sessionId, batchId) {
+  async function undoBatch(sessionId, batchId) {
     if (typeof sessionId !== 'string' || !sessionId) throw boardFail('INVALID_SESSION', '无效的 sessionId', {})
     const state = ensureState(sessionId)
     const id = String(batchId || '').trim()
     if (!id) throw boardFail('INVALID_BATCH', '缺少 batchId', {})
-    const log = Array.isArray(state.tidyLog) ? state.tidyLog : []
+    const log = undoLogOf(state)
     const batch = log.find((entry) => isObject(entry) && String(entry.batchId || '') === id)
     if (!batch) {
       throw boardFail('BATCH_NOT_FOUND', '找不到该整理批次（可能已被后续批次挤出撤销环）', { batchId: id, batches: log.map((entry) => String(entry.batchId || '')).slice(-TIDY_LOG_MAX) }, state)
@@ -3648,7 +3668,7 @@ export async function apply(ctx, config) {
     }
     working.revision += 1
     working.updatedAt = now()
-    working.tidyLog = log.filter((entry) => String(entry.batchId || '') !== id)
+    setUndoLog(working, log.filter((entry) => String(entry.batchId || '') !== id))
     normalizeItems(working.items)
     states.set(sessionId, working)
     await persist(sessionId)
@@ -5652,6 +5672,8 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       applied: true,
       board: boardReport,
       changes: result.changed,
+      // 0.18.0 R4：ops 批次号（只有含 remove 时才有）——面板拿它撤销一次误删。
+      undoBatchId: result.undoBatchId || '',
       warnings: [...(result.warnings || []), ...opWarnings],
       thinking,
       reasoning: text(reasoning, 4000),
@@ -7948,39 +7970,36 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       }),
     )
 
-    // 0.18.0 R3（Phase 5）：整理撤销路由。batchId 来自 /ops 回执（op:tidy 的 undoBatchId）。
-    routeDisposers.push(
-      webServer.register({
-        kind: 'exact',
-        path: `${ROUTE_BASE}/tidy/undo`,
-        handler: async (req, res) => {
-          if (req.method !== 'POST') {
-            res.writeHead(405, { allow: 'POST' })
-            res.end()
-            return
-          }
-          if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
-            sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
-            return
-          }
-          try {
-            const body = await readJson(req)
-            const result = await undoTidy(body.sessionId, body.batchId)
-            sendJson(res, 200, {
-              ok: true,
-              undone: result.undone,
-              partial: result.partial,
-              batchId: result.batchId,
-              ...result.snapshot,
-            })
-          } catch (error) {
-            const status = error && error.statusCode ? error.statusCode : 400
-            sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error), code: (error && error.code) || '' })
-          }
-        },
-      }),
-    )
-
+    // 0.18.0 R4：撤销入口。tidy 与 ops 共用一条撤销环（state.undoLog），两条路由只是入口不同。
+    // batchId 来自 /ops 回执：op:tidy 的 undoBatchId，或误删批次的 undoBatchId。
+    const handleUndo = async (req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { allow: 'POST' })
+        res.end()
+        return
+      }
+      if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
+        sendJson(res, 415, { ok: false, error: 'content-type 必须是 application/json' })
+        return
+      }
+      try {
+        const body = await readJson(req)
+        const result = await undoBatch(body.sessionId, body.batchId)
+        sendJson(res, 200, {
+          ok: true,
+          undone: result.undone,
+          partial: result.partial,
+          batchId: result.batchId,
+          ...result.snapshot,
+        })
+      } catch (error) {
+        const status = error && error.statusCode ? error.statusCode : 400
+        sendJson(res, status, { ok: false, error: error instanceof Error ? error.message : String(error), code: (error && error.code) || '' })
+      }
+    }
+    for (const undoPath of ['/tidy/undo', '/ops/undo']) {
+      routeDisposers.push(webServer.register({ kind: 'exact', path: `${ROUTE_BASE}${undoPath}`, handler: handleUndo }))
+    }
     // 板路由：union 主前缀 + /progress-board 旧前缀别名（同 handler，保留一版）
     for (const base of [ROUTE_BASE, LEGACY_BASE]) {
       routeDisposers.push(

@@ -119,7 +119,7 @@ test('op:tidy：8 条 C2-1 重复项落成 1 条，零 LLM，回执带 undoBatch
   assert.equal(snap.revision, 8)
 
   // 撤销环已落盘（persist 写的是 clone，读回存储记录确认结构）
-  const log = harness.records[STORAGE_KEY].tidyLog
+  const log = harness.records[STORAGE_KEY].undoLog
   assert.equal(log.length, 1)
   assert.equal(log[0].batchId, res.json.undoBatchId)
   assert.equal(log[0].records.length, 7)
@@ -148,7 +148,7 @@ test('undo：按 batchId 逐字还原整批（7 条删掉的项原样回来）�
   // 逐字还原：id/title/status/percent/order 全部一致
   const pick = (item) => ({ id: item.id, title: item.title, status: item.status, percent: item.percent, order: item.order })
   assert.deepEqual(restored.items.map(pick).sort((a, b) => a.order - b.order), before.map(pick).sort((a, b) => a.order - b.order))
-  assert.equal(harness.records[STORAGE_KEY].tidyLog.length, 0, '撤销后该批次必须出环')
+  assert.equal(harness.records[STORAGE_KEY].undoLog.length, 0, '撤销后该批次必须出环')
 
   const again = await undo(harness, tidy.json.undoBatchId)
   assert.notEqual(again.status, 200)

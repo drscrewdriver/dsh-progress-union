@@ -17,6 +17,8 @@
 
 ## [Unreleased]
 
+- 撤销环统一：tidy 与 ops 共用一条 `state.undoLog`（旧板 `tidyLog` 读到即搬），ops 误删批次落 before 快照，新增 `POST /progress-union/ops/undo`。
+
 **0.18.0（board truth）：板面是真相，三面（面板 / 官方 todo 镜像 / ops 提示词）同步且可指认。**
 
 - 身份：新增 `identity.js`，按 key 与归一标题推导稳定任务身份，重复标题加后缀。
