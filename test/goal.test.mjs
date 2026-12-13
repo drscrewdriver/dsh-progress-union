@@ -72,7 +72,10 @@ test('progress_goal_report: complete 需证据 + 全板完成', async () => {
   )
   err = null
   try { await report(h, { status: 'complete', evidence: ['x'] }) } catch (e) { err = e }
-  assert.ok(err && /全部完成/.test(err.message))
+  // 0.18.0 R2：拒绝理由结构化（GATE_BOARD + details.blockers），不再只回一句「尚未全部完成」。
+  assert.ok(err && /还有 2 项未完成/.test(err.message))
+  assert.equal(err.code, 'GATE_BOARD')
+  assert.equal(err.details.blockers.length, 2)
   // 全部 done → 成功
   await h.toolMap.get('progress_update').definition.execute(
     { changes: [{ title: 't1', status: 'done' }, { title: 't2', status: 'done' }] },
