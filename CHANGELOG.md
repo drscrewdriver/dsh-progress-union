@@ -2,6 +2,20 @@
 
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
+## 0.17.0 (2026-12-13)
+
+**0.17.0 正式版（阶梯终点）：v4 形态 + 设置页 / bundle 卡 star 行；dist-tags 终态 `latest=0.17.0` / `rc=0.17.0-rc.1`。**
+
+- 八版阶梯全部走 `_tools/star-row/ladder.mjs` 单步执行：
+  `0.14.0-rc.1 → 0.14.0 → 0.15.0-rc.1 → 0.15.0 → 0.16.0-rc.1 → 0.16.0 → 0.17.0-rc.1 → 0.17.0`，
+  每步都是「改版本（package.json + dsh.plugin.json）→ 改写 STAR_GEN/STAR_VERSION 哨兵 → 门禁 →
+  commit → 轻量 tag → push HEAD + 显式 push tag」，发布由 `release.yml` 按 tag 触发（rc 走 `rc` 标签，
+  正式版才动 `latest`）。
+- 终态哨兵：`STAR_GEN = "v4"`、`STAR_VERSION = "0.17.0"`；收敛键
+  `dsh.star.progress-union.v4.supported` 在**主设置分节**、**bundle 详情页配置卡**、**右侧面板**三面共用。
+- 本轮累计修掉两个真缺陷：v3 代际缺分支（0.16.0 记）、`dsh.plugin.json` 版本可与真源漂移（0.14.0 记）。
+- 全量 `npm test` 绿；`node scripts/star-version.mjs --check` 退码 0（双清单一致）。
+
 ## 0.17.0-rc.1 (2026-12-13)
 
 **chore(star)：面板代际升到 v4——三个描边胶囊动作 + v4.supported 收敛键。**
