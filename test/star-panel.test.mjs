@@ -2,12 +2,8 @@
 // 无 jsdom：手写最小 DOM，从 client.js 抽出 __STAR_INLINE 块直接执行，按当前 STAR_GEN 断言。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join, dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { readClientSource } from './lib/client-source.mjs'
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 // 0.22.0 起真源在 src/client/star.ts（client.js 是 esbuild 产物，会重排/改名）。
 // 本套测试抽 __STAR_INLINE 块直接执行，故读真源投影，与 client.js 语义一致。
 const src = readClientSource()

@@ -2,7 +2,7 @@
 # @bdd-anchor: ArchiveWiringDeps
 # @bdd-anchor: ArchiveWiring
 # @bdd-anchor: createArchiveWiring
-# @bdd-hash: 1f1b2af7824a
+# @bdd-hash: 695bdc1ba870
 
 Feature: host/archive-wiring
   作为本仓维护者

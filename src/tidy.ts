@@ -22,15 +22,6 @@ interface TidyItem {
   updatedBy?: unknown
 }
 
-/** tasks.md 解析出的任务（{ id?, text|title, checked, line }）。 */
-interface PlanTask {
-  id?: unknown
-  text?: unknown
-  title?: unknown
-  checked?: unknown
-  line?: unknown
-}
-
 /** 一条整理动作（add / edit / remove）。校验面接受任意形状，故字段都可选。 */
 interface TidyOp {
   kind?: string

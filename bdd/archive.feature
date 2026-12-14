@@ -5,7 +5,7 @@
 # @bdd-anchor: ARCHIVE_KEEP_DAYS
 # @bdd-anchor: ARCHIVE_MAX_BYTES
 # @bdd-anchor: ARCHIVE_ROOT_DIR
-# @bdd-hash: 0e89a3daffc5
+# @bdd-hash: df6e2129f8c0
 
 Feature: archive
   作为本仓维护者

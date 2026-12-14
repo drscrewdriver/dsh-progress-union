@@ -1,5 +1,3 @@
-import { API } from './core.js'
-
 /* 10 语文案表（zh / en）。 */
 export const zh = {
   nav: '进度板',

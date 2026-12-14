@@ -23,7 +23,7 @@ function titleMock({ current = '', kind = 'generated' } = {}) {
   return {
     calls,
     get state() { return state },
-    get(session) {
+    get(_session) {
       return { title: state.title, source: { kind: state.kind } }
     },
     rename(session, title) {
@@ -110,7 +110,7 @@ test('触发面：createGoal 在 planSlug 非空时命名一次；planSlug 为�
 })
 
 test('触发面：createGoal 在已绑 slug 但尚未命名过时补一次命名', async () => {
-  const { harness, titles } = await booted()
+  const { titles } = await booted()
   // 直接用命令绑定时已命名；这里模拟「老状态里已有 planSlug 但没有标题」：先关开关绑一次
   const off = await booted({ config: { plan: { titleAdopt: false } } })
   await cmd(off.harness, `plan ${SLUG}`)

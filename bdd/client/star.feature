@@ -1,6 +1,6 @@
 # @bdd-source: src/client/star.ts
 # @bdd-anchor: module
-# @bdd-hash: 9087bd8cc24c
+# @bdd-hash: 78fda9a77f17
 
 Feature: client/star
   作为本仓维护者

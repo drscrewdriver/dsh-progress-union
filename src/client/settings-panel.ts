@@ -286,7 +286,6 @@ export function ProgressUnionSettings(props) {
   const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges') ||
     ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'goalAutoSteps', 'segmentSteps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
   const mode = readField('assistant', 'mode', '')
-  const authority = readField('assistant', 'authority', 'both')
 
   // ── 监控/审查 LLM 的 provider/model（R6）────────────────────────────────
   // 目录读得到才做注册校验：读不到时一律不判「未注册」（否则网络抖一下就把

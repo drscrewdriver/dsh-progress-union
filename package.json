@@ -86,7 +86,8 @@
     "build:client": "node scripts/bundle-client.mjs",
     "bdd:gen": "node scripts/gen-bdd-shadow.mjs --write",
     "bdd:check": "node scripts/gen-bdd-shadow.mjs --check",
-    "test:shadow": "node scripts/test-shadow.mjs --check"
+    "test:shadow": "node scripts/test-shadow.mjs --check",
+    "lint": "node scripts/lint.mjs"
   },
   "engines": {
     "node": ">=22.19.0",
@@ -127,8 +128,12 @@
     "url": "https://github.com/drscrewdriver/dsh-progress-union/issues"
   },
   "devDependencies": {
+    "@eslint/js": "10.0.1",
     "@types/node": "22.20.7",
     "esbuild": "0.28.2",
-    "typescript": "7.0.2"
+    "eslint": "10.8.1",
+    "typescript": "7.0.2",
+    "typescript-6": "npm:typescript@6.0.3",
+    "typescript-eslint": "8.67.0"
   }
 }

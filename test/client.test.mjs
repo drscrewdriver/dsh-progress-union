@@ -98,7 +98,7 @@ test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
   // 渲染兜底：组件抛错只让这一枚消失，不拖垮整排 utilities
   assert.match(src, /class HeaderEntryBoundary extends React\.Component/, '头部入口必须有错误边界')
   assert.match(src, /getDerivedStateFromError/, '错误边界必须真的降级渲染')
-  assert.match(src, /function ProgressHeaderButton\(props\) \{\n      return h\(HeaderEntryBoundary/, '导出组件必须包在错误边界里')
+  assert.match(src, /function ProgressHeaderButton\(props\) \{\n {6}return h\(HeaderEntryBoundary/, '导出组件必须包在错误边界里')
   // 分面隔离：任一入口注册失败不得中止 apply（否则图标/迷你条/右栏页签一起消失）
   assert.match(src, /const safeEffect = \(label, register\) =>/, '必须有分面隔离助手')
   const safeCalls = src.match(/^\s+safeEffect\($/gm) || []
@@ -262,7 +262,7 @@ function loadDownloadRow() {
   assert.ok(start > 0, 'downloadRow 助手必须存在')
   const end = src.indexOf('\n    }\n', start)
   assert.ok(end > start, 'downloadRow 函数体必须能定界')
-  // eslint-disable-next-line no-new-func
+   
   return new Function('h', 't', `${src.slice(start, end + 6)}\nreturn downloadRow`)(
     (...args) => ({ __el: args }),
     (key) => key,

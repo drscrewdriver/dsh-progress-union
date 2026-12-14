@@ -78,7 +78,7 @@ export const DOWNLOADERS = new Set(['curl', 'wget', 'aria2c', 'axel', 'rsync', '
 export function unwrapAct(name: unknown, argsRaw: unknown): { name: string; argsRaw: any } {
   const n = String(name || '')
   if (n !== 'act' && n !== 'act-inner' && !n.startsWith('act-inner-')) return { name: n, argsRaw }
-  let v: any = null
+  let v: any
   try { v = JSON.parse(String(argsRaw || '{}')) } catch (_err) { return { name: n, argsRaw } }
   if (!isObject(v)) return { name: n, argsRaw }
   const inner = typeof v.tool === 'string' && v.tool ? v.tool : n
@@ -146,7 +146,7 @@ export function firstOperand(words: string[], from: number): string {
 export function cleanTarget(raw: unknown): string {
   let s = String(raw || '').replace(/^['"`]|['"`]$/g, '').replace(/[),;]$/, '').trim()
   if (!s) return ''
-  if (/\/|:/.test(s)) s = s.split(/[\/]/).filter(Boolean).pop() || s // URL/路径取末段
+  if (/\/|:/.test(s)) s = s.split('/').filter(Boolean).pop() || s // URL/路径取末段
   return s.slice(0, 90)
 }
 
@@ -186,7 +186,7 @@ export function classifyDownload(name: unknown, argsRaw: unknown): DownloadActio
     if (head === 'git') {
       const sub = String(words[headIdx + 1] || '').toLowerCase()
       if (sub === 'clone' || sub === 'fetch' || sub === 'pull' || sub === 'submodule') {
-        const url = words.slice(headIdx + 2).find((w) => /[:\/]/.test(w) && !w.startsWith('-')) || words[headIdx + 2] || ''
+        const url = words.slice(headIdx + 2).find((w) => (w.includes(':') || w.includes('/')) && !w.startsWith('-')) || words[headIdx + 2] || ''
         return { kind: 'clone', target: cleanTarget(url) || 'git ' + sub, background, command }
       }
       continue
@@ -399,7 +399,7 @@ export function baseName(raw: unknown): string {
 }
 
 export function hostOf(url: unknown): string {
-  const m = /^[a-z][\w+.:-]*:\/\/([^\/?#]+)/i.exec(String(url || ''))
+  const m = /^[a-z][\w+.:-]*:\/\/([^/?#]+)/i.exec(String(url || ''))
   return m ? m[1] : ''
 }
 

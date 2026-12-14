@@ -5,7 +5,7 @@
 # @bdd-anchor: ObsDownload
 # @bdd-anchor: ObsCache
 # @bdd-anchor: textOf
-# @bdd-hash: 936624541ca8
+# @bdd-hash: 861e271142d5
 
 Feature: host/observer
   作为本仓维护者

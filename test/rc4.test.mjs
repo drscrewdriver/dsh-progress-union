@@ -274,7 +274,6 @@ test('文档：四处错误陈述已纠正', () => {
 // 现场验收要证明的是「第 2 轮提示不再回放陈旧项明细、不再另起『另有 N 项』整行」。
 // 现场只能等宿主重开会话，但这条性质本身在 mock 宿主里完全可复现：
 // 走真实回合驱动（claim → pre-step → idle 边沿）让轮次真的推进到第 2 轮。
-const GOAL_SOURCE_KIND = 'plugin:progress-goal-goal'
 async function idleEdge(h) {
   for (const listener of h.listeners.filter((l) => l.type === 'agent/status')) {
     listener.handler({ agent: h.agent, status: 'idle' })

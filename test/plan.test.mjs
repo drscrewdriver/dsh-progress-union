@@ -99,9 +99,7 @@ test('助手输入带 <plan> 段（planBrief 是任务细化原料）', async ()
   }
   try {
     // 模型久未同步：推进若干步让 maybeAskAssistant 触发
-    let now = Date.now()
     for (let i = 0; i < 7; i += 1) {
-      now += 200000 // 越过 maxIdleMs
       harness.emit('step/start', {})
     }
     await new Promise((r) => setTimeout(r, 120))

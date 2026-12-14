@@ -490,7 +490,7 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
   // 0.26.0：轮内容渲染（板焦点快照 + followup content）搬进 src/host/goal-round.ts。
   //   外部量只有 states / cfg / obsOf 与助手轮次草案，逐个注入；
   //   解构出同名绑定，本文件原有调用点一字不改。
-  const { renderGoalFocusSnapshot, renderGoalRoundContent } = createGoalRoundText({
+  const { renderGoalRoundContent } = createGoalRoundText({
     states,
     cfg,
     obsOf,

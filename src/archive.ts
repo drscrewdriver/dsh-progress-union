@@ -223,7 +223,7 @@ function writeIndex(dir: string, index: ArchiveIndex): void {
 
 /** 磁盘上的版本号（升序）；坏文件名忽略。 */
 export function listVersionSeqs(dir: unknown): number[] {
-  let names: string[] = []
+  let names: string[]
   try {
     names = fs.readdirSync(String(dir))
   } catch (_err) {

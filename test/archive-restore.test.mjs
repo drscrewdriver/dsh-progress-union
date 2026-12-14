@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { archiveDir, archiveVersionPath, writeArchiveVersion, readIndex, isArchive } from '../archive.js'
+import { archiveDir, archiveVersionPath, writeArchiveVersion, isArchive } from '../archive.js'
 import { isAnchor } from '../anchor.js'
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'union-restore-'))

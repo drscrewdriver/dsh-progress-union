@@ -504,7 +504,7 @@ function resumeContext(sessionId: any) {
 function pruneAllArchives() {
   const home = archiveHomeDir()
   if (!home) return
-  let names = []
+  let names: any[]
   try {
     names = fs.readdirSync(archiveRoot(home), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
   } catch (_err) {

@@ -5,7 +5,7 @@
 # @bdd-anchor: DiagRouteSummary
 # @bdd-anchor: DiagRecent
 # @bdd-anchor: DiagOptions
-# @bdd-hash: cf0df70850b6
+# @bdd-hash: c6b5440329af
 
 Feature: host/diag
   作为本仓维护者

@@ -195,8 +195,8 @@ function enforceCapacity(skipSid: any) {
 function computeEta(t: any, boardItems: any, atMs: any, smoothing: any) {
   const startedAt = t && Number(t.startedAt) ? Number(t.startedAt) : 0
   const elapsedSec = startedAt > 0 ? Math.max(0, (atMs - startedAt) / 1000) : 0
-  let prior = null
-  let etaSrc = 'prior'
+  let prior: any
+  let etaSrc: string
 
   const boardActive = Array.isArray(boardItems) && boardItems.length >= 2
   let boardDone = 0
@@ -269,8 +269,8 @@ function autoTaskPayload(t: any, atMs: any) {
     : null
   const eta = computeEta(t, boardItems, atMs, true)
   let stages
-  let current = 0
-  let pct = 0
+  let current
+  let pct
   let action = ''
   let autoStage = true
   if (boardItems) {

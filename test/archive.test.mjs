@@ -95,7 +95,6 @@ test('archiveVersionPath：6 位零填充，字典序即版本序', () => {
 })
 
 test('checksum：稳定序列化（键序无关）+ 改字段即失效', () => {
-  const a = makeEntry()
   const b = makeEntry()
   b.checksum = computeChecksum(b)
   assert.equal(verifyChecksum(b), true)

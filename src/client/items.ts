@@ -2,8 +2,7 @@ import React from 'react'
 const h = React.createElement
 import { useEffect, useState } from 'react'
 import { makeT, statusLabel } from './core.js'
-import { ensureUnionBoardStyle } from './settings.js'
-import { CSS, STATUS_KEYS } from './styles.js'
+import { STATUS_KEYS } from './styles.js'
 
 /* 头部入口 + 编辑控件 + 任务卡 + 新建任务 + 分节容器。 */
 export function ProgressNavIcon({ size = 20 }) {

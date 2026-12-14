@@ -132,7 +132,7 @@ export async function directChatRequest({ baseUrl, apiKey, model, system, user, 
       failure.httpBody = text
       throw failure
     }
-    let body: any = null
+    let body: any
     try {
       body = await response.json()
     } catch (err) {

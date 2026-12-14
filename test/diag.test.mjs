@@ -62,6 +62,7 @@ test('ops 链全挂：落传输层 + 链级两条记录，含 abort/attempts/无
   const llm = {
     // 模拟宿主适配器在超时/中断时抛出的真实错误文案
     async *stream() {
+      yield* []
       throw new Error('This operation was aborted')
     },
   }
@@ -114,7 +115,7 @@ test('空响应：assistant-empty 记录带 finish reason 与响应长度', asyn
 
 test('diagLog=off：一条都不写', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'union-diag-root-'))
-  const llm = { async *stream() { throw new Error('boom') } }
+  const llm = { async *stream() { yield* []; throw new Error('boom') } }
   const harness = await booted({ config: { diagRoot: root, diagLog: 'off' }, llm })
   await enabled(harness)
   const res = await callRoute(harness, OPS, jsonReq('POST', OPS, { sessionId: SESSION, op: 'ask', question: '看看', provider: 'local', model: 'qwen' }))
@@ -123,7 +124,7 @@ test('diagLog=off：一条都不写', async () => {
 })
 
 test('测试进程无 diagRoot：默认不落盘（不污染真实 DSH_HOME）', async () => {
-  const llm = { async *stream() { throw new Error('boom') } }
+  const llm = { async *stream() { yield* []; throw new Error('boom') } }
   const harness = await booted({ llm })
   await enabled(harness)
   const res = await callRoute(harness, OPS, jsonReq('POST', OPS, { sessionId: SESSION, op: 'ask', question: '看看', provider: 'local', model: 'qwen' }))
@@ -133,7 +134,7 @@ test('测试进程无 diagRoot：默认不落盘（不污染真实 DSH_HOME）',
 
 test('/progress diag：命令能列出最近记录并给目录', async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'union-diag-root-'))
-  const llm = { async *stream() { throw new Error('boom') } }
+  const llm = { async *stream() { yield* []; throw new Error('boom') } }
   const harness = await booted({ config: { diagRoot: root }, llm })
   await enabled(harness)
   await callRoute(harness, OPS, jsonReq('POST', OPS, { sessionId: SESSION, op: 'ask', question: '看看', provider: 'local', model: 'qwen' }))

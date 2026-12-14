@@ -5,7 +5,7 @@
 # @bdd-anchor: PruneStats
 # @bdd-anchor: PrunePlan
 # @bdd-anchor: PruneOptions
-# @bdd-hash: f4d9d10f18bb
+# @bdd-hash: 701d89cc1e97
 
 Feature: prune
   作为本仓维护者

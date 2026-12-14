@@ -5,7 +5,7 @@
 # @bdd-anchor: OPS_MAX_ATTEMPTS
 # @bdd-anchor: OPS_BOARD_MAX_CHARS
 # @bdd-anchor: OPS_BOARD_RELEVANT
-# @bdd-hash: e59535cd8af3
+# @bdd-hash: 8843ba79abd8
 
 Feature: host/ops-llm
   作为本仓维护者

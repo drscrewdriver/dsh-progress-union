@@ -336,7 +336,7 @@ export function planDirCandidates(cwd: string): PlanCandidate[] {
   const cached = planDirCache.get(cwd)
   if (cached && cached.list.length > 20 && Date.now() - cached.at < PLAN_DIR_CACHE_TTL) return cached.list
   const root = path.join(cwd, PLAN_DIR)
-  let names: string[] = []
+  let names: string[]
   try {
     names = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)
   } catch (_err) {

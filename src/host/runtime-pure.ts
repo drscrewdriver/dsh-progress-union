@@ -171,7 +171,7 @@ export function parseProgressFile(file: any, key: any) {
 export function readFileTasks(activeSids: any) {
   const out = []
   const active = activeSids instanceof Set ? activeSids : new Set()
-  let names: any[] = []
+  let names: any[]
   try {
     names = fs.readdirSync(PROGRESS_DIR).filter((n) => n.endsWith('.json'))
   } catch (_err) {

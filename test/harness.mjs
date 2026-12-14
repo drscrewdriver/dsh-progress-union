@@ -241,7 +241,7 @@ export async function callRoute(harness, path, req) {
   return res
 }
 
-export function withClock(fn) {
+export function withClock(_fn) {
   const real = Date.now
   let offset = 0
   Date.now = () => real() + offset

@@ -26,16 +26,6 @@ interface PruneItem {
   updatedAt?: unknown
 }
 
-/** 计划里的一条 task（key/id + text/title + done/checked）。 */
-interface PrunePlanTask {
-  key?: unknown
-  id?: unknown
-  text?: unknown
-  title?: unknown
-  done?: unknown
-  checked?: unknown
-}
-
 interface PruneRow {
   id: string
   title: string

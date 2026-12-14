@@ -179,8 +179,8 @@ test('全链传输失败：错误里逐条点名各路由原因', async () => {
     listProviders: () => [{ id: 'p1' }, { id: 'p2' }],
     listModels: async (id) => [{ id: id === 'p1' ? 'm1' : 'm2' }],
     async *stream(options) {
+      yield* []
       throw new Error(options.provider === 'p1' ? 'assistant-empty' : 'assistant finish: length')
-      yield undefined
     },
   }
   const harness = await booted({

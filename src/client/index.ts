@@ -163,7 +163,7 @@ const registration = {
     const activeBetterSidebarTabId = () => {
       const service = betterSidebarRef.service
       if (!service || typeof service.getSnapshot !== 'function') return ''
-      let state = null
+      let state
       try {
         const snapshot = service.getSnapshot()
         state = snapshot && snapshot.state ? snapshot.state : null

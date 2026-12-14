@@ -108,7 +108,7 @@ function maybeEchoBack(sid: any) {
   if (!state) return 0
   const doneItems = state.items.filter((item: any) => item.status === 'done')
   if (!doneItems.length) return 0
-  let text = ''
+  let text: string
   try {
     text = fs.readFileSync(path.join(p.dir, p.file), 'utf8')
   } catch (_err) {

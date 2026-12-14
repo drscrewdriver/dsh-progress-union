@@ -7,7 +7,6 @@ import {
   titleTag,
   fnv1a,
   deriveKey,
-  titleSimilarity,
   findItemCandidates,
   suggestSimilar,
 } from '../identity.js'

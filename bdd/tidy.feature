@@ -5,7 +5,7 @@
 # @bdd-anchor: TidyPlan
 # @bdd-anchor: TidyPlanOptions
 # @bdd-anchor: TidyValidation
-# @bdd-hash: 2a972b8b03df
+# @bdd-hash: a23c9b54ba0e
 
 Feature: tidy
   作为本仓维护者

@@ -5,7 +5,7 @@
 # @bdd-anchor: HeaderEntryBoundary
 # @bdd-anchor: ProgressHeaderButton
 # @bdd-anchor: EditableText
-# @bdd-hash: a8a55209d835
+# @bdd-hash: afb399d9f91f
 
 Feature: client/items
   作为本仓维护者

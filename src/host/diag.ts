@@ -152,7 +152,7 @@ export function createDiagLogger(options: DiagOptions): DiagLogger {
   function readDiagRecent(limit = 10): DiagRecent {
     const dir = diagDirOf()
     if (!dir) return { dir: '', entries: [] }
-    let names: string[] = []
+    let names: string[]
     try {
       names = fs.readdirSync(dir).filter((n) => n.endsWith('.jsonl')).sort().reverse()
     } catch (_err) {

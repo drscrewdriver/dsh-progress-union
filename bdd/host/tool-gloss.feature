@@ -5,7 +5,7 @@
 # @bdd-anchor: SHELL_TOOL_NAMES
 # @bdd-anchor: FETCH_TOOL_NAMES
 # @bdd-anchor: BACKGROUND_TOOL_NAMES
-# @bdd-hash: 8253144c68d0
+# @bdd-hash: 66767d747760
 
 Feature: host/tool-gloss
   作为本仓维护者

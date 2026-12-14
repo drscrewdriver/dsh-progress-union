@@ -24,19 +24,6 @@ function noop() {}
 function materialize() {
   const definitions = []
   const storage = { getItem: () => null, setItem: noop, removeItem: noop }
-  const React = {
-    createElement: (...args) => ({ __el: args }),
-    Fragment: 'fragment',
-    useState: (value) => [value, noop],
-    useEffect: noop,
-    useMemo: (factory) => factory(),
-    useCallback: (factory) => factory,
-    useRef: (value) => ({ current: value }),
-    Component: class { constructor(props) { this.props = props; this.state = {} } setState() {} },
-    memo: (component) => component,
-    forwardRef: (component) => component,
-    createContext: () => ({ Provider: 'provider', Consumer: 'consumer' }),
-  }
   const window = {
     __ModuleLoader__: { load: (definition) => definitions.push(definition) },
     localStorage: storage,

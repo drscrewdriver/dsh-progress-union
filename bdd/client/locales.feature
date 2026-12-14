@@ -1,7 +1,7 @@
 # @bdd-source: src/client/locales.ts
 # @bdd-anchor: zh
 # @bdd-anchor: en
-# @bdd-hash: 239cc5dd4a8f
+# @bdd-hash: cae97dbaf9f2
 
 Feature: client/locales
   作为本仓维护者

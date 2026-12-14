@@ -5,7 +5,7 @@
 # @bdd-anchor: PlanPhase
 # @bdd-anchor: Checklist
 # @bdd-anchor: SpecSection
-# @bdd-hash: 271948e05065
+# @bdd-hash: ec090b6adf66
 
 Feature: host/plan-parse
   作为本仓维护者

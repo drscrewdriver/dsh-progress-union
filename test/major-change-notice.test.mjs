@@ -94,7 +94,6 @@ test('同回合连续两次结构性改板 → 合并成一条（同 rev 不重�
   const third = await userEdit(harness, [{ title: 'C' }], rev)
   assert.equal(third.notified, false)
   assert.equal(third.noticeMerged, true)
-  rev = third.revision
   assert.equal(harness.followups.length, 1, '同一回合只提一次')
   // 已发的那条对应第一次的 rev；后续 rev 不再补投
   assert.equal(harness.followups.filter((m) => m.source && m.source.producer === 'dsh-progress-union').length, 1)
@@ -108,7 +107,7 @@ test('开新回合后可以再提（提醒窗口按回合走）', async () => {
   rev = (await userEdit(harness, [{ title: 'B' }], rev)).revision
   assert.equal(harness.followups.length, 1, '同回合仍只一条')
   harness.emit('turn/start', {})
-  rev = (await userEdit(harness, [{ title: 'C' }], rev)).revision
+  await userEdit(harness, [{ title: 'C' }], rev)
   assert.equal(harness.followups.length, 2, '新回合必须能再提醒')
   const revs = harness.followups.map((m) => m.source.rev)
   assert.equal(new Set(revs).size, 2, '同 rev 绝不重投')

@@ -492,7 +492,7 @@ export function createObserver(opts: ObserverOptions): Observer {
     const model = String(a.model || '').trim()
     if (!provider || !model) return 'skipped'
     if (!llm || typeof llm.listProviders !== 'function') return 'unknown-dir'
-    let providers = []
+    let providers: any[]
     try {
       providers = await catalogProviders()
     } catch (_err) {

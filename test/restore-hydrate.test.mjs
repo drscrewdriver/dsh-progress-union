@@ -12,7 +12,7 @@ import test from 'node:test'
 // index.js 模块求值时即读 DSH_HOME，必须先钉死再动态引入。
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-hydrate-home-'))
 const { archiveDir, writeArchiveVersion, readIndex, archiveVersionPath } = await import('../archive.js')
-const { SESSION, createHarness, callRoute, jsonReq, flush } = await import('./harness.mjs')
+const { SESSION, createHarness, callRoute, flush } = await import('./harness.mjs')
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'union-hydrate-root-'))
 const KEY = Buffer.from(SESSION, 'utf8').toString('base64url')

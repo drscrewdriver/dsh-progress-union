@@ -1,6 +1,3 @@
-import { NS } from './core.js'
-import { en, zh } from './locales.js'
-
 /* 星标面板的内联实现（__STAR_INLINE__ 区块原样搬入；生成器见 _tools/star-row 计划）。 */
 /* __STAR_INLINE_BEGIN__ — 手写内联 star 面板（v1→v2→v3→v4 阶梯，_tools/star-row 计划）。
  * 本仓浏览器半边是手写 JS/无 TS 构建，插不进 star-row-copy.ts，故内联等价实现
@@ -57,9 +54,9 @@ return m ? m[1] : "drscrewdriver";
   var K_V2 = "dsh.star." + STAR_NS + ".v2.dismissed";
   var K_V3 = "dsh.star." + STAR_NS + ".v3.supported";
   var K_V4 = "dsh.star." + STAR_NS + ".v4.supported";
-  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function lsSet(k) { try { localStorage.setItem(k, "1"); } catch (e) {} }
-  function lsRm(k) { try { if (localStorage.getItem(k) !== null) localStorage.removeItem(k); } catch (e) {} }
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (_e) { return null; } }
+  function lsSet(k) { try { localStorage.setItem(k, "1"); } catch (_e) {} }
+  function lsRm(k) { try { if (localStorage.getItem(k) !== null) localStorage.removeItem(k); } catch (_e) {} }
 
   function inject(d, id, css) {
 if (d.getElementById(id)) return;

@@ -2,7 +2,7 @@
 # @bdd-anchor: InjectFaceDeps
 # @bdd-anchor: InjectFace
 # @bdd-anchor: createInjectFace
-# @bdd-hash: a27bb26fbba5
+# @bdd-hash: ddb2a130acbe
 
 Feature: host/inject-face
   作为本仓维护者

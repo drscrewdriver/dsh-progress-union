@@ -5,7 +5,7 @@
 # @bdd-anchor: STALE_MS
 # @bdd-anchor: ASSISTANT_TIMEOUT_LOCAL_MS
 # @bdd-anchor: ASSISTANT_TIMEOUT_REMOTE_MS
-# @bdd-hash: 778f76e477bd
+# @bdd-hash: aab6d1d99755
 
 Feature: host/runtime-pure
   作为本仓维护者
