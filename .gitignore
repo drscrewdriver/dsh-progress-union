@@ -28,3 +28,4 @@ client.js
 # 0.23.0：宿主半边拆模块后 tsc 编出的仓根 host/ 目录（真源在 src/host/，勿用无斜杠写法以免误伤）
 /host/
 index.js
+.local/
