@@ -3,6 +3,20 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.25.0 (2026-12-15)
+
+**plan 域与观察者投影搬进 `src/host/`：计划扫描/漂移/绑定/会话命名各自成域，观察者的档位与 refreshMs 投影独立成模块，`src/index.ts` 再减 871 行。**
+
+- `src/host/plan.ts`（437 行）：`scanPlan`、plan 解析与漂移投影、`planSlug` 绑定，以及 0.19.0 的计划会话命名
+  （`maybeAdoptPlanTitle` 与两张幂等 Set）。`planCache` / `planHintBySession` / `cwdBySession` 随域走，对外只多两个访问器
+  `invalidatePlan(sid)` / `noteCwd(sid, session)` 收口原来的直接改表。
+- `src/host/observer.ts`（766 行）：观察块投影 + 档位/`refreshMs` 去抖 + 显著性门 + 助手输入拼装；助手链、`planBrief`/`planDriftOf`
+  等一律按参数注入，不复制第二份 prompt。
+- `src/index.ts` 7223 → 6352 行（−871）；两个新文件都是真类型，`src/host/` 内零 `@ts-nocheck`。
+- 行为零改动：586/586 用例绿（`plan*` + `observer` 90/90 单跑亦绿）；35 个导出与 `DEFAULT_CONFIG`/`Config` 与 0.24.0 逐项一致，
+  `DEFAULT_CONFIG` 与 `Config` 两段源码逐字节相同。
+- 顺带核过：临时去掉 `src/index.ts` 首行 `@ts-nocheck` 复核`TS2304/TS2552/TS2448/TS2454`（未解析标识符）为 0，随后恢复。
+
 ## 0.24.0 (2026-12-15)
 
 **板域与 todo 镜像搬进 `src/host/`：写板引擎、撤销环、写板收据与 prune/tidy 计划各归其位，官方 todo 镜像另起一模块，`src/index.ts` 再减 906 行。**

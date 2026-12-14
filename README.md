@@ -357,7 +357,7 @@ assistant:
 
 | 路径 | 是什么 |
 | --- | --- |
-| `src/**/*.ts` | **真源**。宿主半由 `tsc`（`tsconfig.json`）编到仓根；浏览器半在 `src/client/`（11 个模块）由 esbuild 打成单文件。`src/host/` 是宿主半边按域拆出的模块（0.23.0 起：`context` / `util` / `tool-gloss` / `plan-parse` / `diag` / `archive-routes`；0.24.0 起再加 `board` / `todo`），由 `tsc` 编到仓根 `host/` |
+| `src/**/*.ts` | **真源**。宿主半由 `tsc`（`tsconfig.json`）编到仓根；浏览器半在 `src/client/`（11 个模块）由 esbuild 打成单文件。`src/host/` 是宿主半边按域拆出的模块（0.23.0 起：`context` / `util` / `tool-gloss` / `plan-parse` / `diag` / `archive-routes`；0.24.0 起再加 `board` / `todo`；0.25.0 起再加 `plan` / `observer`），由 `tsc` 编到仓根 `host/` |
 | 仓根 `*.js` | **产物**。已被 `.gitignore` 忽略，`npm run build` 重新生成，不要手改。清单：`index.js`（← `src/index.ts` + `src/host/*.ts`，模块产物落在仓根 `host/`）、`anchor.js` / `archive.js` / `identity.js` / `mirror.js` / `stale.js` / `intent.js` / `tidy.js` / `prune.js`、`client.js`（esbuild bundle）。（`plan-title.js` 仍在仓根手写，尚未搬进 `src/`） |
 | `tsconfig.json` / `tsconfig.client.json` | 宿主半（产出）/ 浏览器半（`--noEmit` 只做类型检查） |
 
