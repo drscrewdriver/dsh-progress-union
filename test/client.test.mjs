@@ -64,6 +64,26 @@ test('目标文案区分「板目标」与宿主 goal，完成态不报时间面
   assert.match(src, /const allDone = summary\.total > 0 && summary\.done === summary\.total/, '完成态需跳过时间面')
 })
 
+test('0.18.3 R21：blocked 自证原因 + 一键继续 + armed 零轮在途给诊断行', () => {
+  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  // 原因码 → 可读文案（四种出口原因全覆盖；未知原因原样回显，不吞排障线索）
+  assert.match(src, /function goalReasonLabel\(reason, t\)/, '原因映射函数必须在')
+  assert.match(src, /if \(raw === 'preempt:user'\) return t\('goalWhyPreempt'\)/, 'preempt:user 必须有中文映射')
+  assert.match(src, /if \(raw === 'no-edge'\) return t\('goalWhyNoEdge'\)/, 'no-edge 必须有中文映射')
+  assert.match(src, /if \(raw === 'official-goal'\) return t\('goalWhyOfficial'\)/, 'official-goal 必须有中文映射')
+  assert.match(src, /if \(raw === 'stall:watchdog'\) return t\('goalWhyWatchdog'\)/, 'stall:watchdog 必须有中文映射')
+  assert.match(src, /return raw/, '未知原因码必须原样回显')
+  // blocked 渲染原因（不是只写「已受阻」四个字）；paused 仍渲染原因码
+  assert.match(src, /goalBlockedReason \? `\$\{t\('goalBlocked'\)\}：\$\{goalReasonLabel\(goalBlockedReason, t\)\}`/, 'blocked 必须渲染原因')
+  assert.match(src, /goalPausedReason \? `\$\{t\('goalPaused'\)\}（\$\{goalPausedReason\}）`/, 'paused 仍渲染 pausedReason')
+  // 诊断行：armed + currentRound===0 + stallReason，含 nextKickAt 剩余秒
+  assert.match(src, /snapshot\.goal\.activation === 'armed' && Number\(snapshot\.goal\.currentRound\) === 0/, '诊断行必须按 armed+零轮门控')
+  assert.match(src, /className: 'pb-dock-goal-diag'/, '诊断行必须有独立样式类')
+  assert.match(src, /\.pb-dock-goal-diag \{[^}]*font-size: 10px/, '诊断行需要灰字小样式')
+  assert.match(src, /goalStallDiag: '在等「\{why\}」，\{sec\}s 后重查'/, 'zh 诊断文案必须在')
+  assert.match(src, /goalStallDiag: 'waiting on "\{why\}", rechecking in \{sec\}s'/, 'en 诊断文案必须在')
+})
+
 test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
   // 仓内文件是 CRLF：多行断言前先归一，否则 \n 永远匹配不到 \r\n。
   const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')

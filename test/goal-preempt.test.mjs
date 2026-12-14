@@ -1,9 +1,9 @@
 /**
- * 0.18.1 R2 验收：抢占来源白名单（越权暂停 progress-goal）。
+ * 0.18.1 R2 验收：抢占来源白名单（越权暂停 progress-goal）+ 0.18.3 R16 让路语义。
  * - `tool-jobs`（后台任务完成）不得暂停目标，只累加 preemptIgnored；
  * - `agent-instructions`（指令注入）同上；
- * - 只有 `kind === 'user'` 能暂停，pausedReason = `preempt:user`；
- * - 插件自身 producer 的消息直接放行（不暂停、不计 ignored）；
+ * - `kind === 'user'` 只让路：phase 仍 active、attempt 让出、排一个等 idle 边沿的定时器；
+ * - 插件自身 producer 的消息直接放行（不让路、不计 ignored）；
  * - 无 source 的未知消息不暂停（宁可少暂停）；
  * - 控制面 / 命令两条真实入口的暂停仍生效（回归）。
  */
@@ -71,14 +71,17 @@ test('agent-instructions：指令注入不得暂停目标，累计 ignored', asy
   assert.equal(snap.goal.lastIgnoredKind, 'tool-jobs')
 })
 
-test('user：真实用户消息仍抢占，paused + preempt:user', async () => {
+test('user：真实用户消息只让路不暂停（0.18.3 R16），phase 仍 active', async () => {
   const h = await running('目标user')
   fireInboxInserted(h, { id: 'm4', role: 'user', content: [{ type: 'text', text: '插一句' }], source: { kind: 'user' } })
   await flush()
   const snap = await snapshotOf(h)
-  assert.equal(snap.goal.phase, 'paused')
-  assert.equal(snap.goal.pausedReason, 'preempt:user')
+  assert.equal(snap.goal.phase, 'active', '插话不等于放弃目标')
+  assert.equal(snap.goal.currentRound, 0, '只让出当前 attempt')
+  assert.equal(snap.goal.pausedReason, '', '事件路径不得写 paused')
+  assert.equal(snap.goal.stallReason, 'preempt:user')
   assert.equal(snap.goal.preemptIgnored, 0, '白名单实例不记 ignored')
+  assert.ok(snap.goal.nextKickAt > 0, '让路必须留一个等 idle 边沿的定时器（G-INV 第 2 条）')
 })
 
 test('插件自身 producer 的消息：不暂停也不计 ignored', async () => {

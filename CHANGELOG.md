@@ -3,6 +3,29 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.18.3 (2026-12-15)
+
+**goal 不静默停摆（G-INV）：要么显式阻塞（可见 + 可恢复），要么绕路继续执行，禁止半死态。**
+
+- 修复（驱动器静默死亡）：`driveGoal` / `kickGoalDrive` 的四处裸 `return` 全部收口到两个出口——
+  `retryGoalDrive(sid, reason, delay)`（`setTimeout` + `unref`，按 `[5s,15s,60s]` 退避，耗尽升级 block）
+  与 `blockGoal(sid, reason)`（`phase='blocked'` + `blockedReason` + `disarmed` + `blockedStreak`++）。
+  官方 goal 占用 → `official-goal`、回合非空闲 → `no-edge`、孤儿 inbox 轮次 → 先清后派（绕路）、
+  `inbox.remove` 不可用 → `no-remove`。派发成功路径清 `stallReason/nextKickAt/retryCount`。
+- 新增（G-INV 兜底）：`goalWatchdog`（`goalWatchdogMs`，默认 60000，0=关）。每周期①补点火
+  （`armed` 且零轮在途且 `nextKickAt` 到期 → `requestGoalDrive`）；②巡检不变式，连续两周期
+  既无在途轮次、又无排定定时器、又补不上火 → `blockGoal('stall:watchdog')`。
+- 行为变更（用户插话让路）：`goalPreempt` 取值由 `yield|pause` 改为 `yield|block`，默认 `yield`。
+  user 消息只让出当前 attempt（`currentRound=0` + 排一个等 idle 边沿的定时器），**不再写 `paused`**；
+  `block` 时走 `blockGoal('preempt:user')`。旧值 `pause` 运行期按 `block` 处理并只记一次诊断。
+  `paused` 从此只由显式命令（`/progress-goal pause` / 面板 / HTTP 控制面）写入。
+- 新增（诊断与面板）：`snapshot.goal` 增 `stallReason` / `nextKickAt` / `retryCount`；面板 `blocked`
+  渲染原因可读文案（`preempt:user` / `no-edge` / `official-goal` / `stall:watchdog`，未知原因原样回显）
+  + 一键继续；`armed` 且零轮在途时显示「在等「原因」，N 秒后重查」灰字诊断行。
+- 新增（测试）：`test/goal-stall.test.mjs` 六条（丢 idle 边沿退避补点火 / watchdog 补点火 /
+  让路不暂停 / G-INV 反例 blocked / block 语义与旧值迁移）；`goal-preempt`、`goal` 的既有用例
+  按让路语义更新。全量 `node --test test/*.test.mjs` 557 通过 0 失败。
+
 ## 0.18.2 (2026-12-15)
 
 - 新增（清理已完成）：`POST /progress-union/ops` 的 `op:"prune"` 是确定性集合动作（零 LLM、零 token）：

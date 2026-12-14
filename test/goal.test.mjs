@@ -135,11 +135,15 @@ test('F4：插件自身 progress_update 回声不抢占 active 目标（仍 acti
   assert.match(await goalStatus(h), /Status: active/, '插件回声不应把目标打成 paused')
 })
 
-test('F4：真实用户消息仍会抢占暂停目标', async () => {
+test('F4：真实用户消息只让路不暂停（0.18.3 R16）', async () => {
   const h = await booted()
   await cmd(h, '目标F4B')
   fireInboxInserted(h, { id: 'real-1', role: 'user', content: [{ type: 'text', text: '停下' }], source: { kind: 'user', producer: 'external' } })
-  assert.match(await goalStatus(h), /Status: paused/, '真实用户消息仍应抢占')
+  assert.match(await goalStatus(h), /Status: active/, '插话不等于放弃目标')
+  const snap = await goalSnapshot(h)
+  assert.equal(snap.goal.stallReason, 'preempt:user')
+  assert.equal(snap.goal.currentRound, 0, '只让出当前 attempt')
+  assert.equal(snap.goal.pausedReason, '')
 })
 
 test('F4：paused 态下 continue 收尾上报不再抛「只有 active 目标可上报」', async () => {
@@ -184,15 +188,16 @@ test('F5：控制面 pause 记 pausedReason=control-plane', async () => {
   assert.equal(snap.goal.pausedReason, 'control-plane')
 })
 
-test('F5：抢占式暂停记 preempt:<kind>，且拒绝文本带出原因', async () => {
-  const h = await booted()
+test('F5：goalPreempt=block 时抢占落 blocked(preempt:user)，且拒绝文本带出原因', async () => {
+  const h = await booted({ goalPreempt: 'block' })
   await cmd(h, '目标F5C')
   fireInboxInserted(h, { id: 'real-f5', role: 'user', content: [{ type: 'text', text: '停' }], source: { kind: 'user', producer: 'external' } })
   const snap = await goalSnapshot(h)
-  assert.equal(snap.goal.phase, 'paused')
-  assert.equal(snap.goal.pausedReason, 'preempt:user/external')
+  assert.equal(snap.goal.phase, 'blocked')
+  assert.equal(snap.goal.blockedReason, 'preempt:user')
+  assert.equal(snap.goal.pausedReason, '', 'block 语义不写 pausedReason')
   let err = null
   try { await report(h, { status: 'complete', evidence: ['x'] }) } catch (e) { err = e }
-  assert.ok(err && /暂停原因：preempt:user\/external/.test(err.message), '拒绝文本必须带出暂停原因，实际：' + (err && err.message))
+  assert.ok(err && /阻塞原因：preempt:user/.test(err.message), '拒绝文本必须带出阻塞原因，实际：' + (err && err.message))
 })
 

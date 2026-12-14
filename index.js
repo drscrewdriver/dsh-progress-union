@@ -143,6 +143,11 @@ export const Config = z.object({
   // 0.12.0 R3/R4：超长回合的 goal 建议与段预算。
   //   goalAuto=off 时零注入（逐字退回 0.11.x）；suggest 只建议；arm 直接开插件目标。
   goalAuto: z.union(['off', 'suggest', 'arm']).default('suggest').volatile(),
+  // 0.18.3 R17：用户插话的语义。yield = 只让出当前轮、目标继续（默认）；
+  // block = 显式停下等用户点继续。事件路径永不写 paused；旧值 'pause' 运行期按 'block' 处理。
+  goalPreempt: z.union(['yield', 'block']).default('yield').volatile(),
+  // 0.18.3 R19：G-INV 兜底周期（补点火 + 不变式巡检）。0 = 关闭（不建议：裸 return 会重回静默半死）。
+  goalWatchdogMs: z.number().step(1000).min(0).default(60000).volatile(),
   // 单位是 **step**（模型步），不是工具调用数：PTC 一步可能派发几十条工具，
   // 按调用数计会把「120 次调用」压成「约 40 步」，且同一阈值在 PTC/非 PTC 会话里
   // 代表的工作量完全不同。步数是两种模式共有的时间轴（非 PTC 一步≈一两次调用）。
@@ -1380,6 +1385,11 @@ function emptyGoal() {
     preemptIgnored: 0,
     lastIgnoredKind: '',
     lastIgnoredAt: 0,
+    // 0.18.3 W0：G-INV 出口诊断。stallReason = 最近一次「不派发」的原因码；
+    // nextKickAt = 已排定的点火定时器到期时刻（0=无定时器）；retryCount = 已用退避档位。
+    stallReason: '',
+    nextKickAt: 0,
+    retryCount: 0,
   }
 }
 
@@ -2481,6 +2491,9 @@ const DEFAULT_CONFIG = {
   },
   // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
   goalAuto: 'suggest', // off | suggest | arm
+  // 0.18.3 W0：用户插话让路（yield，默认）/ 显式停下（block）；G-INV 兜底周期（0=关）。
+  goalPreempt: 'yield', // yield | block（旧值 'pause' 运行期按 block 处理）
+  goalWatchdogMs: 60_000,
   goalAutoSteps: 40,
   goalAutoMinItems: 3,
   segmentSteps: 30,
@@ -2589,6 +2602,15 @@ export async function apply(ctx, config) {
     configurable: true,
     enumerable: true,
   })
+  // 0.18.3 W0：goalPreempt / goalWatchdogMs 逐叶子解包（设置页改完即生效）。
+  for (const key of ['goalPreempt', 'goalWatchdogMs']) {
+    const raw = config && typeof config === 'object' ? config[key] : undefined
+    Object.defineProperty(cfg, key, {
+      get: () => readVolatile(raw, DEFAULT_CONFIG[key]),
+      configurable: true,
+      enumerable: true,
+    })
+  }
   const assistantRaw = config && typeof config === 'object' ? config.assistant : undefined
   function assistantNow() {
     const base = DEFAULT_CONFIG.assistant
@@ -2835,6 +2857,10 @@ export async function apply(ctx, config) {
       if (!Number.isSafeInteger(g.preemptIgnored) || g.preemptIgnored < 0) g.preemptIgnored = 0
       if (typeof g.lastIgnoredKind !== 'string') g.lastIgnoredKind = ''
       if (!Number.isFinite(g.lastIgnoredAt) || g.lastIgnoredAt < 0) g.lastIgnoredAt = 0
+      // 0.18.3 W0：G-INV 三字段，老 state 读到即补默认（ANCHOR_VERSION 不变，只追加）。
+      if (typeof g.stallReason !== 'string') g.stallReason = ''
+      if (!Number.isFinite(g.nextKickAt) || g.nextKickAt < 0) g.nextKickAt = 0
+      if (!Number.isSafeInteger(g.retryCount) || g.retryCount < 0) g.retryCount = 0
     }
     // 0.18.0 R1：旧板首次读取即补 key（无独立迁移脚本）；改标题不改变身份。
     ensureItemKeys(state.items)
@@ -3748,6 +3774,10 @@ export async function apply(ctx, config) {
       preemptIgnored: Number.isSafeInteger(g.preemptIgnored) ? g.preemptIgnored : 0,
       lastIgnoredKind: typeof g.lastIgnoredKind === 'string' ? g.lastIgnoredKind : '',
       lastIgnoredAt: Number.isFinite(g.lastIgnoredAt) ? g.lastIgnoredAt : 0,
+      // 0.18.3 W0：G-INV 出口诊断（面板诊断行 + 排障用；不进模型上下文）。
+      stallReason: typeof g.stallReason === 'string' ? g.stallReason : '',
+      nextKickAt: Number.isFinite(g.nextKickAt) ? g.nextKickAt : 0,
+      retryCount: Number.isSafeInteger(g.retryCount) ? g.retryCount : 0,
       board: summary,
     }
   }
@@ -3980,9 +4010,13 @@ export async function apply(ctx, config) {
       // 否则「先 sync 板再 report」的稳定顺序会让收尾每次都失败。仅对 continue/wrapUp
       // 且未开始新一轮（currentRound===0）的收尾放行；complete/blocked 是状态决策，仍须 active。
       const stopping = report && (report.status === 'continue' || report.wrapUp === true)
-      if (!(g.phase === 'paused' && stopping && Number(g.currentRound) === 0)) {
-        // F5：把暂停原因一并报出——否则模型只会看到「paused」，无从判断是否被误伤。
-        const why = g.phase === 'paused' && g.pausedReason ? `（暂停原因：${g.pausedReason}）` : ''
+      // 0.18.3 R16/R17：被显式 block（含 preempt:user）打断的那一轮，收尾上报同样放行——
+      // 否则「先 sync 板再 report」的稳定顺序会让插话打断的那一轮每次都抛错。
+      if (!((g.phase === 'paused' || g.phase === 'blocked') && stopping && Number(g.currentRound) === 0)) {
+        // F5：把暂停/阻塞原因一并报出——否则模型只会看到 phase，无从判断是否被误伤。
+        const why = g.phase === 'paused' && g.pausedReason
+          ? `（暂停原因：${g.pausedReason}）`
+          : (g.phase === 'blocked' && g.blockedReason ? `（阻塞原因：${g.blockedReason}）` : '')
         throw new Error(`目标当前为 ${goalPhaseLabel(g.phase)}${why}，只有 active 目标可上报`)
       }
     }
@@ -4203,18 +4237,25 @@ export async function apply(ctx, config) {
     const sessionId = String(agent.session?.id ?? agent.id)
     const current = ensureState(sessionId)
     const g = current.goal
-    // 让路：官方目标 active 时不排队
+    // 让路：官方目标 active 时不排队。0.18.3 R20：不再裸 return——有界退避，耗尽转显式 blocked。
     try {
       const official = ctx.get('goals')?.get?.(agent)
-      if (official && official.phase === 'active' && official.activation === 'armed') return
+      if (official && official.phase === 'active' && official.activation === 'armed') {
+        retryGoalDrive(sessionId, 'official-goal')
+        return
+      }
     } catch (_err) {}
+    // 非本域驱动（idle/paused/blocked/未武装）：不是「不派发」的出口，无需退避也不该改状态。
     if (g.phase !== 'active' || g.activation !== 'armed') return
     if (g.roundsStarted >= g.maxRounds) {
       g.phase = 'blocked'
       g.activation = 'disarmed'
-      g.blockedReason = `达到预算上限 ${g.maxRounds} 轮`
+      g.blockedReason = `达到预算上限 ${g.maxRounds} 轮（roundsStarted=${g.roundsStarted}）`
       g.blockedStreak = 1
       g.currentRound = 0
+      g.nextKickAt = 0
+      g.retryCount = 0
+      g.stallReason = ''
       await saveGoal(sessionId)
       return
     }
@@ -4230,13 +4271,34 @@ export async function apply(ctx, config) {
         for (const m of list) if (isGoalRoundMessage(m)) pending.push(m)
       }
       if (pending.length > 0) {
-        const ours = Boolean(state.attempt && pending.some((m) => m.id === state.attempt.messageId))
-        if (ours || typeof inbox.remove !== 'function') return
+        const attempt = state.attempt
+        const ours = Boolean(attempt && pending.some((m) => m.id === attempt.messageId))
+        const age = ours ? now() - Number(attempt && attempt.at) : Number.POSITIVE_INFINITY
+        // 0.18.3 R20：自己的轮 <5min 视为正常在跑 → 退避重查（等它自己的 idle 边沿），不连排。
+        if (ours && Number.isFinite(age) && age >= 0 && age < GOAL_ATTEMPT_STALE_MS) {
+          retryGoalDrive(sessionId, 'pending-ours')
+          return
+        }
+        // 孤儿轮次：它不会被唤醒，留着就是死锁 → 清掉后**继续往下派发**（绕路）。
+        if (typeof inbox.remove !== 'function') {
+          blockGoal(sessionId, 'no-remove')
+          return
+        }
+        let cleared = true
         for (const m of pending) {
-          if (!inbox.remove(m.id)) return
+          if (!inbox.remove(m.id)) { cleared = false; break }
+        }
+        if (!cleared) {
+          blockGoal(sessionId, 'no-remove')
+          return
         }
       }
     } catch (_err) {}
+    // 正常派发路径：清掉退避/停滞痕（watchdog 与面板靠它们判断「有没有可达路径」）。
+    clearGoalRetry(sessionId)
+    g.stallReason = ''
+    g.nextKickAt = 0
+    g.retryCount = 0
     const round = g.roundsStarted + 1
     const revision = current.revision
     //  记下本轮起点（板完成数 / 计划勾选快照），检查点只认「本轮新增完成」。
@@ -4264,7 +4326,7 @@ export async function apply(ctx, config) {
     g.currentRound = round
     g.roundsStarted = round
     await saveGoal(sessionId)
-    state.attempt = { goalId: g.id, revision, round, messageId: message.id, phase: 'queued', stale: false }
+    state.attempt = { goalId: g.id, revision, round, messageId: message.id, phase: 'queued', stale: false, at: now() }
     try {
       if (typeof agent.followup !== 'function') throw new Error('agent.followup unavailable')
       agent.followup(message)
@@ -4273,6 +4335,10 @@ export async function apply(ctx, config) {
       g.phase = 'blocked'
       g.activation = 'disarmed'
       g.blockedReason = `续轮派发失败：${err instanceof Error ? err.message : String(err)}`
+      g.currentRound = 0
+      g.nextKickAt = 0
+      g.retryCount = 0
+      g.stallReason = ''
       await saveGoal(sessionId)
     }
   }
@@ -4315,11 +4381,125 @@ export async function apply(ctx, config) {
   //    里有效。于是「目标 active+armed」和「驱动器在跑」之间没有任何桥。
   //    这里给会话重新挂载/目标刚建好的场景补一次派发，桥接起来。
   const GOAL_KICK_DELAY_MS = 2500
+  // 0.18.3 R18/R22：退避表、「在途轮次」判据（>5min 视为内存残影）、让路态重查间隔。
+  const GOAL_KICK_RETRY_MS = [5000, 15000, 60000]
+  const GOAL_ATTEMPT_STALE_MS = 5 * 60 * 1000
+  const GOAL_EDGE_WAIT_MS = 15000
   const goalKickTimers = new Map() // agent -> timer（同 agent 只留一个，避免连排两轮）
+  const goalRetryTimers = new Map() // sessionId -> 已排定的点火定时器（G-INV 第 2 条的唯一凭据）
 
   function goalDrivable(sessionId) {
     const goal = states.get(sessionId)?.goal
     return Boolean(goal && goal.phase === 'active' && goal.activation === 'armed')
+  }
+
+  function clearGoalRetry(sessionId) {
+    const timer = goalRetryTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      goalRetryTimers.delete(sessionId)
+    }
+  }
+
+  function resetGoalStall(g) {
+    if (!g) return
+    g.stallReason = ''
+    g.nextKickAt = 0
+    g.retryCount = 0
+  }
+
+  /**
+   * 0.18.3 R22 出口一：可自愈的「先不派发」。
+   * 排定时器 + 写 nextKickAt（G-INV 第 2 条），按退避表推进；耗尽升级 blockGoal。
+   * opts.waitForIdle = 让路态：固定间隔重查，不因「回合还在跑」而升级 block。
+   */
+  function retryGoalDrive(sessionId, reason, delayMs, opts = {}) {
+    const sid = String(sessionId || '')
+    if (!sid) return undefined
+    const g = ensureState(sid).goal
+    if (!g || g.phase !== 'active' || g.activation !== 'armed') return undefined
+    const waitForIdle = opts.waitForIdle === true
+    const used = Number.isSafeInteger(g.retryCount) && g.retryCount > 0 ? g.retryCount : 0
+    let delay
+    if (Number.isFinite(delayMs) && delayMs > 0) delay = Math.trunc(delayMs)
+    else if (waitForIdle) delay = GOAL_EDGE_WAIT_MS
+    else delay = GOAL_KICK_RETRY_MS[used]
+    if (delay === undefined) {
+      // 退避耗尽：不再无限让路。在途轮次仍满足 G-INV 第 1 条，只记原因不 block。
+      if (Number(g.currentRound) > 0) {
+        g.stallReason = text(reason, 200) || 'unspecified'
+        return undefined
+      }
+      return blockGoal(sid, reason)
+    }
+    clearGoalRetry(sid)
+    g.stallReason = text(reason, 200) || 'unspecified'
+    g.retryCount = used + 1
+    g.nextKickAt = now() + delay
+    void saveGoal(sid)
+    const fire = () => {
+      goalRetryTimers.delete(sid)
+      const live = states.get(sid)?.goal
+      if (!live || live.phase !== 'active' || live.activation !== 'armed') return
+      live.nextKickAt = 0
+      const agent = liveAgentOf(sid)
+      // 在途 attempt（<5min）已满足 G-INV 第 1 条：等它自己的 idle 边沿，不再排。
+      const ds = agent ? driveStateFor(agent) : undefined
+      const attempt = ds && ds.attempt
+      const fresh = Boolean(attempt) && now() - Number(attempt.at || 0) < GOAL_ATTEMPT_STALE_MS
+      if (fresh) return
+      if (!agent || (agent.status && agent.status !== 'idle')) {
+        // 回合非空载、idle 边沿还没来：让路态继续等；退避态按表推进（耗尽即 block）。
+        retryGoalDrive(sid, reason, 0, waitForIdle ? { waitForIdle: true } : {})
+        return
+      }
+      // 轮次残影（有 currentRound 无 attempt）先清掉，否则下一轮会被栅栏判 stale 白烧预算。
+      if (Number(live.currentRound) > 0) {
+        live.currentRound = 0
+        void saveGoal(sid)
+      }
+      void requestGoalDrive(agent)
+    }
+    const timer = setTimeout(fire, delay)
+    if (typeof timer?.unref === 'function') timer.unref()
+    goalRetryTimers.set(sid, timer)
+    return undefined
+  }
+
+  /**
+   * 0.18.3 R22 出口二：不可自愈的「不派发」。
+   * 显式 blocked + 原因（面板可见、一键继续），绝不留「状态说在跑、驱动器没在跑」的半死。
+   */
+  function blockGoal(sessionId, reason) {
+    const sid = String(sessionId || '')
+    if (!sid) return undefined
+    const state = ensureState(sid)
+    const g = state.goal
+    if (!g || g.phase !== 'active' || g.activation !== 'armed') return g
+    clearGoalRetry(sid)
+    g.phase = 'blocked'
+    g.activation = 'disarmed'
+    g.blockedReason = text(reason, 200) || 'unspecified'
+    g.blockedStreak = (Number.isSafeInteger(g.blockedStreak) ? g.blockedStreak : 0) + 1
+    g.currentRound = 0
+    resetGoalStall(g)
+    void saveGoal(sid)
+    return g
+  }
+
+  // 0.18.3 R17：用户插话语义。旧值 'pause' 运行期按 'block' 处理并只记一次诊断
+  // （不改用户配置文件、不报错）；非法值一律回落 yield。
+  let preemptMigratedNoticed = false
+  function goalPreemptMode() {
+    const raw = String(cfg.goalPreempt || 'yield')
+    if (raw === 'pause') {
+      if (!preemptMigratedNoticed) {
+        preemptMigratedNoticed = true
+        try { ctx.logger?.warn?.('progress-union: goalPreempt 旧值 "pause" 已按 "block" 处理（请改成 yield 或 block）') } catch (_err) {}
+      }
+      return 'block'
+    }
+    return raw === 'block' ? 'block' : 'yield'
   }
 
   function kickGoalDrive(agent, delayMs = 0) {
@@ -4332,10 +4512,13 @@ export async function apply(ctx, config) {
         if (!cfg.goalResumeOnLoad) return undefined
         const sid = String(agent.session?.id ?? agent.id)
         if (!goalDrivable(sid)) return undefined
-        // 回合正在跑：交给它自己的 running→idle 边沿，别插队。
-        if (agent.status && agent.status !== 'idle') return undefined
+        // 0.18.3 R18：回合正在跑不再「一次性放弃」。边沿可能被错过，必须退避重排；
+        // 连续 4 次仍等不到空闲回合 → blockGoal('no-edge')（可见且可继续）。
+        if (agent.status && agent.status !== 'idle') {
+          return retryGoalDrive(sid, 'no-edge')
+        }
         const liveAgent = ctx.get('agents')?.get?.(agent.id)
-        if (liveAgent && liveAgent !== agent) return undefined
+        if (liveAgent && liveAgent !== agent) return requestGoalDrive(liveAgent)
         return requestGoalDrive(agent)
       } catch (_err) {
         return undefined
@@ -6848,20 +7031,21 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
       } catch (_err) {
         return // 状态读不到时宁可不动：暂停是有副作用的，诊断失败不该升级成抢占
       }
-      // 用户/他人的新消息 → 抢占：暂停目标，清 attempt（等用户下一次明确 resume 或继续）
+      // 0.18.3 R16/R17：用户插话 = 让路（yield，默认）或显式停下（block），绝不隐式 paused。
       attempt.stale = true
       ds.attempt = undefined
       try {
         const sid = String(agent.session?.id ?? agent.id)
         const g = ensureState(sid).goal
         if (g.phase === 'active') {
-          g.phase = 'paused'
-          g.activation = 'disarmed'
-          g.currentRound = 0
-          // F5：抢占式暂停留痕——带上消息来源，事后能判断是真人还是别的插件。
-          g.pausedReason = `preempt:${preemptKind}${preemptProducer ? '/' + preemptProducer : ''}`
-          g.pausedAt = now()
-          void saveGoal(sid)
+          if (goalPreemptMode() === 'block') {
+            blockGoal(sid, 'preempt:user')
+          } else {
+            // 只让出当前轮，不动 phase；排「等 idle 边沿」的定时器 —— 让路不是半死，
+            // G-INV 第 2 条必须有定时器兜着，等用户这条消息的回合收尾再续轮。
+            g.currentRound = 0
+            retryGoalDrive(sid, 'preempt:user', 0, { waitForIdle: true })
+          }
         }
       } catch (_err) {}
     }))
@@ -7160,6 +7344,69 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     } catch (_err) {}
   }, SWEEP_MS)
   if (typeof sweepTimer?.unref === 'function') sweepTimer.unref()
+
+  // ==========================================================================
+  // 0.18.3 R19：goalWatchdog —— G-INV 兜底。
+  //   每周期两件事：① 补点火（running→idle 边沿可能早丢了）；② 巡检不变式：
+  //   连续两周期既无在途轮次、又无排定定时器、又补不上火 → 显式 blocked('stall:watchdog')。
+  //   这样即使将来再写出裸 return，最坏也是两个周期后变成**可见的 blocked**。
+  // ==========================================================================
+  const goalStallStreak = new Map() // sessionId -> 连续不满足 G-INV 的周期数
+  let goalWatchdogTimer
+  function goalWatchdogInterval() {
+    const raw = Number(cfg.goalWatchdogMs)
+    if (!Number.isFinite(raw)) return DEFAULT_CONFIG.goalWatchdogMs
+    return Math.max(0, Math.trunc(raw))
+  }
+  function goalWatchdogTick() {
+    const at = now()
+    for (const [sid, state] of states) {
+      const g = state && state.goal
+      if (!g || g.phase !== 'active' || g.activation !== 'armed') {
+        goalStallStreak.delete(sid)
+        continue
+      }
+      // G-INV 第 1 条：有在途轮次（attempt）。
+      if (Number(g.currentRound) > 0) {
+        goalStallStreak.delete(sid)
+        continue
+      }
+      // G-INV 第 2 条：已排定点火定时器（retryGoalDrive 写的 nextKickAt）。
+      if (Number(g.nextKickAt) > at) {
+        goalStallStreak.delete(sid)
+        continue
+      }
+      const agent = liveAgentOf(sid)
+      if (agent && (!agent.status || agent.status === 'idle')) {
+        // ① 补点火：驱动器只挂在 idle 边沿上，边沿丢了就在这里再挂一次。
+        goalStallStreak.delete(sid)
+        g.stallReason = 'watchdog-kick'
+        void requestGoalDrive(agent)
+        continue
+      }
+      // ② G-INV 巡检：连续两个周期都补不上火 → 不再假装在跑，显式停下等人。
+      const streak = (goalStallStreak.get(sid) || 0) + 1
+      if (streak >= 2) {
+        goalStallStreak.delete(sid)
+        blockGoal(sid, 'stall:watchdog')
+      } else {
+        goalStallStreak.set(sid, streak)
+      }
+    }
+  }
+  function scheduleGoalWatchdog() {
+    const interval = goalWatchdogInterval()
+    if (interval <= 0) {
+      goalWatchdogTimer = undefined
+      return
+    }
+    goalWatchdogTimer = setTimeout(() => {
+      try { goalWatchdogTick() } catch (_err) {}
+      scheduleGoalWatchdog()
+    }, interval)
+    if (typeof goalWatchdogTimer?.unref === 'function') goalWatchdogTimer.unref()
+  }
+  scheduleGoalWatchdog()
 
   // ==========================================================================
   // C2. v0.6.0：会话归档（版本链 + handoff 规则抽取 + 重启注入一次）
@@ -8778,6 +9025,10 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     for (const timer of archiveTimers.values()) clearTimeout(timer)
     archiveTimers.clear()
     clearInterval(sweepTimer)
+    if (goalWatchdogTimer) clearTimeout(goalWatchdogTimer)
+    goalStallStreak.clear()
+    for (const timer of goalRetryTimers.values()) clearTimeout(timer)
+    goalRetryTimers.clear()
     for (const timer of goalKickTimers.values()) clearTimeout(timer)
     goalKickTimers.clear()
     for (const dispose of disposers.splice(0)) {

@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
   var REPO_URL = "https://github.com/drscrewdriver/dsh-progress-union";
   var STAR_NS = "progress-union";
   var STAR_GEN = "v4"; /* ladder:gen */
-  var STAR_VERSION = "0.18.2"; /* ladder:ver */
+  var STAR_VERSION = "0.18.3"; /* ladder:ver */
   var LANGS = ["zh", "en", "ja", "ko", "fr", "de", "it", "ru", "es", "pt"];
 
   // 三代共享：GitHub 单色 mark（octicon 轮廓，fill 随 currentColor）。
@@ -499,6 +499,12 @@ function usageLabel(view) {
       goalPaused: '板目标已暂停',
       goalBlocked: '板目标已受阻',
       goalRunning: '板目标推进中',
+      // 0.18.3 R21：blocked 原因码 → 可读文案（未知原因原样回显，绝不吞掉）。
+      goalWhyPreempt: '因你发来新消息而暂停推进，点继续恢复',
+      goalWhyNoEdge: '长时间等不到空闲回合',
+      goalWhyOfficial: '宿主目标正在占用',
+      goalWhyWatchdog: '续轮链路卡住，已自动停下等你',
+      goalStallDiag: '在等「{why}」，{sec}s 后重查',
       llmTitle: '进度辅助 LLM（审查/槽位/轮次）',
       llmOn: '已启用',
       llmOff: '未启用：观察者为规则版（零 LLM 费用）。启用后由辅助模型管理任务槽位、产出续轮建议。',
@@ -820,6 +826,11 @@ function usageLabel(view) {
       goalPaused: 'Board goal paused',
       goalBlocked: 'Board goal blocked',
       goalRunning: 'Board goal running',
+      goalWhyPreempt: 'a new message from you preempted it — press resume to continue',
+      goalWhyNoEdge: 'no idle turn became available in time',
+      goalWhyOfficial: 'the host goal is occupying the session',
+      goalWhyWatchdog: 'the round driver stalled and stopped itself',
+      goalStallDiag: 'waiting on "{why}", rechecking in {sec}s',
       llmTitle: 'Progress assistant LLM (audit/slots/rounds)',
       llmOn: 'Enabled',
       llmOff: 'Disabled: the observer is rule-based (zero LLM cost). When enabled, the assistant manages task slots and produces round suggestions.',
@@ -1244,6 +1255,7 @@ function usageLabel(view) {
       .pb-dock-body { flex: 1; min-width: 0; line-height: 1.3; }
       .pb-dock-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; font-weight: 600; transition: color .15s; }
       .pb-dock-sub { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 1px; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+      .pb-dock-goal-diag { display: block; padding: 0 10px 6px; color: var(--dsw-alias-label-secondary); font-size: 10px; opacity: 0.75; }
       .pb-dock-actions { flex: none; display: flex; align-items: center; gap: 4px; }
       .pb-dock-btn {
         appearance: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px;
@@ -2504,6 +2516,24 @@ function usageLabel(view) {
       )
     }
 
+    // 0.18.3 R21：goal 子对象取值（老快照没有这些字段时一律当空，不炸）。
+    function goalInfoOf(snapshot, key) {
+      const goal = snapshot && snapshot.goal
+      if (!goal) return ''
+      const value = goal[key]
+      return typeof value === 'string' ? value : (Number.isFinite(value) ? value : '')
+    }
+
+    // 0.18.3 R21：原因码 → 可读文案。未知原因原样回显——宁可露出机器码，也不吞掉唯一的排障线索。
+    function goalReasonLabel(reason, t) {
+      const raw = String(reason || '')
+      if (raw === 'preempt:user') return t('goalWhyPreempt')
+      if (raw === 'no-edge') return t('goalWhyNoEdge')
+      if (raw === 'official-goal') return t('goalWhyOfficial')
+      if (raw === 'stall:watchdog') return t('goalWhyWatchdog')
+      return raw
+    }
+
     function ProgressDock(props) {
       const t = makeT(props)
       const { sessionId } = props
@@ -2546,8 +2576,20 @@ function usageLabel(view) {
       const goalPhase = snapshot.goal && snapshot.goal.phase ? String(snapshot.goal.phase) : ''
       const goalActive = goalPhase === 'active'
       const goalStopped = goalPhase === 'paused' || goalPhase === 'blocked'
-      if (goalPhase === 'paused') sub.splice(1, 0, t('goalPaused'))
-      else if (goalPhase === 'blocked') sub.splice(1, 0, t('goalBlocked'))
+      const goalPausedReason = goalInfoOf(snapshot, 'pausedReason')
+      const goalBlockedReason = goalInfoOf(snapshot, 'blockedReason')
+      // 0.18.3 R21：blocked 必须自证原因（面板可见 + 一键继续）；paused 仍只回显原因码。
+      if (goalPhase === 'paused') sub.splice(1, 0, goalPausedReason ? `${t('goalPaused')}（${goalPausedReason}）` : t('goalPaused'))
+      else if (goalPhase === 'blocked') sub.splice(1, 0, goalBlockedReason ? `${t('goalBlocked')}：${goalReasonLabel(goalBlockedReason, t)}` : t('goalBlocked'))
+      // 0.18.3 R21：armed 但零轮在途时给一行诊断（灰字）——说明「在等什么、多久后重查」。
+      const stallReason = goalInfoOf(snapshot, 'stallReason')
+      const nextKickAt = Number(goalInfoOf(snapshot, 'nextKickAt')) || 0
+      const stallArmed = Boolean(snapshot.goal) && snapshot.goal.activation === 'armed' && Number(snapshot.goal.currentRound) === 0
+      const stallDiag = stallArmed && stallReason
+        ? t('goalStallDiag')
+          .replace('{why}', goalReasonLabel(stallReason, t))
+          .replace('{sec}', String(Math.max(0, Math.ceil((nextKickAt - Date.now()) / 1000))))
+        : ''
       if (usageView) sub.splice(1, 0, usageLabel(usageView))
       if (readError) sub.push(t('syncFailed'))
       sub.push(t('dockHint'))
@@ -2693,6 +2735,7 @@ function usageLabel(view) {
               ),
             ),
           ),
+          stallDiag ? h('div', { className: 'pb-dock-goal-diag', title: stallDiag }, stallDiag) : null,
           downloadRow(snapshot.download, t),
           expanded
             ? h(

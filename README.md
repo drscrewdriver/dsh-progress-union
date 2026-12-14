@@ -328,6 +328,28 @@ assistant:
   - 每轮只发一次，新轮派发或收段后复位。与 `segmentSteps` 的分工：后者是开轮提示里写死的静态预算说明，前者是真到点才响的提醒。
 - **收段动作**：`wrapUp:true` 先落一版 `reason:'segment'` 归档（handoff 带 `segmentSummary` 与 `segment{index,steps,ops,objective,at}`，锚点 `board.segment` 同步），`wrapUpCompact=on` 时再调宿主 `compaction.compactNow`（CCI 挂载时由其装配 digest）；服务缺失记 `unavailable`，不阻塞。默认 `off`。
 
+## goal 续轮不静默停摆（v0.18.3）
+
+任何 `goal.phase === 'active'` 的会话必须满足三者之一：有在途轮次、有已排定的点火定时器、
+或一个 watchdog 周期内转为 `blocked` 且 `blockedReason` 非空。**禁止**第四种——「状态说在跑、
+驱动器没在跑」的静默半死（UI 显示 active，实际零续轮）。
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `goalPreempt` | `yield` | 用户插话的语义：`yield`=让路继续（只让出当前轮，下一 idle 边沿续轮）；`block`=显式停下等你点继续。旧值 `pause` 运行期按 `block` 处理（只记一次诊断，不改你的配置） |
+| `goalWatchdogMs` | `60000` | G-INV 兜底周期：补点火 + 不变式巡检；连续两个周期找不到可达路径 → `blocked`（原因 `stall:watchdog`）。`0`=关闭（不建议，裸 return 会重回静默半死） |
+
+- **出口收敛**：所有「不派发」的出口只走两条路——`retryGoalDrive`（可自愈：按 `[5s,15s,60s]`
+  退避重排，耗尽转 block）或 `blockGoal`（不可自愈：写 `blockedReason`，面板可见且一键继续）。
+  官方 goal 占用、回合非空闲、孤儿 inbox 轮次、退避耗尽各有原因码：
+  `official-goal` / `no-edge` / `no-remove` / `stall:watchdog` / `preempt:user`。
+- **`paused` 只由显式命令写入**（`/progress-goal pause`、面板按钮、HTTP 控制面）；事件驱动路径
+  只能让路或显式 block，不再隐式暂停。
+- **诊断字段**：`snapshot.goal` 新增 `stallReason` / `nextKickAt` / `retryCount`；面板在
+  `armed` 且零轮在途时显示一行灰字「在等「原因」，N 秒后重查」。
+- **面板**：`blocked` 渲染原因可读文案（因你发来新消息而暂停推进 / 长时间等不到空闲回合 /
+  宿主目标正在占用 / 续轮链路卡住，已自动停下等你），并保留一键继续；`paused` 仍回显 `pausedReason`。
+
 ## 失败诊断日志（v0.12.1）
 
 辅助 LLM 与 ops 路由链的失败不再只剩一句「调用失败」。只要 `diagLog=on`（默认），每次失败都会追加一条 JSONL 到 `$DSH_HOME/progress-union-diag/`：
