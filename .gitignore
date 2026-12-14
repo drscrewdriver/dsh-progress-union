@@ -14,7 +14,7 @@ artifacts/
 # 0.20.1：anchor.js（src/anchor.ts）
 # 0.21.0：identity / stale / intent / tidy / prune / mirror / archive（src/*.ts）
 # 0.22.0：client.js（src/client/ → esbuild bundle）
-# 0.26.0：index.js（src/index.ts）
+# 0.23.0：index.js（src/index.ts → tsc 产物；0.26.0 收口类型债）
 anchor.js
 identity.js
 mirror.js
@@ -25,3 +25,6 @@ prune.js
 archive.js
 # 0.22.0：client.js（src/client/ → esbuild bundle）
 client.js
+# 0.23.0：宿主半边拆模块后 tsc 编出的仓根 host/ 目录（真源在 src/host/，勿用无斜杠写法以免误伤）
+/host/
+index.js

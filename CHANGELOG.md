@@ -3,6 +3,43 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.23.0 (2026-12-15)
+
+**宿主半边搬进 `src/`：`index.js` → `src/index.ts`（从此是 tsc 产物），并拆出第一批宿主模块。仓根 `index.js` 进 `.gitignore` 并移出索引。**
+
+- 迁移（语义零改动）：`git mv index.js src/index.ts`，`tsc -p tsconfig.json` 编回仓根 `index.js`
+  （`rootDir=src` / `outDir=.`）。首行加 `// @ts-nocheck` + 三行中文说明——这是**迁移期权宜**：
+  9156 行历史手写 JS 一次性补类型会炸出上千条与重构无关的错误，类型债在 0.26.0 收口。
+  编译产物与迁移前 diff 逐字节对比过语义（只多出头部 4 行与 tsc 的重新排版），全量用例 586 条全绿。
+- 拆模块（每个抽完立即跑一次 `npm test`，5 次都是 586 通过 0 失败 0 skip）：
+  - `src/host/util.ts`（31 行，原 16 行）：`isObject` / `clone` / `text` / `finiteNumber`——零依赖，
+    供新模块共用守卫，不必为了一个类型守卫 import 整个宿主入口。
+  - `src/host/tool-gloss.ts`（508 行，原 484 行）：下载语义（`classifyDownload`）、进度真值
+    （`parseProgress` / `bytesOf` / `formatBytes`）、工序人话（`glossCommand` / `describeToolStep` /
+    `resultDigest`）与 shell 切词词表。唯一闭包依赖 `isObject`，改为从 `./util.js` 导入。
+  - `src/host/plan-parse.ts`（489 行，原 399 行）：`parseChecklistMarkdown` / `buildPlanDrift` /
+    `parseSpecOutline` / 计划目录候选与 IDF 加权选目录（`pickPlanDir`）。原区域闭包依赖为零，
+    `PLAN_DIR` / `PLAN_CHECK_FILES` 随模块定义并导出，`index.ts` 反向 import。
+  - `src/host/diag.ts`（186 行，原 108 行）：诊断日志（`diagClip` / `diagError` / `diagRoute` /
+    `writeDiag` / `readDiagRecent`）。改成 `createDiagLogger({ getRoot, isEnabled })`——根目录与开关
+    作为闭包传入，模块不再读 `config` / `process.env`。
+  - `src/host/archive-routes.ts`（153 行，原 99 行）：归档三条只读 HTTP 路由，改成
+    `registerArchiveRoutes({ webServer, routes, disposers, readSessionId, sendJson, loadLatestArchive,
+    archiveDirOf, readIndex, readArchiveVersion, verifyChecksum })`，路由表与读面逐个注入。
+- `src/host/context.ts`（47 行）：`HostContext` 接口 = 迁移期「闭包量清单」（`ctx` / `cfg` / `states` /
+  `diag` / `persist` / `saveGoal` / `liveAgentOf` / `sessionCwd` / `planCache` / `ensureState`），
+  未定型的字段先标 `any` 并注明 0.26.0 换真类型。同样是**迁移期骨架**：0.23.0 只保证新模块能按
+  `Pick<HostContext, …>` 声明依赖面，真正的注入装配留到后续批次。
+- 结果：`src/index.ts` 从 9160 行（9156 + 头部 4 行）降到 **8129 行**（-1031），抽出 6 个文件
+  （其中 4 个是内容模块、1 个共享守卫、1 个接口骨架），单文件最大 508 行，全部 < 1000 行红线；
+  除 `src/index.ts` 外的宿主模块**不允许** `@ts-nocheck`，都是真 TS（函数签名 + 结果接口）。
+- 产物化：`.gitignore` 追加 `index.js` 与 `/host/`（tsc 编出的模块目录，真源在 `src/host/`），
+  `git rm --cached index.js`；`package.json` 的 `files` 补 `host/`，否则真实安装时 `index.js` 引用的
+  模块会缺件（`assert-pack.mjs` 只查 `main`/`exports`/`dsh.*` 指向的文件，查不到这条）。
+- 验证：`npm run typecheck`（宿主 + 浏览器两半）/ `npm run build`（tsc + esbuild + star-version）/
+  `node --check index.js` `client.js` `anchor.js` / `node scripts/assert-pack.mjs` / 全量 `npm test`
+  （**586 通过 0 失败 0 skip**）全绿；`wc -l src/index.ts src/host/*.ts` 见上。
+
 ## 0.22.0 (2026-12-15)
 
 **`client.js` 4640 行单闭包拆成 `src/client/` 11 个模块，esbuild 打回单文件。仓根 `client.js` 从此是产物。**
