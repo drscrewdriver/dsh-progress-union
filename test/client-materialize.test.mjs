@@ -15,6 +15,7 @@ import fs from 'node:fs'
 import test from 'node:test'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
+import { readClientSource } from './lib/client-source.mjs'
 
 const clientFile = fileURLToPath(new URL('../client.js', import.meta.url))
 
@@ -129,7 +130,8 @@ test('物化守卫：factory(require) 不抛错，导出 apply 与 inject', () =
  * 行为断言在 test/settings.test.mjs（真挂载设置卡点下拉）。
  */
 test('R6 契约：ProviderModelPicker 存在，且 option/换家口径三处共用', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  // 形态断言读真源投影（产物会改名/换引号，锁产物等于锁死打包格式）。
+  const src = readClientSource()
   assert.match(src, /function ProviderModelPicker\(props\)/, '抽出的公共选择器必须在（client.js 内 h(...) 写法）')
   assert.match(src, /'data-dsu-picker': 'provider'/, 'provider 级要有可断言的标记')
   assert.match(src, /'data-dsu-picker': 'model'/, 'model 级要有可断言的标记')

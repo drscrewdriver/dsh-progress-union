@@ -10,17 +10,21 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { fileURLToPath } from 'node:url'
+import { readClientSource, REPO_ROOT } from './lib/client-source.mjs'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
 
 // 必须用 fileURLToPath：`new URL(...).pathname` 在 Windows 得到 `/E:/...`（需去前导斜杠），
 // 但 Linux 的 `/` 是根目录，`.replace(/^[/]/,'')` 会把它变成相对路径 → CI 上 ENOENT。
-const clientFile = fileURLToPath(new URL('../client.js', import.meta.url))
+// 源码形态断言读**真源投影**（src/client/*.ts 拼回原 client.js 形态）：
+// 产物由 esbuild 打包并改名短标识符，锁丝产物会把打包格式写进契约。
+// 行为/物化断言仍读 ../client.js（见 test/client-materialize.test.mjs）。
+const clientSource = readClientSource()
 const packageFile = fileURLToPath(new URL('../package.json', import.meta.url))
 
 test('client.js 命名空间已切到 union，无 progress-board API 残留', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   assert.match(src, /id: 'dsh-progress-union'/)
   assert.match(src, /const API = '\/progress-union'/)
   assert.match(src, /STATUS_API = '\/dsh-progress\/status'/)
@@ -29,7 +33,7 @@ test('client.js 命名空间已切到 union，无 progress-board API 残留', ()
 })
 
 test('迷你条暂停/继续按钮接线齐全（渲染 + 请求 + 状态门控）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   // 渲染：两个按钮都在 dock actions 区
   assert.match(src, /className: 'pb-dock-btn pb-dock-goal pb-dock-goal-pause'/, '暂停按钮必须在')
   assert.match(src, /className: 'pb-dock-btn pb-dock-goal pb-dock-goal-resume'/, '继续按钮必须在')
@@ -46,7 +50,7 @@ test('迷你条暂停/继续按钮接线齐全（渲染 + 请求 + 状态门控�
 })
 
 test('主色实心按钮的前景色不得用 bg-base（玻璃皮肤会把它设成 transparent）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   // 事故：maid-atelier 皮肤在 body 上把 --dsw-alias-bg-base 设为 transparent，
   // 拿它当 color 会让「继续」渲染成透明字 → 看着像一块纯色块盖住了按钮。
   assert.doesNotMatch(src, /color:\s*var\(--dsw-alias-bg-base/, '--dsw-alias-bg-base 是页面底色语义，不能当前景色')
@@ -56,7 +60,7 @@ test('主色实心按钮的前景色不得用 bg-base（玻璃皮肤会把它设
 })
 
 test('目标文案区分「板目标」与宿主 goal，完成态不报时间面', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   // 官方 GoalBar 与 /progress-goal 是两套状态机，并排在同一 input dock：文案必须能分辨。
   assert.match(src, /goalPaused: '板目标已暂停'/, 'zh 文案需带「板目标」前缀')
   assert.match(src, /goalPaused: 'Board goal paused'/, 'en 文案需带 Board goal 前缀')
@@ -65,7 +69,7 @@ test('目标文案区分「板目标」与宿主 goal，完成态不报时间面
 })
 
 test('0.18.3 R21：blocked 自证原因 + 一键继续 + armed 零轮在途给诊断行', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   // 原因码 → 可读文案（四种出口原因全覆盖；未知原因原样回显，不吞排障线索）
   assert.match(src, /function goalReasonLabel\(reason, t\)/, '原因映射函数必须在')
   assert.match(src, /if \(raw === 'preempt:user'\) return t\('goalWhyPreempt'\)/, 'preempt:user 必须有中文映射')
@@ -86,7 +90,7 @@ test('0.18.3 R21：blocked 自证原因 + 一键继续 + armed 零轮在途给�
 
 test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
   // 仓内文件是 CRLF：多行断言前先归一，否则 \n 永远匹配不到 \r\n。
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   // 入口本体：槽位 + id + 顺序（5 = 排在宿主自带入口之后、其余插件之前，窄窗口不会被裁掉）
   assert.match(src, /name: 'conversation\.session\.header\.utilities'/, '头部工具区槽位注册必须在')
   assert.match(src, /id: 'progress-union-header'/, '头部入口 id 必须在')
@@ -104,7 +108,7 @@ test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
 })
 
 test('W2: better-sidebar 页签是独立入口，内容仍是自有板子', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /const BS_TAB_ID = 'dsh-progress-union:board'/, 'better-sidebar 页签 id 必须在')
   assert.doesNotMatch(src, /const BS_TAB_ID = 'progress-union'|const BS_TAB_ID = 'dsh-progress-union'\n/, '页签 id 不得与原生 kind 混用')
   // 服务可能晚于 apply 就绪 → 必须 deferred inject，不能一次性 ctx.get
@@ -136,7 +140,7 @@ test('W2: better-sidebar 只是软依赖（未装者必须照常加载）', () =
 })
 
 test('S2: bsDesc 在 zh/en 两个字典里都存在', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /bsDesc: '任务串联的进度板（不是 better-sidebar 的「任务管理」）'/, 'zh 文案必须在')
   assert.match(src, /bsDesc: 'Linked-task progress board \(not better-sidebar task manager\)'/, 'en 文案必须在')
 })
@@ -173,7 +177,7 @@ test('宿主 snapshot/status 两路由的客户端消费形状', async () => {
 
 test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
   // 事故：主区面板没有收拢入口，点进去就回不到会话（进去出不来）。
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   // 0.9.3：入口按面路由——bar 面上宿主 kind 已随原生面让位，只能让 better-sidebar 自己开
   assert.match(
     src,
@@ -190,7 +194,7 @@ test('W3: 板只住在右侧边栏——不再注册主区完整面板', () => {
 test('W5：两条注册路互斥——装了 better-sidebar 就不再注册宿主原生面', () => {
   // 事故：0.9.2 引导页出现两张「进度板」——插件自己注册了一条宿主原生类型 + 引导卡，
   // better-sidebar 又把它那个 descriptor 镜像成同题的原生卡，两条路各出一张。
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const guard = src.indexOf('const registerOnNative = () => {')
   assert.ok(guard > 0, '原生两面（类型 + 座位）必须收进 registerOnNative()')
   const guardEnd = src.indexOf('const registerOnBar', guard)
@@ -223,7 +227,7 @@ test('W5：两条注册路互斥——装了 better-sidebar 就不再注册宿�
 test('W4: 侧栏顶部不再画自带的 全面展开/收起/完整面板 按钮（交给右栏 chrome）', () => {
   // 事故：三个按钮都在，但 toggleFullscreen / collapse 在右栏页签里根本没注入（better-sidebar 里更没处传），
   // 点了没反应才是常态。右栏自身的 chrome 已经有全屏与关闭，不再重复造。
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.doesNotMatch(src, /props\.toggleFullscreen/, '不得再渲染自带的全屏按钮')
   assert.doesNotMatch(src, /props\.collapse/, '不得再渲染自带的收起按钮')
   assert.doesNotMatch(src, /t\('sideFull'\)|t\('sideHalf'\)|t\('sideCollapse'\)/, '三个死按钮的文案不得残留')
@@ -231,7 +235,7 @@ test('W4: 侧栏顶部不再画自带的 全面展开/收起/完整面板 按钮
 })
 
 test('0.6.2：面板来源行只在 snapshot.restoredFrom 存在时渲染', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /\.pb-side-restore \{/, '来源行样式缺失')
   assert.match(src, /sideRestore: '已从归档 v\{seq\} · rev \{revision\} 恢复，共 \{n\} 项'/, 'zh 文案缺失')
   assert.match(src, /sideRestore: 'Restored from archive/, 'en 文案缺失')
@@ -240,7 +244,7 @@ test('0.6.2：面板来源行只在 snapshot.restoredFrom 存在时渲染', () =
 })
 
 test('0.6.3：提示卡与用量条间距成体系，且不再出现负 margin', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.doesNotMatch(src, /margin:\s*-4px/, '不得再有负上边距（用量条顶进提示卡的根因）')
   assert.match(src, /\.pb-llm \{[^}]*margin: 10px 0 12px/, '.pb-llm 下边距必须 12px')
   assert.doesNotMatch(src, /\.pb-llm \{[^}]*margin: 10px 0 0[;}]/, '旧的 0 下边距必须消失')
@@ -253,7 +257,7 @@ test('0.6.3：提示卡与用量条间距成体系，且不再出现负 margin',
 // 把 client.js 里的 downloadRow 抠出来在 vm 外单跑一次：源码正则只能证明「写了」，
 // 真调用才能证明「关板时返回 null、无真值时不吐假百分比」。
 function loadDownloadRow() {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const start = src.indexOf('function downloadRow(dl, t) {')
   assert.ok(start > 0, 'downloadRow 助手必须存在')
   const end = src.indexOf('\n    }\n', start)
@@ -305,7 +309,7 @@ test('rc.2：elapsed 档禁假百分比，走 indeterminate 条纹 + 已用时�
 })
 
 test('rc.2：子条样式全走宿主令牌，且挂在主条行之后、展开区之前', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const cssStart = src.indexOf('.pb-dock-dl {')
   const cssEnd = src.indexOf('.pb-side {')
   assert.ok(cssStart > 0 && cssEnd > cssStart, '子条样式块必须在侧栏样式之前')
@@ -324,7 +328,7 @@ test('rc.2：子条样式全走宿主令牌，且挂在主条行之后、展开�
 })
 
 test('rc.2：子条文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const keys = ['dlDownload', 'dlInstall', 'dlClone', 'dlPull', 'dlUnnamed', 'dlBackground', 'dlSecUnit', 'dlMinUnit', 'dlBasisStdout', 'dlBasisBoard', 'dlBasisElapsed']
   for (const k of keys) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
@@ -336,7 +340,7 @@ test('rc.2：子条文案 zh/en 成对（本仓 client 只有内联 zh/en 两份
 
 /** 把 opsOutcome 从 client.js 里抠出来真跑：它是纯函数（不依赖 React hooks）。 */
 function loadOpsOutcome() {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const start = src.indexOf('function opsOutcome(t, json) {')
   assert.ok(start > 0, 'opsOutcome 必须存在')
   const end = src.indexOf('\n    }\n', start)
@@ -419,12 +423,12 @@ test('0.8.0：降级过才在输出区报一行位次，一次过不占行', () 
 })
 
 test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不动路由面', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /fetch\(`\$\{API\}\/ops\/providers`/, 'provider 下拉必须拉宿主面，不在客户端写死')
   assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '动作统一走 POST /ops')
   assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],/, '恰好三个动作——v0.7.9 起「校验」不再上按钮')
   assert.equal(src.includes("['validate', 'opsValidate']"), false, '按钮位不得残留 validate')
-  const server = fs.readFileSync(path.join(path.dirname(clientFile), 'index.js'), 'utf8')
+  const server = fs.readFileSync(path.join(REPO_ROOT, 'index.js'), 'utf8')
   assert.ok(server.includes("if (op === 'validate')"), '服务端 validate 路由必须保留（只是面板不再露出）')
   // 不新开顶级标签：只允许在 ProgressSidePanel 里渲染一次，且不能新增任何 tab/slot 注册
   const panelStart = src.indexOf('function ProgressSidePanel(props) {')
@@ -469,7 +473,7 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
 })
 
 test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const cssStart = src.indexOf('.pb-ops {')
   const cssEnd = src.indexOf('.pb-side-footer {')
   assert.ok(cssStart > 0 && cssEnd > cssStart, '操作块样式必须排在侧栏页脚之前')
@@ -488,7 +492,7 @@ test('rc.3：操作块样式只用宿主令牌，窄屏降级', () => {
 })
 
 test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两份字典）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const keys = ['opsTitle', 'opsHint', 'opsProvider', 'opsModel', 'opsQuestion', 'opsRefine', 'opsMutate', 'opsAsk', 'opsBusy', 'opsNoChanges', 'opsThink', 'opsOut', 'opsRetried', 'opsValidOk', 'opsValidBad', 'opsItemsUnit', 'opsLocalTag', 'opsCloudTag', 'opsRouteDowngraded', 'opsUnconfigured']
   for (const k of keys) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
@@ -497,7 +501,7 @@ test('rc.3：操作块文案 zh/en 成对（本仓 client 只有内联 zh/en 两
 })
 
 test('0.18.0 R3：问询按钮自证只读（zh/en 都带 read-only 语义）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /opsAsk: '问询（只读）'/, 'zh 按钮必须写明只读')
   assert.match(src, /opsAsk: 'Ask \(read-only\)'/, 'en 按钮必须写明 read-only')
 })
@@ -505,7 +509,7 @@ test('0.18.0 R3：问询按钮自证只读（zh/en 都带 read-only 语义）', 
 // v0.8.1：路由链编辑器的文案。这批键全部是面板上看得见的字，漏一语就是
 // 渲染时直接露键名（而不是退成中文）。
 test('v0.8.1：链编辑器文案 zh/en 成对', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const keys = ['setOpsChain', 'setOpsChainHint', 'setOpsChainPrimary', 'setOpsChainProvider', 'setOpsChainProviderManual', 'setOpsChainModel', 'setOpsChainModelManual', 'setOpsChainAdd', 'setOpsChainClear', 'setOpsChainMax', 'setOpsChainEffective', 'setOpsChainUnlisted', 'setOpsChainEmpty', 'setOpsChainUp', 'setOpsChainDown', 'setOpsChainRemove']
   for (const k of keys) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
@@ -519,7 +523,7 @@ test('v0.8.1：链编辑器文案 zh/en 成对', () => {
 // v0.8.4：registered 模式下 provider/model 未填时的警示行文案。
 // 这一行专门用来防「界面看着像配好了、实际 assistantReady() 为 false」的误读。
 test('v0.8.4：辅助 LLM 未填全的警示行文案 zh/en 成对', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const hits = src.match(/\n\s+setAssistantIncomplete: '[^']+',/g) || []
   assert.equal(hits.length, 2, `setAssistantIncomplete 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
 })
@@ -527,7 +531,7 @@ test('v0.8.4：辅助 LLM 未填全的警示行文案 zh/en 成对', () => {
 // v0.9.0：计划原料的 grounding 回报行。这四个键都是输出区直接可见的字，
 // 漏一语就露键名；而 grounding 不回报的话，用户就无法区分「没喂文档」与「喂了答不上」。
 test('v0.9.0：计划 grounding 回报文案 zh/en 成对', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   for (const k of ['opsPlanGrounded', 'opsPlanPending', 'opsPlanTruncated', 'opsPlanMiss']) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
@@ -539,7 +543,7 @@ test('v0.9.0：计划 grounding 回报文案 zh/en 成对', () => {
 })
 
 test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列里只留一条', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   // 真机偏差：面板加两项后 input-traffic 出现两条同文排队条目——客户端 wake 与
   // 服务端 R4 提醒各发一条。门控必须读服务端 notified 回执。
   assert.match(src, /if \(addedTitles\.length > 0 && body\.notified !== true && body\.noticeMerged !== true\) \{/, 'wake 前必须让位给服务端已落队列（或已合并）的提醒')
@@ -553,7 +557,7 @@ test('0.7.0：新增任务 wake 与 R4 落队列互斥，同一次改板队列�
 
 // v0.9.2：观察者防抖窗口设置行（refreshMs）——文案 zh/en 成对 + 表单真的有输入位。
 test('v0.9.2：观察块刷新窗文案 zh/en 成对且设置卡有输入位', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   for (const k of ['setRefreshMs', 'setRefreshMsHint']) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
@@ -563,7 +567,7 @@ test('v0.9.2：观察块刷新窗文案 zh/en 成对且设置卡有输入位', (
 
 // 0.14.0：心跳两个叶必须同时有 schema 叶子、设置行、中英文案——漏一个设置页就改不了。
 test('0.14.0：心跳上限/步数无一漏（zh/en 成对 + 表单输入位 + schema 默认值）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
   for (const k of ['setHeartbeatMaxMs', 'setHeartbeatMaxMsHint', 'setHeartbeatSteps', 'setHeartbeatStepsHint']) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
@@ -577,7 +581,7 @@ test('0.14.0：心跳上限/步数无一漏（zh/en 成对 + 表单输入位 + s
 })
 
 test('面板镜像行：被上限挡掉的项必须自证（zh/en + 两处渲染 + 文案口径）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   // 两种语言都必须有这条文案，否则镜像行会退化成裸 key。
   for (const k of ['mirrorTag', 'mirrorHidden', 'mirrorHiddenHint']) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
@@ -619,7 +623,7 @@ test('面板镜像行：被上限挡掉的项必须自证（zh/en + 两处渲染
 })
 
 test('tidy 卡：待整理/可撤销自证 + zh/en 键位 + 渲染与接线', () => {
-  const src = fs.readFileSync(clientFile, 'utf8')
+  const src = clientSource
   for (const k of ['tidyTitle', 'tidyApply', 'tidyPendingHint', 'tidyAutoHint', 'tidyUndo', 'tidyUndoHint', 'tidyUndoDone']) {
     const hits = src.match(new RegExp('\\n\\s+' + k + ": '[^']+',", 'g')) || []
     assert.equal(hits.length, 2, k + ' 必须在 zh/en 各出现一次（实得 ' + hits.length + '）')
@@ -651,8 +655,7 @@ test('tidy 卡：待整理/可撤销自证 + zh/en 键位 + 渲染与接线', ()
 
 // ── 0.18.0 R4：ops 回执的三类呈现（思考折叠 / 删除拦截 / 撤销本次改动）──────────
 test('ops 回执（R4）：思考可折叠、删除拦截单独成行、本次改动可撤销', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8')
+  const src = clientSource
   assert.match(src, /'details',\s*\{ className: 'pb-ops-think' \}/, '思考区必须可折叠（details/summary）')
   assert.match(src, /h\('summary', \{ className: 'pb-ops-area-label' \}, t\('opsThink'\)\)/, '折叠头仍叫「思考」')
   assert.match(src, /json\.reasoning \|\| json\.thinking/, 'reasoning 优先，thinking 兜底')
@@ -668,7 +671,7 @@ test('ops 回执（R4）：思考可折叠、删除拦截单独成行、本次�
 
 // ── 0.18.0 R4：设置卡「思考强度」下拉 ──────────────────────────────────────
 test('R4：设置卡给「思考强度」下拉，值写 ops.thinkingEffort（空=跟随宿主）', () => {
-  const src = fs.readFileSync(clientFile, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /segmentInput\('ops', ops, 'thinkingEffort', ''/, '下拉必须落在 ops 组，写 thinkingEffort')
   for (const opt of ['off', 'low', 'medium', 'high']) {
     assert.match(src, new RegExp("\\['" + opt + "', '" + opt + "'\\]"), '缺选项 ' + opt)

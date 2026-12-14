@@ -23,3 +23,5 @@ intent.js
 tidy.js
 prune.js
 archive.js
+# 0.22.0：client.js（src/client/ → esbuild bundle）
+client.js

@@ -5,9 +5,12 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readClientSource } from './lib/client-source.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
-const src = readFileSync(join(ROOT, 'client.js'), 'utf8')
+// 0.22.0 起真源在 src/client/star.ts（client.js 是 esbuild 产物，会重排/改名）。
+// 本套测试抽 __STAR_INLINE 块直接执行，故读真源投影，与 client.js 语义一致。
+const src = readClientSource()
 const begin = src.indexOf('/* __STAR_INLINE_BEGIN__')
 const endMark = src.indexOf('/* __STAR_INLINE_END__')
 assert.ok(begin >= 0 && endMark > begin, 'client.js 应含内联 star 面板块')

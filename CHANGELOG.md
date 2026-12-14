@@ -3,6 +3,33 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.22.0 (2026-12-15)
+
+**`client.js` 4640 行单闭包拆成 `src/client/` 11 个模块，esbuild 打回单文件。仓根 `client.js` 从此是产物。**
+
+- 真源（零逻辑改动，只按面切分）：`src/client/` 下 `locales.ts`(658) / `settings.ts`(576) /
+  `settings-panel.ts`(538) / `ops.ts`(460) / `items.ts`(459) / `panel.ts`(452) / `index.ts`(413) /
+  `dock.ts`(400) / `styles.ts`(364) / `core.ts`(276) / `star.ts`(227)，外加 `react-stub.d.ts` /
+  `globals.d.ts` 两份**迁移期类型桩**。切分用一次性脚本按 acorn 的**顶层语句**分区，不是按行切——
+  按行切会把这行注释里的 `const n` 当成顶层声明导出（第一版就这么炸的）。
+- 构建：`scripts/bundle-client.mjs` 用 esbuild 打成 `iife`，banner/footer 把产物包进
+  `window.__ModuleLoader__.load({ id, factory(require) { … } })` 的 factory 体内。这一步不是风格选择：
+  各面在**模块作用域**就写 `class … extends React.Component`、解构 hooks、`h(...)`，而
+  `require('react')` 只有 factory 拿得到；只把 React 做 live-binding 也不行（`extends` 仍在模块作用域求值）。
+  包进函数体后 require 成为闭包变量，模块初始化自然延后到物化阶段。
+- 验收（三层）：① 全量 `npm test` **586 通过 0 失败 0 skip**；② 物化守卫在 vm 里**真的执行**产物并调用
+  `factory(require)`，`apply`/`inject` 形状不变；③ `scripts/check-surface-classes.mjs --dir src/client`
+  （136 个类名全部有样式定义）。
+- 测试读取面调整：形态类断言（101 条正则）改读 `test/lib/client-source.mjs` 的真源投影
+  （按原顺序拼回单文件视图、只去 import/export，引号缩进与迁移前逐字一致），
+  不再锁 esbuild 的输出格式；物化/渲染断言仍读 `client.js` 产物。
+- 迁移期两处权宜，0.26.0 收口时清掉：① `tsconfig.client.json` 暂关 `strict`
+  （宿主下发的 snapshot/ops/todo 没有形状声明，开 strict 会炸出上百条与重构无关的 props 错误）；
+  ② `react` 映射到 `react-stub.d.ts`（一律 any）。
+- 落地：`client.js` 进 `.gitignore` 并 `git rm --cached`；`npm run build` = `build:host`（tsc）+
+  `build:client`（esbuild）+ `star-version`（`STAR_VERSION` 的字面量真源已随 `star.ts` 进 `src/`）。
+- 验证：`npm run typecheck` / `npm run build` / 三个 `node --check` / `assert-pack` / 全量 `npm test` 全绿。
+
 ## 0.21.0 (2026-12-15)
 
 **七个纯模块批迁到 `src/`（零逻辑改动）。仓根对应 `.js` 全部改为构建产物。**

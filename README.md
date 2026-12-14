@@ -357,13 +357,13 @@ assistant:
 
 | 路径 | 是什么 |
 | --- | --- |
-| `src/**/*.ts` | **真源**。宿主半由 `tsc`（`tsconfig.json`）编到仓根；`src/client/` 是浏览器半（0.22.0 起接入） |
+| `src/**/*.ts` | **真源**。宿主半由 `tsc`（`tsconfig.json`）编到仓根；浏览器半在 `src/client/`（11 个模块）由 esbuild 打成单文件 |
 | 仓根 `*.js` | **产物**。已被 `.gitignore` 忽略，`npm run build` 重新生成，不要手改 |
 | `tsconfig.json` / `tsconfig.client.json` | 宿主半（产出）/ 浏览器半（`--noEmit` 只做类型检查） |
 
 ```console
-npm run typecheck   # 两半类型检查（浏览器半在 src/client/ 有 TS 源后才检查，否则明示 SKIPPED）
-npm run build       # tsc 产出仓根 .js + 同步 STAR_VERSION
+npm run typecheck   # 两半类型检查（宿主 tsc / 浏览器 tsc --noEmit）
+npm run build       # tsc 产出宿主 .js + esbuild 打 client.js + 同步 STAR_VERSION
 node scripts/assert-pack.mjs   # 打包清单断言：宿主会加载的文件必须都在包里
 npm test            # node --test（构建后跑）
 ```
@@ -371,6 +371,12 @@ npm test            # node --test（构建后跑）
 - **产物不入 git**：避免「源码改了产物没重编」的静默漂移；改源码请改 `src/`。
 - **迁移是逐版本的**：只有已经有 `src/*.ts` 真源的模块才会进 `.gitignore` 并移出索引，其余留在仓里直到搬完——否则新克隆跑 `npm run build` 产不出那个文件，发布物就缺件。
 - `prepack` / `prepare` 都挂 `npm run build`；CI 装依赖用 `--ignore-scripts` 后再显式 build，免得「构建失败」和「装依赖失败」混成同一个红。
+- **浏览器半为什么要打包**：宿主注入的 `require` 是受限加载器、不解析相对路径，多文件 ESM 在浏览器半加载不了。
+  `scripts/bundle-client.mjs` 用 esbuild 打成一个 `iife`，并由 banner/footer 把整份产物**包进 factory 函数体**——
+  各面在模块作用域就写 `class … extends React.Component`，而 `require('react')` 只有 factory 拿得到，
+  包进函数体后 require 成了闭包变量，模块初始化自然延后到物化阶段。
+- **源码形态断言读真源**：`test/lib/client-source.mjs` 把 `src/client/*.ts` 按原顺序拼回一份「单文件视图」
+  （只去掉 import/export），给「这个按钮有没有接线」「这个类名有没有样式」这类断言用；物化/渲染断言仍读 `client.js` 产物。
 
 ## 计划会话命名（v0.19.0）
 

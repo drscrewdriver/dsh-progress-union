@@ -39,6 +39,10 @@ jobs:
           node --check client.js
           node --check anchor.js
 
+      # 设置面/板面类名闸：CSS 不是类型的一部分，类名漏定义只能靠这条闸抓（0.22.0 起扫 src/client/）。
+      - name: 样式类名闸（src/client/）
+        run: node scripts/check-surface-classes.mjs --dir src/client
+
       # 打包清单断言：产物不入 git 之后，最容易的事故是「忘了 build 就发」。
       # 这里真的打一次包并检查关键文件在场，发布前就能发现缺件。
       - name: 打包清单断言

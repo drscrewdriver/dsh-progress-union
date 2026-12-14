@@ -13,6 +13,9 @@ import path from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
+import { readClientSource } from './lib/client-source.mjs'
+
+const clientSource = readClientSource()
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { Config } = await import('../index.js')
@@ -99,8 +102,7 @@ test('Config：外层对象不得自己标 volatile（嵌套 volatile 会被宿�
 test('客户端：设置卡双座位（settings.section + plugins.bundle.config）且走 configForms 句柄', () => {
   // fileURLToPath：跨平台取文件路径。`new URL(...).pathname` 在 Linux 上会被
   // `.replace(/^[/]/,'')` 误伤成相对路径（CI 上 ENOENT，本地 Windows 永不暴露）。
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8')
+  const src = clientSource
   assert.match(src, /registerSettingsSeat\('settings\.section'/, '必须注册 settings.section 槽')
   assert.match(src, /id: 'dsh-progress-union'/, '分节 id 必须固定')
   assert.match(src, /registerSettingsSeat\('plugins\.bundle\.config'/, 'bundle 详情页也要有配置卡（keyed by 包名）')
@@ -118,8 +120,7 @@ test('客户端：设置卡双座位（settings.section + plugins.bundle.config�
  * download 组、toolGloss 组、notifyMajorChanges 同病。这里钉住「有 volatile 就必须有表单」。
  */
 test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema）', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   for (const call of [
     "switchInput('download', download, 'enabled'",
     "switchInput('download', download, 'showSubBar'",
@@ -171,8 +172,7 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
  * 这条把“设置卡实际写的每条路径 ∈ volatile 叶子”钉成回归闸。
  */
 test('设置卡：每条写路径必须是 Config 里的 volatile 叶子', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const leaves = volatileLeaves(Config)
   const paths = new Set()
   for (const m of src.matchAll(/(?:switchInput|segmentInput)\('(\w+)',\s*\w+,\s*'(\w+)'/g)) paths.add(`${m[1]}.${m[2]}`)
@@ -198,7 +198,7 @@ test('v0.8.1：路由链编辑器的写面与降级形态', () => {
   assert.equal(leaves['ops.fallbacks'], true, 'ops.fallbacks 必须是 volatile 叶子，否则面板编不了链')
   assert.equal(leaves['ops'], undefined, 'ops 节本身不得被标 volatile（嵌套 volatile 宿主直接拒）')
 
-  const src = fs.readFileSync(fileURLToPath(new URL('../client.js', import.meta.url)), 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   for (const key of ['routeProvider', 'routeModel', 'fallbacks']) {
     assert.ok(src.includes(`path: ['ops', '${key}']`), `整链提交必须含 ${key} 这一键，不留半截状态`)
   }
@@ -231,8 +231,7 @@ test('v0.8.1：路由链编辑器的写面与降级形态', () => {
  * 会让 assistantReady() 直接返回 false，观察者静默不跑。
  */
 test('设置页：路由链卡排第一，且占位符不误导、未填全要给警示', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   const iOps = src.indexOf("title: t('setOpsGroup')")
   const iLlm = src.indexOf("title: t('setLlmGroup')")
   const iObs = src.indexOf("title: t('setObserverGroup')")
@@ -251,8 +250,7 @@ test('设置页：路由链卡排第一，且占位符不误导、未填全要�
  * 单字段 patchRow，必须走会同时处理 model 的 pickProviderRow。
  */
 test('链编辑器：换 provider 必须同时处理 model（预填或清空，不得留旧值）', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.ok(!/patchRow\(index, 'provider'/.test(src), "provider 切换不得再走单字段 patchRow（会留下上一个 provider 的 model）")
   assert.match(src, /onChange: \(e\) => pickProviderRow\(index, e\.target\.value\)/, 'provider 下拉必须走 pickProviderRow')
   assert.match(src, /const pickProviderRow = \(index, value\) => \{[\s\S]{0,400}?model: nextModel/, 'pickProviderRow 必须同时写 model')
@@ -266,8 +264,7 @@ test('链编辑器：换 provider 必须同时处理 model（预填或清空，�
  * —— 开关拨完即落盘，但乐观草稿仍按「键存在」计脏。脏位必须按值比对。
  */
 test('设置卡：拨完即落盘的开关不再留脏（脏位按值比对）', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /const dirtyKeys = \(group\) => \{\s*const bucket = buckets\[group\] \|\| \{\}/, 'dirtyKeys 需要拿存储桶做值比对')
   assert.match(src, /\.filter\(\(key\) => draft\[group\]\[key\] !== bucket\[key\]\)/, '脏键必须按「草稿值 ≠ 存值」过滤')
   assert.match(src, /const scalarDirty = \(key\) => Object\.prototype\.hasOwnProperty\.call\(draft, key\) && draft\[key\] !== value\[key\]/, '顶层标量同样按值判脏')
@@ -276,8 +273,7 @@ test('设置卡：拨完即落盘的开关不再留脏（脏位按值比对）',
 })
 
 test('ops 块开关位定期重探，不钉在首帧（热生效无需重挂载）', () => {
-  const file = fileURLToPath(new URL('../client.js', import.meta.url))
-  const src = fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /const OPS_POLL_MS = \d+/, '需要有重探间隔常量')
   assert.match(src, /setInterval\(probe, OPS_POLL_MS\)/, '必须真的定时重探 providers 面')
   assert.match(src, /if \(data\.disabled\) \{[\s\S]{0,80}?setOff\(true\)[\s\S]{0,40}?return[\s\S]{0,120}?setOff\(false\)/, '关掉要隐块，改回开要自动复现（不能只置 true）')

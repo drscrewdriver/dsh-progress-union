@@ -7,10 +7,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
+import { readClientSource } from './lib/client-source.mjs'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
-const client = readFileSync(root + 'client.js', 'utf8')
+// 0.22.0 起真源在 src/client/（client.js 是 esbuild 产物：引号/缩进/标识符都会变），
+// 标签形态与样式规则都从真源投影读，语义与产物一致。
+const client = readClientSource()
 
 function rule(selector) {
   const i = client.indexOf(selector + ' {')
