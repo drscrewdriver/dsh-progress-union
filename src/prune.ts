@@ -7,25 +7,97 @@
  *
  * 这里把「清理已完成」变成确定性的集合动作：目标由板自己算（status=done），
  * 一次原子提交，可撤销，逐条回报。集合语义不应该要求用户背 id，也不该占用模型。
+ *
+ * 0.21.0：本文件是 `prune.js` 的 TypeScript 真源（零逻辑改动，只加类型）。
+ * 仓根的 `prune.js` 由 `npm run build` 产出，不要手改。
  */
 export const MAX_PRUNE_OPS = 500
 
 const DAY_MS = 86400000
 
-function isObject(value) {
+/** 清理读到的板项字段。 */
+interface PruneItem {
+  id?: unknown
+  key?: unknown
+  title?: unknown
+  status?: unknown
+  order?: unknown
+  closedAt?: unknown
+  updatedAt?: unknown
+}
+
+/** 计划里的一条 task（key/id + text/title + done/checked）。 */
+interface PrunePlanTask {
+  key?: unknown
+  id?: unknown
+  text?: unknown
+  title?: unknown
+  done?: unknown
+  checked?: unknown
+}
+
+interface PruneRow {
+  id: string
+  title: string
+  key: string
+}
+
+export interface PruneOp {
+  kind: 'remove'
+  id: string
+  title: string
+  reason: string
+}
+
+export interface PruneSkipped {
+  id: string
+  title: string
+  key: string
+  reason: string
+}
+
+export interface PruneStats {
+  done: number
+  removed: number
+  kept: number
+  planOpen: number
+  recent: number
+  unknownAge: number
+}
+
+export interface PrunePlan {
+  ops: PruneOp[]
+  skipped: PruneSkipped[]
+  stats: PruneStats
+}
+
+export interface PruneOptions {
+  keep?: number
+  olderThanDays?: number
+  planTasks?: unknown
+  now?: number
+}
+
+export interface PruneValidation {
+  ok: boolean
+  errors: string[]
+  count: number
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function num(value) {
+function num(value: unknown): number {
   const n = Number(value)
   return Number.isFinite(n) ? n : 0
 }
 
-function text(value) {
+function text(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-function rowOf(item) {
+function rowOf(item: PruneItem): PruneRow {
   const id = String(item.id || '')
   const title = text(item.title).slice(0, 120)
   const key = text(item.key)
@@ -36,23 +108,19 @@ function rowOf(item) {
  * 选片：只取 status==='done'，按 order 升序（与镜像让位的选片同口径，可复现、不抖振）。
  * 跳过两类——`keep` 保留的最近 N 条、以及仍被计划里**未完成** task 绑定的项
  * （那是「计划没勾」，不是垃圾；静默删会把不一致抹平）。
- *
- * @param {Array<object>} items
- * @param {{keep?: number, olderThanDays?: number, planTasks?: Array<object>, now?: number}} options
- * @returns {{ops: Array<{kind:string,id:string,title:string,reason:string}>, skipped: Array<object>, stats: object}}
  */
-export function planPrune(items, { keep = 0, olderThanDays = 0, planTasks = [], now = Date.now() } = {}) {
-  const list = (Array.isArray(items) ? items.filter(isObject) : [])
+export function planPrune(items: unknown, { keep = 0, olderThanDays = 0, planTasks = [], now = Date.now() }: PruneOptions = {}): PrunePlan {
+  const list = (Array.isArray(items) ? items.filter(isObject) : [] as PruneItem[])
     .slice()
-    .sort((a, b) => num(a.order) - num(b.order))
+    .sort((a, b) => num(a.order) - num(b.order)) as PruneItem[]
   const keepCount = Math.max(0, Math.trunc(num(keep)))
   const days = Math.max(0, num(olderThanDays))
   const cutoff = days > 0 ? num(now) - days * DAY_MS : 0
 
   // 计划里未完成的 task：key（task 行号 / 稳定键）与标题两种口径都认。
-  const openKeys = new Set()
-  const openTitles = new Set()
-  for (const task of (Array.isArray(planTasks) ? planTasks : [])) {
+  const openKeys = new Set<string>()
+  const openTitles = new Set<string>()
+  for (const task of (Array.isArray(planTasks) ? planTasks : []) as unknown[]) {
     if (!isObject(task)) continue
     if (task.done === true || task.checked === true) continue
     const key = text(task.key || task.id).trim().toLowerCase()
@@ -62,14 +130,14 @@ export function planPrune(items, { keep = 0, olderThanDays = 0, planTasks = [], 
   }
 
   const done = list.filter((item) => text(item.status) === 'done')
-  const keepIds = new Set()
+  const keepIds = new Set<string>()
   if (keepCount > 0) {
     for (const item of done.slice(-keepCount)) keepIds.add(String(item.id || ''))
   }
 
-  const ops = []
-  const skipped = []
-  const stats = { done: done.length, removed: 0, kept: 0, planOpen: 0, recent: 0, unknownAge: 0 }
+  const ops: PruneOp[] = []
+  const skipped: PruneSkipped[] = []
+  const stats: PruneStats = { done: done.length, removed: 0, kept: 0, planOpen: 0, recent: 0, unknownAge: 0 }
   for (const item of done) {
     const row = rowOf(item)
     if (!row.id) continue
@@ -109,13 +177,15 @@ export function planPrune(items, { keep = 0, olderThanDays = 0, planTasks = [], 
  * 护栏：只许删、只许删 done、不许重复、条数受内部上限约束（默认 500）。
  * 这一层不信任任何上游输入——即使有人手工构造 ops，也过不去非 done 的项。
  */
-export function validatePrune(ops, items, { maxOps = MAX_PRUNE_OPS } = {}) {
+export function validatePrune(ops: unknown, items: unknown, { maxOps = MAX_PRUNE_OPS }: { maxOps?: number } = {}): PruneValidation {
   const list = Array.isArray(ops) ? ops : []
-  const known = new Map((Array.isArray(items) ? items : []).filter(isObject).map((item) => [String(item.id || ''), item]))
+  const known = new Map(
+    (Array.isArray(items) ? items.filter(isObject) : [] as PruneItem[]).map((item) => [String((item as PruneItem).id || ''), item as PruneItem]),
+  )
   const limit = Math.max(1, Math.trunc(num(maxOps) || MAX_PRUNE_OPS))
-  const errors = []
+  const errors: string[] = []
   if (list.length > limit) errors.push(`一次最多清理 ${limit} 项（本批 ${list.length} 项）`)
-  const seen = new Set()
+  const seen = new Set<string>()
   list.forEach((op, index) => {
     const at = `第 ${index + 1} 条`
     if (!isObject(op)) {

@@ -3,13 +3,77 @@
  * done 孪生 close / 同 key 合并 / 归一标题 100% 相同合并 / plan 缺项 add。
  * 不猜语义（同 key 不同措辞、近似标题都不动，记 skipped 交人工/LLM 裁决）、
  * 不动用户手改项、每条 op 都带 evidence。纯函数、零依赖：index.js 与测试共用。
+ *
+ * 0.21.0：本文件是 `tidy.js` 的 TypeScript 真源（零逻辑改动，只加类型）。
+ * 仓根的 `tidy.js` 由 `npm run build` 产出，不要手改。
  */
 import { normalizeTitle, deriveKey } from './identity.js'
 
 /** 单批上限：整理是「小步快跑 + 可撤销」，一次动太多就无法逐条回看。 */
 export const MAX_TIDY_OPS = 12
 
-function isObject(value) {
+/** 整理读到的板项字段。 */
+interface TidyItem {
+  id?: unknown
+  key?: unknown
+  title?: unknown
+  status?: unknown
+  order?: unknown
+  updatedBy?: unknown
+}
+
+/** tasks.md 解析出的任务（{ id?, text|title, checked, line }）。 */
+interface PlanTask {
+  id?: unknown
+  text?: unknown
+  title?: unknown
+  checked?: unknown
+  line?: unknown
+}
+
+/** 一条整理动作（add / edit / remove）。校验面接受任意形状，故字段都可选。 */
+interface TidyOp {
+  kind?: string
+  id?: string
+  keep?: string
+  title?: string
+  key?: string
+  status?: string
+  percent?: number
+  reason?: string
+  evidence?: string
+}
+
+export interface TidyStats {
+  keyMerges: number
+  titleMerges: number
+  twins: number
+  planAdds: number
+}
+
+export interface SkippedItem {
+  id: string
+  reason: string
+  evidence: string
+}
+
+export interface TidyPlan {
+  ops: TidyOp[]
+  stats: TidyStats
+  skipped: SkippedItem[]
+}
+
+export interface TidyPlanOptions {
+  planTasks?: unknown
+  maxOps?: number
+}
+
+export interface TidyValidation {
+  ok: boolean
+  errors: string[]
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
@@ -17,32 +81,36 @@ function isObject(value) {
  * 归一化会给重名项补唯一后缀（tag:c2-1 / tag:c2-1-2），所以「同 key」的判定要去掉后缀：
  * 后缀差异只表示「这条和哪条重名过」，不表示两条身份不同。两侧都为空时按「无 key」处理。
  */
-function keyBase(key) {
+function keyBase(key: unknown): string {
   // 唯一后缀可能不止一层（tag:c2-1 本身以 -1 结尾，重名后又成了 tag:c2-1-2），
   // 所以把所有尾随 -N 段都剥掉再比。
   return String(key || '').replace(/(?:-\d+)+$/, '')
 }
 
-function sameKeyBase(a, b) {
+function sameKeyBase(a: unknown, b: unknown): boolean {
   if (!a && !b) return true
   return Boolean(a) && Boolean(b) && keyBase(a) === keyBase(b)
 }
 
-function keyOf(item) {
+function keyOf(item: unknown): string {
   return isObject(item) && typeof item.key === 'string' ? item.key.trim() : ''
 }
 
-function titleOf(item) {
+function titleOf(item: unknown): string {
   return normalizeTitle(isObject(item) ? item.title : '')
 }
 
-function userTouched(item) {
-  return String(item.updatedBy || '') === 'user'
+function userTouched(item: unknown): boolean {
+  return String((item as TidyItem | null)?.updatedBy || '') === 'user'
 }
 
-function planText(task) {
+function planText(task: unknown): string {
   if (!isObject(task)) return ''
   return normalizeTitle(task.text ?? task.title ?? '')
+}
+
+function itemList(items: unknown): TidyItem[] {
+  return Array.isArray(items) ? (items.filter(isObject) as TidyItem[]) : []
 }
 
 /**
@@ -50,18 +118,18 @@ function planText(task) {
  * planTasks 是 tasks.md 解析出的任务（{ id?, text, checked, line }）。
  * 返回 { ops, stats, skipped }：ops 顺序即建议落地顺序（先 close 孪生，再删重复，最后补缺项）。
  */
-export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) {
-  const list = (Array.isArray(items) ? items.filter(isObject) : [])
+export function planTidy(items: unknown, { planTasks = [], maxOps = MAX_TIDY_OPS }: TidyPlanOptions = {}): TidyPlan {
+  const list = itemList(items)
     .slice()
     .sort((a, b) => (Number(a.order) || 0) - (Number(b.order) || 0))
   const limit = Math.max(1, Math.trunc(Number(maxOps) || MAX_TIDY_OPS))
-  const ops = []
-  const skipped = []
-  const gone = new Set()
-  const stats = { keyMerges: 0, titleMerges: 0, twins: 0, planAdds: 0 }
-  const reported = new Set()
+  const ops: TidyOp[] = []
+  const skipped: SkippedItem[] = []
+  const gone = new Set<string>()
+  const stats: TidyStats = { keyMerges: 0, titleMerges: 0, twins: 0, planAdds: 0 }
+  const reported = new Set<string>()
   // 同一项可能同时命中多条规则：跳过理由只报一次，避免面板上重复计数。
-  const noteSkip = (item, reason, evidence) => {
+  const noteSkip = (item: TidyItem, reason: string, evidence: string) => {
     const id = String(item.id || '')
     if (reported.has(id)) return
     reported.add(id)
@@ -69,7 +137,7 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
   }
   const full = () => ops.length >= limit
 
-  const pushRemove = (dup, keep, reason, evidence) => {
+  const pushRemove = (dup: TidyItem, keep: TidyItem, reason: string, evidence: string): boolean => {
     if (full()) return false
     ops.push({ kind: 'remove', id: String(dup.id || ''), keep: String(keep.id || ''), reason, evidence })
     gone.add(String(dup.id || ''))
@@ -77,8 +145,8 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
   }
 
   // 规则一：done 孪生——done 项已存在时把同 key / 同标题的 todo 项 close 掉（不是删）。
-  const doneKeys = new Set()
-  const doneTitles = new Set()
+  const doneKeys = new Set<string>()
+  const doneTitles = new Set<string>()
   for (const item of list) {
     if (String(item.status) !== 'done') continue
     const key = keyOf(item)
@@ -109,13 +177,13 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
 
   // 规则二：同 key 合并——remove 只允许「key 与归一标题都相同」的真重复；
   // 同 key 不同措辞属于有歧义的合并，交给人/LLM 裁决（记 key-conflict，不擅自删）。
-  const byKey = new Map()
+  const byKey = new Map<string, TidyItem[]>()
   for (const item of list) {
     if (gone.has(String(item.id || ''))) continue
     const key = keyOf(item)
     if (!key) continue
     if (!byKey.has(key)) byKey.set(key, [])
-    byKey.get(key).push(item)
+    byKey.get(key)!.push(item)
   }
   for (const [key, group] of byKey) {
     if (group.length < 2 || full()) continue
@@ -136,13 +204,13 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
   }
 
   // 规则三：归一标题 100% 相同（空白折叠后仍一字不差）才合并。
-  const byTitle = new Map()
+  const byTitle = new Map<string, TidyItem[]>()
   for (const item of list) {
     if (gone.has(String(item.id || ''))) continue
     const title = titleOf(item)
     if (!title) continue
     if (!byTitle.has(title)) byTitle.set(title, [])
-    byTitle.get(title).push(item)
+    byTitle.get(title)!.push(item)
   }
   for (const [title, group] of byTitle) {
     if (group.length < 2 || full()) continue
@@ -159,15 +227,15 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
 
   // 规则四：plan 缺项——tasks.md 里未完成、板上却没有对应项时才补（有 key 或同标题即算在板上）。
   if (!full() && Array.isArray(planTasks) && planTasks.length) {
-    const seenKeys = new Set()
-    const seenTitles = new Set()
+    const seenKeys = new Set<string>()
+    const seenTitles = new Set<string>()
     for (const item of list) {
       const key = keyOf(item)
       if (key) seenKeys.add(key)
       const title = titleOf(item)
       if (title) seenTitles.add(title)
     }
-    for (const task of planTasks) {
+    for (const task of planTasks as unknown[]) {
       if (full()) break
       if (isObject(task) && task.checked === true) continue
       const text = planText(task)
@@ -192,19 +260,20 @@ export function planTidy(items, { planTasks = [], maxOps = MAX_TIDY_OPS } = {}) 
  * - close（done-twin）与 remove 必须带证据；
  * - 不动用户手改项（updatedBy === 'user'）。
  */
-export function validateTidy(ops, items, { maxOps = MAX_TIDY_OPS } = {}) {
-  const errors = []
-  const list = Array.isArray(items) ? items.filter(isObject) : []
+export function validateTidy(ops: unknown, items: unknown, { maxOps = MAX_TIDY_OPS }: { maxOps?: number } = {}): TidyValidation {
+  const errors: string[] = []
+  const list = itemList(items)
   const limit = Math.max(1, Math.trunc(Number(maxOps) || MAX_TIDY_OPS))
   if (!Array.isArray(ops)) return { ok: false, errors: ['整理提案不是数组'] }
   if (ops.length > limit) errors.push('整理动作 ' + ops.length + ' 条超过单批上限 ' + limit)
   const byId = new Map(list.map((item) => [String(item.id || ''), item]))
-  for (const [index, op] of ops.entries()) {
+  for (const [index, raw] of (ops as unknown[]).entries()) {
     const at = '第 ' + (index + 1) + ' 条'
-    if (!isObject(op)) {
+    if (!isObject(raw)) {
       errors.push(at + '不是对象')
       continue
     }
+    const op = raw as TidyOp
     const kind = String(op.kind || '')
     if (!['add', 'edit', 'remove'].includes(kind)) {
       errors.push(at + ' kind 非法：' + (kind || '(空)'))

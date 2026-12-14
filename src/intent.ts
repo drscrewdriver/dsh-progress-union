@@ -7,6 +7,9 @@
  *  - 有删除动词但没点名对象，同样不放行（要求点名 id / 标题）；
  *  - 纠错类动词（完成/没跟上/落后/同步/更新/标记/改成…）只许 edit，删的一律丢弃并要求重问。
  * 护栏只做「丢弃 + 说明」，不擅自把 remove 改写成 edit——改什么由模型决定。
+ *
+ * 0.21.0：本文件是 `intent.js` 的 TypeScript 真源（零逻辑改动，只加类型）。
+ * 仓根的 `intent.js` 由 `npm run build` 产出，不要手改。
  */
 
 const REMOVE_VERB_RE = /删除|删掉|删了|删|移除|去掉|干掉|清理掉|清理|剔除|清除|清空|归档|\bdelete\b|\bremove\b|\bdrop\b|\bpurge\b|\bclear\b|\bclean\b/i
@@ -23,23 +26,62 @@ const ID_TOKEN_RE = /\b(?:p_[A-Za-z0-9_]{3,}|task_\d+)\b/g
 const QUOTED_RE = /[「『"']([^」』"']{1,80})[」』"']/g
 const AFTER_REMOVE_RE = /(?:删除|删掉|移除|去掉|剔除|清除|delete|remove|drop)\s*[:：]?\s*([^\s，。,；;]{2,60})/gi
 
-function textOf(value) {
+/** 板项（护栏只读 id / key / title / status）。 */
+interface GuardItem {
+  id?: unknown
+  key?: unknown
+  title?: unknown
+  status?: unknown
+}
+
+/** 一条板变更（remove 走 remove:true 或 kind:'remove'）。 */
+interface GuardChange {
+  id?: unknown
+  key?: unknown
+  title?: unknown
+  remove?: unknown
+  kind?: unknown
+}
+
+export interface OpsIntent {
+  removeVerb: boolean
+  progressVerb: boolean
+  targets: string[]
+  bulkDone: boolean
+}
+
+export interface DroppedChange {
+  id: string
+  title: string
+  reason: string
+}
+
+export interface GuardResult {
+  changes: GuardChange[]
+  dropped: DroppedChange[]
+  reask: string
+}
+
+export interface GuardInput {
+  op?: unknown
+  instruction?: unknown
+  changes?: unknown
+  items?: unknown
+}
+
+function textOf(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-function isObject(value) {
+function isObject(value: unknown): value is GuardItem {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-/**
- * @param {string} instruction
- * @returns {{removeVerb: boolean, progressVerb: boolean, targets: string[], bulkDone: boolean}}
- */
-export function classifyOpsInstruction(instruction) {
+export function classifyOpsInstruction(instruction: unknown): OpsIntent {
   const text = textOf(instruction)
   if (!text.trim()) return { removeVerb: false, progressVerb: false, targets: [], bulkDone: false }
-  const targets = []
-  const push = (value) => {
+  const targets: string[] = []
+  const push = (value: unknown) => {
     const token = String(value || '').trim()
     if (!token) return
     if (targets.some((existing) => existing.toLowerCase() === token.toLowerCase())) return
@@ -57,18 +99,23 @@ export function classifyOpsInstruction(instruction) {
   }
 }
 
-function isRemoveChange(change) {
+function isRemoveChange(change: unknown): change is GuardChange {
   if (!change || typeof change !== 'object') return false
-  return change.remove === true || String(change.kind || '').trim() === 'remove'
+  const c = change as GuardChange
+  return c.remove === true || String(c.kind || '').trim() === 'remove'
+}
+
+function guardItemsOf(items: unknown): GuardItem[] {
+  return Array.isArray(items) ? items.filter(isObject) : []
 }
 
 /** 这条 remove 指向的对象是否在点名列表里（按 id / key / 归一标题/标题包含判断）。 */
-function targetsChange(change, targets, items) {
+function targetsChange(change: GuardChange, targets: string[], items: unknown): boolean {
   if (targets.length === 0) return false
   const id = textOf(change.id).trim()
   const key = textOf(change.key).trim()
   const title = textOf(change.title).trim()
-  const known = new Map((Array.isArray(items) ? items : []).map((item) => [String(item.id || ''), item]))
+  const known = new Map(guardItemsOf(items).map((item) => [String(item.id || ''), item]))
   const knownItem = id ? known.get(id) : null
   const haystack = [
     id,
@@ -87,16 +134,12 @@ function targetsChange(change, targets, items) {
   return false
 }
 
-/**
- * @param {{op?: string, instruction?: string, changes?: Array<object>, items?: Array<object>}} input
- * @returns {{changes: Array<object>, dropped: Array<{id:string,title:string,reason:string}>, reask: string}}
- */
 /** 指令正文里直接写了这一项的标题/键，也算「点名」（「把补测试删掉」）。 */
-function mentionsInInstruction(change, instruction, items) {
+function mentionsInInstruction(change: GuardChange, instruction: unknown, items: unknown): boolean {
   const body = textOf(instruction).toLowerCase()
   if (!body) return false
   const id = textOf(change.id).trim()
-  const known = (Array.isArray(items) ? items : []).find((item) => String(item.id || '') === id)
+  const known = guardItemsOf(items).find((item) => String(item.id || '') === id)
   const candidates = [
     textOf(change.title),
     textOf(change.key),
@@ -110,8 +153,8 @@ function mentionsInInstruction(change, instruction, items) {
   return false
 }
 
-export function guardRemovals({ op, instruction, changes, items } = {}) {
-  const list = Array.isArray(changes) ? changes : []
+export function guardRemovals({ op, instruction, changes, items }: GuardInput = {}): GuardResult {
+  const list: GuardChange[] = Array.isArray(changes) ? (changes as GuardChange[]) : []
   const kind = String(op || '').trim()
   const removals = list.filter(isRemoveChange)
   // 只有带工具的指令面需要护栏；ask / validate / tidy 不在此列。
@@ -129,10 +172,10 @@ export function guardRemovals({ op, instruction, changes, items } = {}) {
   // 0.18.2 R1：集合语义放行——「清理已完成 / 清空 done」清的是**一类**对象，
   // 不再要求逐项点名，但只放行 status==='done'；进行中/未开始一律丢弃。
   if (intent.bulkDone) {
-    const all = (Array.isArray(items) ? items : []).filter(isObject)
+    const all = guardItemsOf(items)
     const byId = new Map(all.map((item) => [String(item.id || ''), item]))
-    const allowed = []
-    const dropped = []
+    const allowed: GuardChange[] = []
+    const dropped: DroppedChange[] = []
     for (const change of removals) {
       const id = textOf(change.id).trim()
       const title = textOf(change.title).trim().toLowerCase()
@@ -146,8 +189,8 @@ export function guardRemovals({ op, instruction, changes, items } = {}) {
       reask: dropped.length > 0 ? '批量清理只清已完成项：进行中/未开始的项不会被删除（要删单条请点名 id）。' : '',
     }
   }
-  const allowed = []
-  const dropped = []
+  const allowed: GuardChange[] = []
+  const dropped: DroppedChange[] = []
   for (const change of removals) {
     if (targetsChange(change, intent.targets, items) || mentionsInInstruction(change, instruction, items)) allowed.push(change)
     else dropped.push({ id: textOf(change.id), title: textOf(change.title), reason: 'target-not-named' })

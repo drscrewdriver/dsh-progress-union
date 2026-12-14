@@ -3,6 +3,28 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.21.0 (2026-12-15)
+
+**七个纯模块批迁到 `src/`（零逻辑改动）。仓根对应 `.js` 全部改为构建产物。**
+
+- 迁移（零逻辑改动，只加类型）：`identity.js`（155 行）/ `mirror.js`（146）/ `stale.js`（72）/
+  `intent.js`（162）/ `tidy.js`（237）/ `prune.js`（148）/ `archive.js`（364）→ `src/*.ts`。
+  加的是接口（`IdentityItem` / `MirrorTodo` / `StaleEntry` / `OpsIntent`+`GuardResult` /
+  `TidyPlan`+`TidyStats` / `PrunePlan`+`PruneStats` / `ArchiveEntry`+`ArchiveIndex`…）、
+  入参 `unknown` + 类型守卫，**没有一行控制流或判断条件被改动**。
+- 落地（产物不入 git）：七个 `.js` 进 `.gitignore` 并 `git rm --cached`；
+  `npm run build` 从 `src/` 重新生成。`package.json#files` 已含 `src/`、`tsconfig*.json`、`scripts/`。
+- 验证方式（不靠肉眼 diff）：写了一次性对称差分脚本，把 `v0.20.1` 的旧实现与 build 出的新实现
+  喂同一批**确定性伪随机**输入，逐字段比对返回值——
+  `stale` 82 / `identity` 456 / `mirror` 208 / `intent` 105 / `tidy` 120 / `prune` 120 / `archive` 22
+  次比较，**全部 0 mismatch**。差分脚本抓出过一次真问题：`tidy.js` 会 `import './identity.js'`，
+  只落旧 `tidy.js` 会跑成「新 identity + 旧 tidy」，比较不成立（已修成整组旧模块一起落盘）。
+- 类型检查抓到的问题（说明闸门有效）：`validateTidy` 的入参本就要接收任意形状的提案，
+  把 `TidyOp.kind` 写成必填字面量联合会让 `Array.isArray(ops)` 之后的收窄失败；
+  改成 `kind?: string` 并在校验处自己判合法性——语义与旧实现一致。
+- 验证：`npm run typecheck` / `npm run build` / 三个 `node --check` / `assert-pack` / 全量
+  `npm test`（**586 通过 0 失败 0 skip**）全绿。
+
 ## 0.20.1 (2026-12-15)
 
 **TS 工具链立起 + `anchor.js` 试点迁移。仓根 `.js` 从此是构建产物（`src/` 是真源）。**

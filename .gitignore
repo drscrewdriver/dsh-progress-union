@@ -11,8 +11,15 @@ artifacts/
 # —— 0.20.0 起：仓根 .js 是构建产物（真源在 src/），产物不入 git ——
 # 迁移是逐版本进行的：只有已经有 src/*.ts 真源的产物才会在这里被忽略并移出索引，
 # 否则「新克隆 → npm run build」产不出那个文件，发布物就会缺件。
-# 0.20.0：anchor.js（src/anchor.ts）
-# 0.21.0：identity/stale/intent/tidy/prune/archive/mirror（谁搬完谁进来）
+# 0.20.1：anchor.js（src/anchor.ts）
+# 0.21.0：identity / stale / intent / tidy / prune / mirror / archive（src/*.ts）
 # 0.22.0：client.js（src/client/ → esbuild bundle）
 # 0.26.0：index.js（src/index.ts）
 anchor.js
+identity.js
+mirror.js
+stale.js
+intent.js
+tidy.js
+prune.js
+archive.js
