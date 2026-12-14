@@ -8,7 +8,7 @@
  *
  * 断言来源是本仓 package.json 自己，不另写一份清单——两份清单必然漂移。
  *
- * 0.26.1 补的第二层：只查 package.json 声明的入口是不够的。**入口自己的相对 import
+ * 0.26.2 补的第二层：只查 package.json 声明的入口是不够的。**入口自己的相对 import
  * 也是加载面**——0.19.0 起 `index.js` 就 `import './plan-title.js'`，而 `files[]` 里
  * 从来没有 `plan-title.js`；npm 老实打出一个缺件包（0.19.0 / 0.20.1 / 0.22.0 / 0.26.0
  * 全中），装上后宿主 `failed to import: ERR_MODULE_NOT_FOUND`，整插件（工具、命令、

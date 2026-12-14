@@ -1,5 +1,5 @@
 /**
- * 打包清单：入口的相对 import 必须也在 `files[]` 里（0.26.1）。
+ * 打包清单：入口的相对 import 必须也在 `files[]` 里（0.26.2）。
  *
  * 为什么钉这条：0.19.0 起 `index.js` 就 `import { planTitleOf } from './plan-title.js'`，
  * 而 `files[]` 里从来没有 `plan-title.js`。结果 0.19.0 / 0.20.1 / 0.22.0 / 0.26.0 四个
