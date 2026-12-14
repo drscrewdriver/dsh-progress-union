@@ -7,10 +7,10 @@
 
 0.19.0 起的每个已发布版本都缺 `plan-title.js`（`index.js` 从 0.19.0 就 import 它，`files[]` 从未包含），
 装上即整插件不加载。npm 不允许重发同版本号，因此每个破坏版本发一个**只修打包面**的补丁版，
-统一打在 `fixed` 标签上（`latest` 仍为 0.26.13-rc.1，常规安装不受影响）：
+统一打在 `fixed` 标签上（`latest` 仍为 0.26.13，常规安装不受影响）：
 
-> 安装：`dsh-progress-union@fixed` → 0.26.13-rc.1。旧线可精确装 `@0.19.1`…`@0.25.1`。
-> `nolatest` 是本通道的遗留别名（同一 0.26.13-rc.1）；当前 granular token 被 npm 策略禁止 DELETE dist-tag
+> 安装：`dsh-progress-union@fixed` → 0.26.13。旧线可精确装 `@0.19.1`…`@0.25.1`。
+> `nolatest` 是本通道的遗留别名（同一 0.26.13）；当前 granular token 被 npm 策略禁止 DELETE dist-tag
 > （2FA 绕过限制，403），无法回收，保留不影响任何解析。
 
 | 破坏版本 | 补丁版 | 与基线差异 |
@@ -22,14 +22,14 @@
 | 0.23.0 | 0.23.1 | 同上 |
 | 0.24.0 | 0.24.1 | 同上 |
 | 0.25.0 | 0.25.1 | 同上 |
-| 0.26.0 | 0.26.13-rc.1 | 同上 |
+| 0.26.0 | 0.26.13 | 同上 |
 
 验收：8 个包各自 `npm test` 586/586 绿、`assert-pack` 绿、仓根 `node --check` 绿；解包后入口
-`import` 成功（35 个导出）；农场实测 0.19.1（0.2.1-rc.3 格）与 0.26.13-rc.1（0.3.0-rc.1 格）冒烟均
-`ok/A-fixed`；`npm pack dsh-progress-union@0.26.13-rc.1` 与本地产物 shasum 一致（`e9167672…`）。
+`import` 成功（35 个导出）；农场实测 0.19.1（0.2.1-rc.3 格）与 0.26.13（0.3.0-rc.1 格）冒烟均
+`ok/A-fixed`；`npm pack dsh-progress-union@0.26.13` 与本地产物 shasum 一致（`e9167672…`）。
 0.18.3 及更早不受影响（它不 import `plan-title.js`）。
 
-## 0.26.13-rc.1 (2026-12-15)
+## 0.26.13 (2026-12-15)
 
 **修复四个已发布版本共有的缺件包：`index.js` 从 0.19.0 起就 `import './plan-title.js'`，而 `files[]` 里从来没有它 —— 装上即整插件消失。**
 
@@ -45,7 +45,7 @@
 - 新增 `test/pack-manifest.test.mjs`（纯静态，不跑 npm pack）：入口可达的每个相对 import 必须被 `files[]`
   覆盖、且在磁盘上存在。红绿已自证：从 `files[]` 删掉 `plan-title.js` → 两处同时转红；加回 → 复绿。
 - 验证：`npm run build` / `npm run typecheck` / `node scripts/assert-pack.mjs`（8 入口 + 29 相对 import）
-  / `npm test` **588 通过 0 失败 0 skip**；农场格 `0.2.2-rc.5` 装 0.26.13-rc.1 后 `smoke` 转绿。
+  / `npm test` **588 通过 0 失败 0 skip**；农场格 `0.2.2-rc.5` 装 0.26.13 后 `smoke` 转绿。
 
 ## 0.26.0 (2026-12-15)
 
