@@ -1,5 +1,6 @@
 /**
- * 0.7.0 rc.2 验收：R5 工序可解释。
+ * 0.7.0 rc.2 验收：R5 工序可解释。真源：src/host/tool-gloss.ts（导出面经 ../index.js 驱动）。
+ * 下载/安装识别、字节与进度抽取的纯函数面另见 test/tool-gloss-download.test.mjs。
  * 层 1 = describeToolStep 规则表；层 2 = o.tools 的 gloss + tool/result 回显；
  * 层 3 = 观察块末尾的静态叙述纪律行（softNarrate）。
  * 硬约束：toolGloss.enabled=false 时观察块输出与 0.6.x 逐字一致。
