@@ -3,9 +3,12 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
-## 0.20.0 (2026-12-15)
+## 0.20.1 (2026-12-15)
 
 **TS 工具链立起 + `anchor.js` 试点迁移。仓根 `.js` 从此是构建产物（`src/` 是真源）。**
+
+> 0.20.0 的 tag 已打，但发布门禁在 `assert-pack` 这一步红了（见下），按发版纪律「失败即换版本号、
+> 不重推 tag」，本次以 0.20.1 发布，内容与 0.20.0 的规划一致外加这条修复。
 
 - 新增（宿主半边构建）：`tsconfig.json` —— ES2022 / NodeNext / `rootDir: src` / `outDir: "."`（直出
   仓根，`main` / `exports` / `files` / `dsh.client.main` 一字不改）/ `strict` / `allowJs`（迁移期与
@@ -34,6 +37,10 @@
   --write` 重渲染 `release.yml`（`--check` 对本仓无漂移）。
 - 说明（迁移纪律）：只有已经有 `src/*.ts` 真源的产物才进 `.gitignore` 并移出索引；其余 9 个 `.js`
   按版本线逐个搬完后才跟进——否则新克隆跑 `npm run build` 产不出那些文件，发布物会缺件。
+- 修复（`assert-pack` 在 CI 上炸 JSON 解析）：`npm pack --json` 的 stdout 并不纯净——`prepare`
+  钩子（star-version）会往里打一行 `star-version: already in sync (x.y.z)`，Linux 上
+  `--ignore-scripts` 也拦不住。改为按「第一个 `{`/`[` 到最后一个对应括号」截取后再 `JSON.parse`，
+  并对「截出来的清单为空」显式报错（静默放过等于把这条门禁废掉）。
 - 验证：`npm run typecheck` / `npm run build` / 三个 `node --check` / `assert-pack` / 全量
   `npm test`（586 通过 0 失败 0 skip）全绿；`npm pack` 清单 95 文件，宿主加载面 8 个文件全部在场。
 

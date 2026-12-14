@@ -36,6 +36,24 @@ function requiredFiles() {
   return [...out].sort()
 }
 
+/**
+ * `npm pack --json` 的 stdout 并不纯净：`prepare` 钩子（star-version）会往里打一行
+ * `star-version: already in sync (x.y.z)`，在 Linux 上 `--ignore-scripts` 也拦不住它。
+ * 直接 JSON.parse 整段会炸成「Unexpected token 's', "star-versi"... is not valid JSON」。
+ * 所以按「第一个 `{`/`[` 到最后一个对应括号」截取，并显式校验截出来的确实是对象。
+ */
+function extractJson(raw) {
+  const text = String(raw)
+  const starts = [text.indexOf('['), text.indexOf('{')].filter((i) => i >= 0)
+  if (starts.length === 0) throw new Error(`assert-pack: npm pack 没有输出 JSON：${text.slice(0, 200)}`)
+  const start = Math.min(...starts)
+  const open = text[start]
+  const close = open === '[' ? ']' : '}'
+  const end = text.lastIndexOf(close)
+  if (end <= start) throw new Error(`assert-pack: npm pack 输出的 JSON 不完整：${text.slice(start, start + 200)}`)
+  return JSON.parse(text.slice(start, end + 1))
+}
+
 function packList() {
   // Windows 上直接起 npm.cmd 会 EINVAL（Node 的 spawn 不支持 .cmd 直连），CI 是 Linux
   // 却也走同一条代码路径——统一用 shell: true，args 是常量、无插值，不存在注入面。
@@ -46,9 +64,10 @@ function packList() {
     shell: true,
     maxBuffer: 32 * 1024 * 1024,
   })
-  const parsed = JSON.parse(raw)
+  const parsed = extractJson(raw)
   const entry = Array.isArray(parsed) ? parsed[0] : parsed
   const files = (entry && entry.files ? entry.files : []).map((f) => String(f.path).replace(/\\/g, '/'))
+  if (files.length === 0) throw new Error('assert-pack: npm pack 返回的文件清单是空的')
   return new Set(files)
 }
 
