@@ -3,6 +3,24 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.26.1 (2026-12-15)
+
+**修复四个已发布版本共有的缺件包：`index.js` 从 0.19.0 起就 `import './plan-title.js'`，而 `files[]` 里从来没有它 —— 装上即整插件消失。**
+
+- 症状（实测于 0.26.0 + 宿主 0.2.2-rc.5 农场格）：宿主只打一行
+  `progress-union (dsh-progress-union): failed to import: ERR_MODULE_NOT_FOUND ... plan-title.js`，
+  随后工具、斜杠命令、侧边栏页签、设置面**全部不出现**；农场 `smoke` 只报 `not-activated`，看不出是缺件。
+  影响版本：**0.19.0 / 0.20.1 / 0.22.0 / 0.26.0**（首版发布至今的每一个含 `plan-title.js` 的版本）。
+- 根因两层叠加：① `files[]` 漏项；② 旧 `assert-pack.mjs` 与仓内 586 条用例都查不出来——前者只比对
+  `main` / `exports` / `dsh.*` **声明**，不展开入口自己的相对 import；后者直接 import 仓根文件（磁盘上有），
+  从不走打包清单。
+- 修复：`files[]` 补 `plan-title.js`；`scripts/assert-pack.mjs` 增加第二层断言——从入口出发**递归展开相对
+  import**，把「宿主真会 require 到的文件」全部纳入清单比对（`package.json` 按 npm 无条件入包豁免）。
+- 新增 `test/pack-manifest.test.mjs`（纯静态，不跑 npm pack）：入口可达的每个相对 import 必须被 `files[]`
+  覆盖、且在磁盘上存在。红绿已自证：从 `files[]` 删掉 `plan-title.js` → 两处同时转红；加回 → 复绿。
+- 验证：`npm run build` / `npm run typecheck` / `node scripts/assert-pack.mjs`（8 入口 + 29 相对 import）
+  / `npm test` **588 通过 0 失败 0 skip**；农场格 `0.2.2-rc.5` 装 0.26.1 后 `smoke` 转绿。
+
 ## 0.26.0 (2026-12-15)
 
 **TS 化收官：`src/index.ts` 只剩 Config schema 与 apply 装配（692 行），宿主全部行为搬进 15+ 个 `src/host/*` 域模块，全仓源码 <1000 行，`@ts-nocheck` 全仓清零。**
