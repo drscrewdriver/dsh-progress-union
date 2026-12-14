@@ -310,6 +310,7 @@ assistant:
 | `plan.autoBind` | `true` | 空板命中唯一计划时自动写 `planSlug`，后续回合稳定；关掉则每回合重打分 |
 | `plan.boardProject` | `suggest` | `off`（不提示）/ `suggest`（kickoff 要求按 tasks.md 逐条搬）/ `auto`（命中且板空时插件直接按未勾 task 建板，`updatedBy=plan`，首项 doing） |
 | `plan.taskGate` | `true` | 仅当 `planSlug` 非空时生效：`complete` 要求 tasks 未勾项为 0，或每个未勾项在板上是 `blocked` 且有 `note`（明确放弃） |
+| `plan.titleAdopt` | `true` | 绑定计划时把会话标题改成计划名（`spec.md` 首个 H1，缺失回落 slug，按 UTF-8 80 字节截断）。`false` 即逐字退回旧行为；不进设置卡 UI（与 `taskGate` 同待遇） |
 
 - **空板 kickoff 三路**：命中计划 → 「内容必须来自 `<slug>/tasks.md`：逐个未勾 task 原样搬成板项，标题保留 task 编号，共 N 项，不新增/不合并/不改写」；歧义 → 列候选并要求 `/progress plan <slug>` 显式绑定；都没有 → 旧的「2–5 条扁平任务」。
 - **漂移可见**：观察块 `[plan]` 行附 `· 缺M/多K`；非空板漂移时 kickoff 每 60s 至多提醒一次「缺 M/多 K/完成态不符 J，先补齐/移除再继续」；`progress_update` 回执附 `completion.plan{hit,slug,source,missing,extra,doneMismatch}`。
@@ -349,6 +350,16 @@ assistant:
   `armed` 且零轮在途时显示一行灰字「在等「原因」，N 秒后重查」。
 - **面板**：`blocked` 渲染原因可读文案（因你发来新消息而暂停推进 / 长时间等不到空闲回合 /
   宿主目标正在占用 / 续轮链路卡住，已自动停下等你），并保留一键继续；`paused` 仍回显 `pausedReason`。
+
+## 计划会话命名（v0.19.0）
+
+绑定计划时顺手把会话标题改成计划名，侧栏不再停在宿主的「未命名」兜底（那是「没有 title 事件」的显示回退，不是本插件产生的）。
+
+- **名称来源**：`spec.md` 的首个 H1（跳过 ``` / ~~~ 围栏内的 `#` 注释，剥 `Spec:` / `Specification:` / `规范：` 前缀，空白折叠），缺失回落目录 slug；最后按 **80 字节**做 UTF-8 安全截断（不切 code point、不加省略号，与宿主 `maxTitleBytes` 同口径）。
+- **三个触发点**：`/progress plan <slug>` 显式绑定、`scanPlan` 自动绑定（`plan.autoBind`）、`/progress-goal` 开局（`planSlug` 非空时）。三处都经 `maybeAdoptPlanTitle`，全函数 try/catch——改名失败绝不影响绑定主流程，错误只进 diag。
+- **闸门（写在写之前）**：`plan.titleAdopt=false` 零调用；子会话（`delegationDepth>0`）不命名；用户已 pin（`source.kind==='user'`）不动；标题已等于目标零调用；同 `sessionId+slug` 只写一次；拿不到 cwd 直接跳过（不猜 `process.cwd()`）。
+- **`/progress plan off` 零动作**：标题是 durable 历史事实，不是配置的镜像——撤回要再写一次事件且侧栏会跳变。幂等键保留，所以再绑同一 slug 因「标题已等于目标」自然短路。
+- **可追溯**：diag 记 `title-adopted`（slug + 最终标题 + 是否来自 H1 + 是否截断 + 走哪条宿主面）/ `title-pinned` / `title-unavailable` / `title-error`。
 
 ## 失败诊断日志（v0.12.1）
 

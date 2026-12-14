@@ -30,6 +30,7 @@ import { buildMirror, parseMirrorContent, selectMirrorItems } from './mirror.js'
 import { MAX_TIDY_OPS, planTidy, validateTidy } from './tidy.js'
 import { MAX_PRUNE_OPS, planPrune, validatePrune } from './prune.js'
 import { staleItems } from './stale.js'
+import { planTitleOf } from './plan-title.js'
 import {
   ARCHIVE_VERSION, ARCHIVE_ROUTES, ARCHIVE_KEEP_VERSIONS, ARCHIVE_KEEP_DAYS, ARCHIVE_MAX_BYTES,
   archiveDir, archiveRoot, writeArchiveVersion, readIndex, readArchiveVersion, verifyChecksum,
@@ -139,6 +140,9 @@ export const Config = z.object({
     boardProject: z.union(['off', 'suggest', 'auto']).default('suggest').volatile(),
     // 0.12.0 R5：完成校验的 task 门（仅 planSlug 非空时生效）。
     taskGate: z.boolean().default(true).volatile(),
+    // 0.19.0 R7：绑定计划时把会话标题改成计划名（spec.md 的 H1，缺失回落 slug）。
+    // false = 逐字退回旧行为（不留标题痕迹）。与 taskGate 同待遇：不进设置卡 UI。
+    titleAdopt: z.boolean().default(true).volatile(),
   }).default({}),
   // 0.12.0 R3/R4：超长回合的 goal 建议与段预算。
   //   goalAuto=off 时零注入（逐字退回 0.11.x）；suggest 只建议；arm 直接开插件目标。
@@ -263,6 +267,13 @@ const STATUSES = new Set(BOARD_STATUSES)
 // —— v0.5.0：plan 文档（codeplan 的 spec/tasks/checklist）——
 const PLAN_DIR = '.agents/plans'
 const PLAN_FILES = ['tasks.md', 'checklist.md', 'spec.md']
+// 0.19.0 R5：计划会话命名的内存幂等键（`sessionId\0slug`）。
+// 只放内存：重启后丢了不影响正确性（R4 的 source.kind==='user' 判断仍在），Set 只是省一次比较。
+const adoptedPlanTitles = new Set()
+// 0.19.0 R4 的必要补充：`rename` 会把 source.kind 写成 'user'（F3），于是「我们自己写的标题」
+// 与「用户手写的标题」在宿主看来一模一样。这个 Set 记住「这些会话的标题是本插件写的」，
+// 只有这样换 slug 时才能继续命名；用户真手写的标题依旧一次也不动。
+const planTitledSessions = new Set()
 // 候选目录判定只用勾选类文件：只有 spec.md 的计划还没拆任务，既无可喂也没法回勾。
 const PLAN_CHECK_FILES = ['tasks.md', 'checklist.md']
 // 状态别名归一：PTC 通道（run_code 内 tools.progress_update）**不经过工具 schema**，
@@ -2488,6 +2499,7 @@ const DEFAULT_CONFIG = {
     autoBind: true,
     boardProject: 'suggest', // off | suggest | auto
     taskGate: true,
+    titleAdopt: true,
   },
   // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
   goalAuto: 'suggest', // off | suggest | arm
@@ -3912,6 +3924,8 @@ export async function apply(ctx, config) {
     }
     await saveGoal(sessionId)
     await kickGoalDrive(liveAgentOf(sessionId))
+    // 0.19.0 R3：/progress-goal 开局也是命名触发点（幂等，重复开目标不会重复改名）。
+    if (state.planSlug) void maybeAdoptPlanTitle(sessionId, state.planSlug, 'create-goal')
     return goalView(sessionId)
   }
 
@@ -4555,6 +4569,94 @@ export async function apply(ctx, config) {
     return undefined
   }
 
+  // ==========================================================================
+  // 0.19.0 W1：计划会话命名（R1–R8）。
+  //   绑定 plan 时把会话标题改成计划名，不再留宿主的「未命名」兜底。
+  //   三道闸必须在**写之前**判完：标题写入是 durable 事件且会被 pin 成 user 源，
+  //   写错了没法区分「用户手写」与「插件写的」，也就没法安全回退。
+  //   全函数 try/catch：改名失败绝不影响绑定/开局主流程（R6）。
+  // ==========================================================================
+  function maybeAdoptPlanTitle(sessionId, slug, trigger = '') {
+    try {
+      if (!sessionId || !slug) return false
+      // R7：开关（默认 true）。关掉即逐字退回旧行为。
+      if (cfg.plan.titleAdopt === false) return false
+      const key = `${sessionId}\u0000${slug}`
+      // R5：同会话同 slug 只写一次（scanPlan 每回合多次调用）。
+      if (adoptedPlanTitles.has(key)) return false
+      const agent = liveAgentOf(sessionId)
+      const session = agent && agent.session
+      if (!session) return false
+      // 子会话不参与：命名是「人看的会话」的属性。
+      const depth = Number(session.delegationDepth)
+      if (Number.isFinite(depth) && depth > 0) return false
+      // cwd 链：顶层的 cwd 优先（见 sessionCwd 注释），拿不到就跳过，不猜 process.cwd()。
+      const cwd = sessionCwd(session)
+      if (!cwd) return false
+      const resolved = planTitleOf(path.join(cwd, PLAN_DIR, String(slug)), String(slug))
+      const target = String(resolved.title || '').trim()
+      if (!target) return false
+      // R4/R5：现有标题已 pin 成用户源 → 不动；已等于目标 → 记幂等键后零调用。
+      const titles = ctx.get('sessionTitle')
+      let current
+      try {
+        current = titles && typeof titles.get === 'function' ? titles.get(session) : undefined
+      } catch (_err) {
+        current = undefined
+      }
+      const currentTitle = current && typeof current.title === 'string' ? current.title : ''
+      const currentKind = current && current.source && typeof current.source.kind === 'string' ? current.source.kind : ''
+      if (currentKind === 'user' && !planTitledSessions.has(sessionId)) {
+        adoptedPlanTitles.add(key)
+        writeDiag('title', { event: 'title-pinned', sessionId, slug, trigger, current: currentTitle })
+        return false
+      }
+      if (currentTitle === target) {
+        adoptedPlanTitles.add(key)
+        return false
+      }
+      let renamed = false
+      let via = ''
+      if (titles && typeof titles.rename === 'function') {
+        titles.rename(session, target)
+        renamed = true
+        via = 'sessionTitle'
+      } else {
+        // 降级：sessionController 只要 sessionId，覆盖 sessionTitle 缺席的部署。
+        const controller = ctx.get('sessionController')
+        const rename = controller && controller.session && controller.session.rename
+        if (typeof rename === 'function') {
+          const out = rename({ sessionId, title: target })
+          if (out && typeof out.then === 'function') void out.catch(() => {})
+          renamed = true
+          via = 'sessionController'
+        }
+      }
+      if (!renamed) {
+        writeDiag('title', { event: 'title-unavailable', sessionId, slug, trigger, target })
+        return false
+      }
+      adoptedPlanTitles.add(key)
+      planTitledSessions.add(sessionId)
+      writeDiag('title', {
+        event: 'title-adopted',
+        sessionId,
+        slug,
+        trigger,
+        target,
+        fromSpec: resolved.fromSpec,
+        truncated: resolved.truncated,
+        via,
+      })
+      return true
+    } catch (err) {
+      // R6：只记诊断，绝不 rethrow（绑定主流程优先）。
+      try {
+        writeDiag('title', { event: 'title-error', sessionId, slug, trigger, error: String(err && err.message || err) })
+      } catch (_err) {}
+      return false
+    }
+  }
   // —— 浮窗/面板的暂停·继续（HTTP 控制面）——
   // pause：落 paused 并撤回本轮（排队中的续轮一起撤掉，不让它暂停后偷偷再跑一轮）；
   //        回合正在跑时中断它——「暂停」就该立刻停手，而不是等这一轮自己跑完。
@@ -6064,6 +6166,9 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
     if (!preferred && state && cfg.plan.autoBind !== false && !state.planSlug && state.items.length === 0) {
       state.planSlug = hit.slug
       void persist(sid)
+      // 0.19.0 R3：自动绑定也是一个命名触发点。scanPlan 是同步函数，
+      // 所以 fire-and-forget + 幂等键（不能为了改名把签名改成 async）。
+      void maybeAdoptPlanTitle(sid, hit.slug, 'auto-bind')
     }
     const at = now()
     const cached = planCache.get(sid)
@@ -8775,7 +8880,13 @@ ${reason}。本回合开始前先用 progress_update 处理进度板：用户这
               state.planSlug = arg
               void persist(sessionId)
               planCache.delete(sessionId)
-              return { kind: 'success', text: `plan 文档已绑定到 "${arg}"；观察块与助手输入将读取它的 tasks/checklist/spec。` }
+              // 0.19.0 R3：显式绑定是主触发点。只在真的写入了标题时才追加后缀文案，
+              // 否则用户会以为已经改名（R4/R5 短路时其实一个字都没动）。
+              const renamed = maybeAdoptPlanTitle(sessionId, arg, 'command')
+              return {
+                kind: 'success',
+                text: `plan 文档已绑定到 "${arg}"；观察块与助手输入将读取它的 tasks/checklist/spec。${renamed ? '（会话标题已按计划命名）' : ''}`,
+              }
             }
             if (mode === 'off') {
               setEnabled(sessionId, false)

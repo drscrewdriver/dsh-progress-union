@@ -3,6 +3,31 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.19.0 (2026-12-15)
+
+**计划会话命名：绑定 plan 时主动把会话标题改成计划名，侧栏不再停在「未命名」兜底。**
+
+- 新增（`plan-title.js`，112 行纯函数）：`planTitleFromSpec(dir)` 取 `spec.md` 首个 H1——跳过
+  ``` / ~~~ 围栏内的 `#` 注释（那是代码注释不是标题），剥 `Spec:` / `Specification:` / `规范：`
+  前缀，内部空白折叠成一个空格；`truncateTitleBytes(s, max)` 按 UTF-8 字节安全截断（不切半个
+  code point、不加省略号，与宿主 `normalizeSessionTitle` 同口径）；`planTitleOf(dir, slug, max)`
+  组合两者并回报 `fromSpec` / `truncated` 供 diag 说明「为什么叫这个名字」。读盘走 48KB 上限。
+- 新增（宿主接线 `maybeAdoptPlanTitle`）：三个触发点——`/progress plan <slug>` 显式绑定、
+  `scanPlan` 自动绑定（`plan.autoBind`）、`/progress-goal` 开局（`planSlug` 非空）。
+  绑定回执仅在真的写入标题时追加「（会话标题已按计划命名）」，不写就不宣称。
+- 三道闸在**写之前**判完（标题写入是 durable 事件、且会被 pin 成 `user` 源，写错无法安全回退）：
+  用户已 pin 不动、标题已等于目标零调用、同 `sessionId+slug` 只写一次（内存幂等键，重启丢了
+  也只多一次比较）；另有 `plan.titleAdopt=false` 零调用、子会话（`delegationDepth>0`）不命名、
+  拿不到 cwd 直接跳过。`planTitledSessions` 记住「本插件写的标题」，使换 slug 时能继续命名，
+  而用户真手写的标题依旧一次也不动。
+- 新增（宿主面降级）：`sessionTitle.rename` 优先，缺席时降级 `sessionController.session.rename`；
+  两套都缺席只记 diag `title-unavailable`，零抛错。全函数 try/catch，改名失败不影响绑定主流程。
+- 明确不做：`/progress plan off` 对标题**零动作**（标题是历史事实不是配置镜像；撤回要再写一次
+  事件且侧栏跳变），幂等键保留，因此再绑同 slug 因「标题已等于目标」自然短路。
+- 新增（测试）：`test/plan-title.test.mjs` 10 条 + `test/plan-title-adopt.test.mjs` 18 条
+  （触发面 / off 零动作 / 闸门 / 容错）；`test/harness.mjs` 增 `sessionTitle` 替身、
+  `delegationDepth`、`sessionId` 三个可选注入。全量 586 通过 0 失败 0 skip。
+
 ## 0.18.3 (2026-12-15)
 
 **goal 不静默停摆（G-INV）：要么显式阻塞（可见 + 可恢复），要么绕路继续执行，禁止半死态。**

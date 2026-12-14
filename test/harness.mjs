@@ -11,7 +11,7 @@ export function fullDetail(config = {}) {
   return { ...config, observer: { detail: 'full', ...(config.observer || {}) } }
 }
 
-export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '', services = {} } = {}) {
+export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '', services = {}, sessionTitle = undefined, delegationDepth = 0, sessionId = SESSION } = {}) {
   const records = { ...seed }
   const routes = new Map()
   const toolMap = new Map()
@@ -72,7 +72,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
   const nextTurn = []
   const nextStep = []
   const agent = {
-    id: SESSION,
+    id: sessionId,
     status: 'idle',
     inbox: {
       nextTurn,
@@ -92,8 +92,9 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     // v0.3.0：todo 镜像写通道。默认记录调用；测试可覆写 append 注入失败。
     // v0.5.0：cwd 放在 session **顶层**（实测 shape，不是 header.cwd）——plan 扫描靠它。
     session: {
-      id: SESSION,
+      id: sessionId,
       ...(cwd ? { cwd } : {}),
+      ...(delegationDepth ? { delegationDepth } : {}),
       append(type, data) { appends.push({ type, data }); return Promise.resolve() },
     },
     ctx: {
@@ -125,7 +126,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
   const ctx = {
     get(name) {
       if (name in services) return services[name]
-      return { storage, webServer, systemPrompt, tools, agents, commands, llm, settings }[name]
+      return { storage, webServer, systemPrompt, tools, agents, commands, llm, settings, sessionTitle }[name]
     },
     on(type, handler) {
       listeners.push({ type, handler })
@@ -169,6 +170,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
   return {
     ctx,
     config,
+    sessionId,
     agent,
     appends,
     followups,
@@ -193,7 +195,7 @@ export function createHarness({ seed = {}, config = {}, withProjection = true, w
     /** 按 (session, {type, data}) 派发一条 session/event */
     emit(type, data, session) {
       // 默认 session 带顶层 cwd（实测 shape）：plan 扫描靠事件流里的 session。
-      const target = session ?? (cwd ? { id: SESSION, cwd } : { id: SESSION })
+      const target = session ?? (cwd ? { id: sessionId, cwd } : { id: sessionId })
       for (const h of listeners.filter((l) => l.type === 'session/event')) h.handler(target, { type, data })
     },
   }
