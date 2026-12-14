@@ -61,15 +61,18 @@ jobs:
       - name: 安装依赖
         run: |
           set -euo pipefail
-          npm install --no-audit --no-fund
+          npm install --no-audit --no-fund --ignore-scripts
 
       # ③ 门禁：逐项复刻该仓 ci.yml 的 run 序列，顺序一致
       - name: 门禁
         run: |
           set -euo pipefail
+          npm run typecheck
+          npm run build
           node --check index.js
           node --check client.js
           node --check anchor.js
+          node scripts/assert-pack.mjs
           npm test
 
       # ④ 入包清单断言（防漏文件 / 防发错来源）

@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "rootDir": "src",
+    "outDir": ".",
+    "strict": true,
+    "declaration": false,
+    "sourceMap": false,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": false,
+    "forceConsistentCasingInFileNames": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "types": ["node"]
+  },
+  "//": [
+    "宿主半边：tsc 把 src/**/*.ts 直接编到仓根（main / exports / dsh.* 一字不改）。",
+    "迁移期 allowJs 并存：尚未搬进 src/ 的仓根 .js 不参与编译，只由 node --check 守。",
+    "noUncheckedIndexedAccess 迁移期关闭（见 findings：8794 行里 arr[i] 会瞬间炸出上千错误），",
+    "0.26.0 收口后单独评估。"
+  ],
+  "include": ["src/**/*.ts"],
+  "exclude": ["src/client/**", "node_modules", "test", "scripts"]
+}

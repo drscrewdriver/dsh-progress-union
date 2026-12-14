@@ -3,6 +3,40 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.20.0 (2026-12-15)
+
+**TS 工具链立起 + `anchor.js` 试点迁移。仓根 `.js` 从此是构建产物（`src/` 是真源）。**
+
+- 新增（宿主半边构建）：`tsconfig.json` —— ES2022 / NodeNext / `rootDir: src` / `outDir: "."`（直出
+  仓根，`main` / `exports` / `files` / `dsh.client.main` 一字不改）/ `strict` / `allowJs`（迁移期与
+  未搬模块并存）/ `types: ["node"]`；`noUncheckedIndexedAccess` 迁移期关闭（8794 行里 `arr[i]`
+  会瞬间炸出上千错误，0.26.0 收口后单独评估）。
+- 新增（浏览器半边类型检查）：`tsconfig.client.json` —— ES2020 / `esnext` / `bundler` /
+  `jsx: react-jsx` / `strict` / **`noEmit`**。client.js 的产出归 esbuild（0.22.0 起），
+  这里只做类型检查。
+- 新增（`scripts/typecheck.mjs`）：两半的总入口。宿主半永远检查；浏览器半只有在 `src/client/`
+  真的存在 TS 源时才检查——`tsc` 的 include 匹配不到文件会报 TS18003，与其塞假占位文件把闸门
+  骗绿，不如在输出里明说 `client SKIPPED — 0.22.0 起接入`。Windows 上直接 spawn `tsc.cmd` 会
+  EINVAL 且 stdout/stderr 全空，故统一走 `node node_modules/typescript/bin/tsc`。
+- 新增（`scripts/bundle-client.mjs`）：esbuild 单文件 bundle 的装机位（0.22.0 接 `src/client/`；
+  现在跑会明说 entry 不存在）。宿主注入的 `require` 不解析相对路径，`__ModuleLoader__.load` 薄壳
+  只能自己写、子模块必须内联——这是选 esbuild 而不是 tsc 分文件的唯一原因。
+- 新增（`scripts/assert-pack.mjs`）：产物不入 git 之后最典型的事故是「忘了 build 就发」。
+  脚本真的 `npm pack --dry-run --json` 一次，按 `package.json` 自己的 `main` / `exports` / `dsh.*`
+  推出宿主会加载的文件清单再逐个核对——不另写第二份清单（两份必然漂移）。
+- 迁移（`anchor.js` → `src/anchor.ts`，**零逻辑改动**）：只加类型（`Anchor` / `AnchorBoard` /
+  `AnchorTime` / `AnchorSummary` 接口、`as const` 字面量、`unknown` 入参 + 类型守卫）。
+  仓根 `anchor.js` 改由 `npm run build` 产出并进 `.gitignore` + `git rm --cached`。
+- 新增（脚本与钩子）：`typecheck` / `build:host` / `build` / `prepack` / `prepare`；
+  `devDependencies` 增 `typescript@7.0.2`、`esbuild@0.28.2`、`@types/node@22.20.7`（精确版本）。
+- 新增（门禁）：`ci.yml` 序列改为 安装(`--ignore-scripts`) → typecheck → build → 三个 `node --check`
+  → `assert-pack` → `npm test`；`_tools/release-matrix.json` 的 gate 同步更新并 `sync-workflow.mjs
+  --write` 重渲染 `release.yml`（`--check` 对本仓无漂移）。
+- 说明（迁移纪律）：只有已经有 `src/*.ts` 真源的产物才进 `.gitignore` 并移出索引；其余 9 个 `.js`
+  按版本线逐个搬完后才跟进——否则新克隆跑 `npm run build` 产不出那些文件，发布物会缺件。
+- 验证：`npm run typecheck` / `npm run build` / 三个 `node --check` / `assert-pack` / 全量
+  `npm test`（586 通过 0 失败 0 skip）全绿；`npm pack` 清单 95 文件，宿主加载面 8 个文件全部在场。
+
 ## 0.19.0 (2026-12-15)
 
 **计划会话命名：绑定 plan 时主动把会话标题改成计划名，侧栏不再停在「未命名」兜底。**

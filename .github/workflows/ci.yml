@@ -18,9 +18,19 @@ jobs:
         with:
           node-version: 22
 
-      # 本仓无 lockfile（零构建、纯 ESM 单包），故用 install 而非 ci
+      # 0.20.0 起有构建（tsc 生成仓根产物），但仓内仍不存 lockfile：单包、依赖极少。
+      # --ignore-scripts 是必须的：否则 prepare 会在装依赖阶段就 build，
+      # 而「构建失败」与「装依赖失败」会混成同一个红，看不出是哪一步。
       - name: 安装依赖
-        run: npm install --no-audit --no-fund
+        run: npm install --no-audit --no-fund --ignore-scripts
+
+      # 门禁顺序：类型检查 → 构建（产生产物）→ 语法门（检查产物）→ 测试。
+      # 产物不入 git，所以不 build 就跑 node --check 会直接 ENOENT。
+      - name: 类型检查（两半）
+        run: npm run typecheck
+
+      - name: 构建（src/ → 仓根产物）
+        run: npm run build
 
       - name: 语法门（宿主/客户端/锚点三文件）
         run: |
@@ -28,6 +38,11 @@ jobs:
           node --check index.js
           node --check client.js
           node --check anchor.js
+
+      # 打包清单断言：产物不入 git 之后，最容易的事故是「忘了 build 就发」。
+      # 这里真的打一次包并检查关键文件在场，发布前就能发现缺件。
+      - name: 打包清单断言
+        run: node scripts/assert-pack.mjs
 
       - name: 测试
         run: npm test

@@ -1,0 +1,24 @@
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "lib": ["ES2020", "DOM", "DOM.Iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowJs": true,
+    "checkJs": false,
+    "forceConsistentCasingInFileNames": true,
+    "noImplicitOverride": true,
+    "types": []
+  },
+  "//": [
+    "浏览器半边：**只做类型检查，不产出**。client.js 的产物由 scripts/bundle-client.mjs",
+    "（esbuild 单文件 bundle）负责——宿主注入的 require 不解析相对路径，无法用 tsc 分文件产出。",
+    "React 走宿主的 dependent 安装面，这里只为类型检查引入。"
+  ],
+  "include": ["src/client/**/*.ts", "src/client/**/*.tsx"],
+  "exclude": ["node_modules"]
+}

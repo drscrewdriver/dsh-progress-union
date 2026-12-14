@@ -351,6 +351,27 @@ assistant:
 - **面板**：`blocked` 渲染原因可读文案（因你发来新消息而暂停推进 / 长时间等不到空闲回合 /
   宿主目标正在占用 / 续轮链路卡住，已自动停下等你），并保留一键继续；`paused` 仍回显 `pausedReason`。
 
+## 源码布局与构建（v0.20.0 起）
+
+本仓正在从「零构建、纯手写 ESM」迁到「`src/` 是真源、仓根 `.js` 是产物」：
+
+| 路径 | 是什么 |
+| --- | --- |
+| `src/**/*.ts` | **真源**。宿主半由 `tsc`（`tsconfig.json`）编到仓根；`src/client/` 是浏览器半（0.22.0 起接入） |
+| 仓根 `*.js` | **产物**。已被 `.gitignore` 忽略，`npm run build` 重新生成，不要手改 |
+| `tsconfig.json` / `tsconfig.client.json` | 宿主半（产出）/ 浏览器半（`--noEmit` 只做类型检查） |
+
+```console
+npm run typecheck   # 两半类型检查（浏览器半在 src/client/ 有 TS 源后才检查，否则明示 SKIPPED）
+npm run build       # tsc 产出仓根 .js + 同步 STAR_VERSION
+node scripts/assert-pack.mjs   # 打包清单断言：宿主会加载的文件必须都在包里
+npm test            # node --test（构建后跑）
+```
+
+- **产物不入 git**：避免「源码改了产物没重编」的静默漂移；改源码请改 `src/`。
+- **迁移是逐版本的**：只有已经有 `src/*.ts` 真源的模块才会进 `.gitignore` 并移出索引，其余留在仓里直到搬完——否则新克隆跑 `npm run build` 产不出那个文件，发布物就缺件。
+- `prepack` / `prepare` 都挂 `npm run build`；CI 装依赖用 `--ignore-scripts` 后再显式 build，免得「构建失败」和「装依赖失败」混成同一个红。
+
 ## 计划会话命名（v0.19.0）
 
 绑定计划时顺手把会话标题改成计划名，侧栏不再停在宿主的「未命名」兜底（那是「没有 title 事件」的显示回退，不是本插件产生的）。
