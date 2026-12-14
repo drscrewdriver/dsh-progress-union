@@ -465,7 +465,7 @@
       "rcVersion": "0.26.39-rc.1",
       "type": "B",
       "published": {
-        "rc": false,
+        "rc": true,
         "release": false
       }
     },
