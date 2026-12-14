@@ -1,6 +1,9 @@
 /**
  * 0.18.0 R2 写板路径的结构契约：写一次板不 fetch、不为写板重扫计划；
  * 排障埋点 timing.lastApplyMs 只落存储记录，不进模型上下文。
+ *
+ * 0.24.0：applyChanges 随板域搬进 src/host/board.ts（仓根 index.js 只剩 re-export），
+ * 结构断言改为读真源文件；断言的边界仍是「applyChanges 体 → undoBatch 之前」。
  */
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -12,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-writepath-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
 
-const indexFile = fileURLToPath(new URL('../index.js', import.meta.url))
+const indexFile = fileURLToPath(new URL('../src/host/board.ts', import.meta.url))
 
 async function boot() {
   const harness = createHarness()
@@ -27,7 +30,7 @@ function applyChangesSource() {
   const src = fs.readFileSync(indexFile, 'utf8')
   const start = src.indexOf('async function applyChanges({')
   assert.ok(start > 0, 'applyChanges 必须存在')
-  const end = src.indexOf('// A2. /progress-goal', start)
+  const end = src.indexOf('* 0.18.0 R3（Phase 5）：按 batchId', start)
   assert.ok(end > start, 'applyChanges 的边界必须可定位')
   return src.slice(start, end)
 }

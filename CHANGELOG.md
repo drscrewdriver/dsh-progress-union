@@ -3,6 +3,20 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.24.0 (2026-12-15)
+
+**板域与 todo 镜像搬进 `src/host/`：写板引擎、撤销环、写板收据与 prune/tidy 计划各归其位，官方 todo 镜像另起一模块，`src/index.ts` 再减 906 行。**
+
+- `src/host/board.ts`（929 行）：`applyChanges` / `undoBatch` / `applyOneChange` 与板状态、写板收据、撤销环纯函数。写板入口全部依赖注入
+  （`createBoardOps({ states, now, ensureState, persist, publicSnapshot, notifyAnchor, … })`），`index.ts` 原调用点一字未改。
+- `src/host/todo.ts`（254 行）：`boardToTodos` / `hashTodos` / `todoItemsToBoardChanges` / `mirrorBudget` 等纯映射，加上
+  `writeTodoMirror` / `scheduleTodoMirror`；镜像去抖定时器表随模块走，不再挂在 `apply()` 闭包里。
+- prune/tidy 接线到板域：`planBoardPrune` / `planBoardTidy` / `pruneChangesOf` / `tidyChangesOf` 统一产出 changes，
+  HTTP 与 ops 面只保留回执整形（那是路由语义，不是板域）。
+- `src/index.ts` 8129 → 7223 行（−906）；两个新文件都是真类型，`src/host/` 内零 `@ts-nocheck`。
+- 行为零改动：586/586 用例绿，导出面 35 个与 `DEFAULT_CONFIG`/`Config` 键序与 0.23.0 逐项一致。
+- 唯一测试调整：`test/write-path.test.mjs` 的源码形态断言改读 `src/host/board.ts`（`applyChanges` 已搬家），断言意图不变。
+
 ## 0.23.0 (2026-12-15)
 
 **宿主半边搬进 `src/`：`index.js` → `src/index.ts`（从此是 tsc 产物），并拆出第一批宿主模块。仓根 `index.js` 进 `.gitignore` 并移出索引。**
