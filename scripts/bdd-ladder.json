@@ -393,7 +393,7 @@
       "rcVersion": "0.26.33-rc.1",
       "type": "B",
       "published": {
-        "rc": false,
+        "rc": true,
         "release": false
       }
     },
