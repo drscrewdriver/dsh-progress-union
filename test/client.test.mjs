@@ -428,7 +428,7 @@ test('rc.3：LLM 操作块只读 providers + POST /ops，不开新标签也不�
   assert.match(src, /fetch\(`\$\{API\}\/ops`, \{\n\s+method: 'POST'/, '动作统一走 POST /ops')
   assert.match(src, /const OPS_ACTIONS = \[\s*\['refine', 'opsRefine'\],\s*\['mutate', 'opsMutate'\],\s*\['ask', 'opsAsk'\],/, '恰好三个动作——v0.7.9 起「校验」不再上按钮')
   assert.equal(src.includes("['validate', 'opsValidate']"), false, '按钮位不得残留 validate')
-  const server = fs.readFileSync(path.join(REPO_ROOT, 'index.js'), 'utf8')
+  const server = fs.readFileSync(path.join(REPO_ROOT, 'host', 'ops.js'), 'utf8')
   assert.ok(server.includes("if (op === 'validate')"), '服务端 validate 路由必须保留（只是面板不再露出）')
   // 不新开顶级标签：只允许在 ProgressSidePanel 里渲染一次，且不能新增任何 tab/slot 注册
   const panelStart = src.indexOf('function ProgressSidePanel(props) {')
@@ -568,15 +568,16 @@ test('v0.9.2：观察块刷新窗文案 zh/en 成对且设置卡有输入位', (
 // 0.14.0：心跳两个叶必须同时有 schema 叶子、设置行、中英文案——漏一个设置页就改不了。
 test('0.14.0：心跳上限/步数无一漏（zh/en 成对 + 表单输入位 + schema 默认值）', () => {
   const src = clientSource.replace(/\r\n/g, '\n')
-  const index = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const index = fs.readFileSync(new URL('../host/config.js', import.meta.url), 'utf8')
+  const serverSrc = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
   for (const k of ['setHeartbeatMaxMs', 'setHeartbeatMaxMsHint', 'setHeartbeatSteps', 'setHeartbeatStepsHint']) {
     const hits = src.match(new RegExp(`\\n\\s+${k}: '[^']+',`, 'g')) || []
     assert.equal(hits.length, 2, `${k} 必须在 zh/en 各出现一次（实得 ${hits.length}）`)
   }
   assert.match(src, /numberInput\('observer', 'heartbeatMaxMs', 100000, 10000, 'ms'\)/, '心跳时间上限必须有输入位')
   assert.match(src, /numberInput\('observer', 'heartbeatSteps', 3, 1, '步'\)/, '心跳步数下限必须有输入位')
-  assert.match(index, /heartbeatMaxMs: z\.number\(\)[^\n]*default\(100000\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
-  assert.match(index, /heartbeatSteps: z\.number\(\)[^\n]*default\(3\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
+  assert.match(serverSrc, /heartbeatMaxMs: z\.number\(\)[^\n]*default\(100000\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
+  assert.match(serverSrc, /heartbeatSteps: z\.number\(\)[^\n]*default\(3\)/, 'schema 默认值必须是引擎默认，不能只写 UI')
   assert.match(index, /heartbeatMaxMs: 100 \* 1000,/, 'DEFAULT_CONFIG 必须与 schema 一致')
 })
 

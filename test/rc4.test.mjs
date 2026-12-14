@@ -125,7 +125,7 @@ test('R2：镜像未覆盖板时不 prune（缺席≠删除）', async () => {
 })
 
 test('R2：TODO_RECONCILE_SYSTEM 文本含两条硬规则', async () => {
-  const src = fs.readFileSync(new URL('../index.js', import.meta.url), 'utf8')
+  const src = fs.readFileSync(new URL('../host/ops-llm.js', import.meta.url), 'utf8')
   assert.match(src, /NEVER delete board items that the todo list does not mention/)
   assert.match(src, /missing items do NOT mean they were deleted/)
 })

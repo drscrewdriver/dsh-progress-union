@@ -3,6 +3,20 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 0.26.0 (2026-12-15)
+
+**TS 化收官：`src/index.ts` 只剩 Config schema 与 apply 装配（692 行），宿主全部行为搬进 15+ 个 `src/host/*` 域模块，全仓源码 <1000 行，`@ts-nocheck` 全仓清零。**
+
+- 0.26.0 一次性搬出三刀的成果：goal 状态机与续轮驱动（`goal` / `goal-round`）、命令（`commands`）、HTTP 路由（`routes`）、
+  侧边栏 ops（`ops` / `ops-llm`）、时间引擎（`time-engine`）、归档与诊断接线（`archive-wiring`）、观察注入面与回勾（`inject-face`）、
+  kickoff 提醒（`kickoff`）、锚点双平面（`anchor-view`）、工具/命令注册（`bindings`）、板传输流（`board-flow`）、
+  配置解包（`config`）、模块级纯函数（`runtime-pure`）。`src/index.ts` 6352 → 692 行；源码最大文件 `goal.ts` 954 行。
+- `@ts-nocheck` 全仓清零（host/client/index），`tsc --noEmit` 0 错误；`src/plan-title.d.ts` 为仓根 `plan-title.js` 补类型落点。
+- 行为零改动：586/586 用例绿，35 个导出与 `DEFAULT_CONFIG`/`Config` 与 0.25.0 逐项一致。
+- 测试两处真源重定向（断言语义不变）：`rc4.test.mjs` 读 `host/ops-llm.js`（TODO_RECONCILE_SYSTEM），`client.test.mjs` 读
+  `host/ops.js` 与 `host/config.js`（DEFAULT_CONFIG 断言改读新真源，schema 断言仍读 index.js）。
+- R11 达成：`src/**/*.ts` 全部 <1000 行；仓根产物（index.js 590 / host/*.js 最大 938 / anchor.js 44）均 <1000。
+
 ## 0.25.0 (2026-12-15)
 
 **plan 域与观察者投影搬进 `src/host/`：计划扫描/漂移/绑定/会话命名各自成域，观察者的档位与 refreshMs 投影独立成模块，`src/index.ts` 再减 871 行。**

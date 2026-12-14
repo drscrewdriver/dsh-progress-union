@@ -273,7 +273,7 @@ export function codedError(code: string, message: string, details?: unknown): Co
 // {ok:false, effectState:'failed', error:{code,message,details}}：模型读到 code 与候选
 // 才能一次改对；裸 throw 只会被宿主压成一句 tool call failed。
 // 附带 snapshot 摘要（revision/summary）——失败时也看得到板当前状态。
-export function boardFail(code: string, message: string, details: unknown, state?: Loose): CodedError {
+export function boardFail(code: string, message: string, details?: unknown, state?: Loose): CodedError {
   const error = codedError(code, message, details)
   if (state && Array.isArray(state.items)) {
     error.snapshot = { revision: state.revision, summary: summarize(state.items.map(itemView)) }
