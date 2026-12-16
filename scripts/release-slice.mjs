@@ -47,6 +47,8 @@ const pkgPath = join(ROOT, 'package.json');
 const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
 const PKG_NAME = pkg.name;
 const REGISTRY = pkg.publishConfig?.registry ?? 'https://registry.npmjs.org';
+/** 通道面工具（登记表 / 四查门禁 / dist-tag 同步）都在仓外的 _tools 下。 */
+const CHANNEL_TOOLS = join(ROOT, '..', '_tools');
 
 function die(message) {
   console.error(`\n[release-slice] ABORT: ${message}`);
@@ -92,6 +94,19 @@ function commit(message) {
   } finally {
     rmSync(file, { force: true });
   }
+}
+
+// ---------------------------------------------------------------- channel drill
+
+// `--dry-run --channel-only`：只演练通道面（sync-dist-tags --dry + channel-coverage --dry），
+// 不 bump 版本、不 build、不 publish、不写 dist-tag、不动 git。用来在真发之前取证"发布收尾会走到通道分支"。
+if (has('--channel-only')) {
+  if (!DRY) die('--channel-only 只是演练，必须配 --dry-run');
+  step(`channel hand (drill): ${PKG_NAME}`);
+  run('node', [join(CHANNEL_TOOLS, 'sync-dist-tags.mjs'), '--only', PKG_NAME, '--dry']);
+  run('node', [join(CHANNEL_TOOLS, 'channel-coverage.mjs'), '--only', PKG_NAME, '--dry']);
+  console.log(`\n[release-slice] channel drill done: ${PKG_NAME}（未 publish、未写 dist-tag、未动 git）`);
+  process.exit(0);
 }
 
 // ---------------------------------------------------------------- selection
@@ -246,7 +261,9 @@ function changelogLine(next, kind) {
       ? `- 预发布：BDD 镜像 \`${slice.mirror}\` 与本切片同 commit；正式版为同构建双发。`
       : `- ${slice.type} 切片：BDD 镜像 \`${slice.mirror}\` 对应 \`${slice.src}\`；本版无额外内容提交。`;
   const block = [header, '', bullet, ''];
-  const idx = lines.findIndex((l) => /^## /.test(l));
+  // 跳开 CHANGELOG 顶部的「发布通道」常驻表（机器生成，见 _tools/channel-coverage.mjs --write-table）：
+  // 新版本节必须落在最上面，否则会被插在通道表与历史版本之间。
+  const idx = lines.findIndex((l) => /^## /.test(l) && !/^## 发布通道（dist-tags）/.test(l));
   const at = idx < 0 ? lines.length : idx;
   lines.splice(at, 0, ...block);
   writeFileSync(file, lines.join('\n'), 'utf8');
@@ -394,6 +411,26 @@ ensureNotPublished(version);
 commitAndTag(version);
 publish('latest', { wait: !FAST });
 repairBuildArtifacts(`${version}`);
+
+// ---------------------------------------------------------------- channel hand
+
+// 方向 1（spec §4 R5）：本地发布路径必须自己把 dist-tag 通道收口。
+// 为什么本地要做：CI 的 `⑤ 幂等闸` 发现版本已存在时，`⑦ dist-tag 同步` 会被 `exists == 'false'`
+// 整段跳过（release.yml），于是本地发出来的版本永远没人同步 `dsh-*` 与通道面 —— 而 CI 日志是全绿的。
+// 失败即中止：通道没同步就是发布没完成，不许带着"看起来发布成功"的树收工。
+step(`channel hand: ${PKG_NAME}`);
+run('node', [join(CHANNEL_TOOLS, 'sync-dist-tags.mjs'), '--only', PKG_NAME, ...(DRY ? ['--dry'] : [])]);
+run('node', [join(CHANNEL_TOOLS, 'channel-coverage.mjs'), '--only', PKG_NAME, DRY ? '--dry' : '--write-table']);
+if (!DRY) {
+  // 通道表刚被机器重写，紧接着就用同一份事实过门禁：红则中止（不 push、不往下写 manifest）
+  run('node', [join(CHANNEL_TOOLS, 'channel-coverage.mjs'), '--only', PKG_NAME, '--check']);
+  if (capture('git', ['status', '--porcelain']).out !== '') {
+    run('git', ['add', '-A']);
+    commit(`chore(channels): refresh dist-tag table for ${version}`);
+  }
+} else {
+  console.log('[dry-run] channel hand 只读演练：不写 dist-tag、不重写 CHANGELOG 通道表');
+}
 
 // ---------------------------------------------------------------- write-back
 

@@ -3,6 +3,17 @@
 本项目的所有值得记录的变更都写在这里。版本号遵循语义化版本。
 
 
+## 发布通道（dist-tags）
+
+<!-- channel-table:begin 由 _tools/channel-coverage.mjs --write-table 生成，勿手改 -->
+| 通道 | 目标版本 | 状态 |
+|---|---|---|
+| latest | 0.26.47 | latest |
+| fixed | 0.26.47 | live |
+| nolatest | 0.26.2 | frozen |
+| rc | 0.26.47-rc.1 | live |
+<!-- channel-table:end -->
+
 ## 补发：0.19.0–0.26.0 的缺件包补救（`fixed` 通道）
 
 0.19.0 起的每个已发布版本都缺 `plan-title.js`（`index.js` 从 0.19.0 就 import 它，`files[]` 从未包含），
