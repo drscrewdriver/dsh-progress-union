@@ -40,6 +40,10 @@
 `ok/A-fixed`；`npm pack dsh-progress-union@0.26.47` 与本地产物 shasum 一致（`e9167672…`）。
 0.18.3 及更早不受影响（它不 import `plan-title.js`）。
 
+## 0.26.48-rc.1 (2026-12-18)
+
+- 预发布：bundle 列表磁贴图标改为 P2 里程碑旗（icon.svg + package.json `icon` 字段）；正式版为同构建双发。
+
 ## 0.26.47 (2026-12-15)
 
 **修复四个已发布版本共有的缺件包：`index.js` 从 0.19.0 起就 `import './plan-title.js'`，而 `files[]` 里从来没有它 —— 装上即整插件消失。**
