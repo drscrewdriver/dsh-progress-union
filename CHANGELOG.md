@@ -40,6 +40,14 @@
 `ok/A-fixed`；`npm pack dsh-progress-union@0.26.47` 与本地产物 shasum 一致（`e9167672…`）。
 0.18.3 及更早不受影响（它不 import `plan-title.js`）。
 
+## 0.26.48 (2026-12-18)
+
+**bundle 列表磁贴图标改为「P2 里程碑旗」：旗杆 + 三角旗 + 完成勾圆，固定色底板。**
+
+- 重写 `icon.svg`：底板 `#EEF3FF`（圆角方块 rx=14），图形 `#4F7CFF`（旗杆 `M21 12v40`、三角旗 `M21 14h23l-6.5 7.5L44 29H21z`、完成勾圆 cx43 cy45 r7）。
+- `package.json`：新增 `"icon": "icon.svg"`（`files[]` 已含 `icon.svg`）。宿主 bundle 列表按 package.json `icon` 字段经 `<img>` 渲染磁贴，故磁贴用固定色而非 currentColor/主题令牌。
+- 未改 `ProgressNavIcon`（右栏 guide / better-sidebar tab / 顶栏按钮共用字形）。
+
 ## 0.26.48-rc.1 (2026-12-18)
 
 - 预发布：bundle 列表磁贴图标改为 P2 里程碑旗（icon.svg + package.json `icon` 字段）；正式版为同构建双发。
