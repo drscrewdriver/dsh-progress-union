@@ -5,8 +5,8 @@
   "package": "dsh-progress-union",
   "baseVersion": "0.26.2",
   "from": "0.26.3",
-  "to": "0.26.47",
-  "totalSlices": 45,
+  "to": "0.26.49",
+  "totalSlices": 46,
   "versionFiles": [
     "package.json",
     "dsh.plugin.json",
@@ -564,9 +564,24 @@
         "rc": true,
         "release": true
       }
+    },
+    {
+      "index": 46,
+      "src": "src/host/connect-api.ts",
+      "mirror": "bdd/host/connect-api.feature",
+      "version": "0.26.49",
+      "rcVersion": "0.26.49-rc.1",
+      "type": "B",
+      "published": {
+        "rc": false,
+        "release": false
+      }
     }
   ],
   "versionMentions": [
     "CHANGELOG.md"
+  ],
+  "skippedVersions": [
+    "0.26.48"
   ]
 }
