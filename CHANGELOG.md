@@ -9,7 +9,7 @@
 | 通道 | 目标版本 | 状态 |
 |---|---|---|
 | latest | 0.26.49 | latest |
-| fixed | 0.26.49 | live |
+| fixed | 0.26.48 | live |
 | nolatest | 0.26.2 | frozen |
 | rc | 0.26.49-rc.1 | live |
 <!-- channel-table:end -->
