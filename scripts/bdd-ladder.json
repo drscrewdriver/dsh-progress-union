@@ -578,9 +578,7 @@
       }
     }
   ],
-  "versionMentions": [
-    "CHANGELOG.md"
-  ],
+  "versionMentions": [],
   "skippedVersions": [
     "0.26.48"
   ]
