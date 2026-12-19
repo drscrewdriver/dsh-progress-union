@@ -381,50 +381,56 @@ if (commands) {
 
 
 const agentDisposers = new Map()
+
+/** 插件提示词全是字面文本：用户数据里的 {{...}} 不许被宿主当模板变量解释（宿主默认插值）。 */
+function literalPrompt<T extends object>(definition: T): T & { interpolate: false } {
+  return { ...definition, interpolate: false }
+}
+
 function bindAgentContext(agent: any) {
   const sessionId = sessionOfAgent(agent)
   if (agentDisposers.has(sessionId)) return
   const dispose = agent.ctx.effect(
     () => {
-      const offPolicy = agent.ctx.systemPrompt.section({
+      const offPolicy = agent.ctx.systemPrompt.section(literalPrompt({
         name: 'progress-union-policy',
         order: 520,
         text: () => (isEnabled(sessionId) ? PROGRESS_POLICY : ''),
-      })
-      const offContext = agent.ctx.systemPrompt.context({
+      }))
+      const offContext = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-user-edits',
         order: 60,
         text: () => pendingContext(sessionId),
-      })
-      const offKickoff = agent.ctx.systemPrompt.context({
+      }))
+      const offKickoff = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-kickoff',
         order: 61,
         text: () => kickoffContext(sessionId),
-      })
+      }))
       // v0.6.0：重启恢复块——每进程每会话只注入一次（首个模型请求）。
-      const offResume = agent.ctx.systemPrompt.context({
+      const offResume = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-resume',
         order: 59,
         text: () => resumeContext(sessionId),
-      })
+      }))
       // 观察块：清单 + 官方 todo + 滞后催办（full）；lean 下只留清单 + 官方 todo
-      const offObserver = agent.ctx.systemPrompt.context({
+      const offObserver = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-observer',
         order: 62,
         text: () => observerContext(sessionId),
-      })
+      }))
       // 0.11.0 lean：滞后催办独立小块，档位翻转时只重发这一行，不动清单大块。
-      const offNudge = agent.ctx.systemPrompt.context({
+      const offNudge = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-nudge',
         order: 63,
         text: () => observerNudgeContext(sessionId),
-      })
+      }))
       //  goal 轮检查点——长回合出现完成信号时提示先收段总结。
-      const offGoalCheckpoint = agent.ctx.systemPrompt.context({
+      const offGoalCheckpoint = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-goal-checkpoint',
         order: 64,
         text: () => goalCheckpointContext(sessionId),
-      })
+      }))
       return () => {
         offPolicy()
         offContext()

@@ -89,7 +89,8 @@ function bindingsOf(overrides = {}) {
     archiveHeadCache,
     ...overrides,
     MAX_CHANGES: board.MAX_CHANGES,
-    PROGRESS_POLICY: 'POLICY_TEXT',
+    // 允许用 hostile 文本覆写策略正文（字面量透传用例需要）；默认仍是 POLICY_TEXT。
+    PROGRESS_POLICY: overrides.PROGRESS_POLICY ?? 'POLICY_TEXT',
   }
   const deps = new Proxy(base, {
     get(target, prop) {
@@ -183,4 +184,35 @@ test('卸载兜底：enabled 且归档头落后于 revision 的会话补一版 d
   unload.off()
   assert.deepEqual(captured, [['s1', 'dispose']], '只补写落后于归档头的 elidable 会话')
   assert.equal(archiveTimers.size, 0, '定时器全部清掉')
+})
+
+test('prompt 贡献全部声明为字面量：含 {{...}} 的用户文本逐字节透传（宿主不插值）', () => {
+  // 四类形态都要原样保留：报错原文（名字不符 ^[a-z][a-z0-9_]*$）、合法变量名、空引用、未闭合。
+  const hostile = "{{ position: 'relative', display: 'inline-flex' }} / {{model}} / {{}} / {{ unclosed"
+  const { ctx } = bindingsOf({
+    isEnabled: (sid) => sid === 's99',
+    PROGRESS_POLICY: hostile,
+    pendingContext: () => hostile,
+    kickoffContext: () => hostile,
+    resumeContext: () => hostile,
+    observerContext: () => hostile,
+    observerNudgeContext: () => hostile,
+    goalCheckpointContext: () => hostile,
+  })
+  const agent = makeAgent('s99')
+  ctx.handlers.get('agent/created')({ agent })
+  assert.equal(agent.sections.length, 7, '1 section + 6 context 数量不变')
+  assert.deepEqual(agent.sections.map((s) => s.definition.name), [
+    'progress-union-policy',
+    'progress-union-user-edits',
+    'progress-union-kickoff',
+    'progress-union-resume',
+    'progress-union-observer',
+    'progress-union-nudge',
+    'progress-union-goal-checkpoint',
+  ])
+  for (const { kind, definition } of agent.sections) {
+    assert.equal(definition.interpolate, false, definition.name + '（kind=' + kind + '）必须显式声明 interpolate:false')
+    assert.equal(definition.text(), hostile, definition.name + ' 的文本必须逐字节等于原文，不得转义/清洗')
+  }
 })
