@@ -8,10 +8,10 @@
 <!-- channel-table:begin 由 _tools/channel-coverage.mjs --write-table 生成，勿手改 -->
 | 通道 | 目标版本 | 状态 |
 |---|---|---|
-| latest | 0.26.49-rc.1 | latest |
-| fixed | 0.26.49-rc.1 | live |
+| latest | 0.26.49 | latest |
+| fixed | 0.26.49 | live |
 | nolatest | 0.26.2 | frozen |
-| rc | 0.26.49-rc.1-rc.1 | live |
+| rc | 0.26.49-rc.1 | live |
 <!-- channel-table:end -->
 
 ## 补发：0.19.0–0.26.0 的缺件包补救（`fixed` 通道）
@@ -54,9 +54,9 @@
 - `src/host/time-engine.ts`：`request/header` / `model/selection` 跟踪会话当前 provider（同一会话中途切模型也跟得上），`assistant/attempt` 的 finish error 落回合级记录；`turn/end` **最终**为 `error` 且同回合命中时 `blockGoal` 落 `blocked` + 原因（`connect API 异常（trae:RATE_LIMIT），已停止自动续轮；修复后可 /progress-goal resume`），`roundsStarted` 不再增长；成功/取消/被恢复的回合只清记录不 block，随后 `idle` 与看门狗也不再派发。显式 `/progress-goal resume` 仍可重新点火。
 - 识别只走会话事件，不依赖 `agent/request-error`（该 waterfall 会被 `dsh-session-guard` 短接）；`session/disposed` / `agent/disposed` 清理 provider 与失败记录两表。
 - 回归测试 `test/connect-api.test.mjs`（纯逻辑矩阵、attempt stream 提取、原因文案 ≤200 字）与 `test/goal-connect-api.test.mjs`（trae 429 / workbuddy-global 403 / 502 / 非 connect / 豁免码 / 失败后 completed / provider 中途切换 / turn 不匹配 / 缺尝试事件 fail-open / resume 重新点火）。
-- BDD 阶梯：新增切片 46（`src/host/connect-api.ts` → `bdd/host/connect-api.feature`，0.26.49），`0.26.49-rc.1` 记为在阶梯外发布；锚点门禁改为比较 src 集合（允许追加切片）并支持 `skippedVersions`。
+- BDD 阶梯：新增切片 46（`src/host/connect-api.ts` → `bdd/host/connect-api.feature`，0.26.49），`0.26.49` 记为在阶梯外发布；锚点门禁改为比较 src 集合（允许追加切片）并支持 `skippedVersions`。
 
-## 0.26.49-rc.1 (2026-12-18)
+## 0.26.49 (2026-12-18)
 
 **bundle 列表磁贴图标改为「P2 里程碑旗」：旗杆 + 三角旗 + 完成勾圆，固定色底板。**
 
@@ -64,7 +64,7 @@
 - `package.json`：新增 `"icon": "icon.svg"`（`files[]` 已含 `icon.svg`）。宿主 bundle 列表按 package.json `icon` 字段经 `<img>` 渲染磁贴，故磁贴用固定色而非 currentColor/主题令牌。
 - 未改 `ProgressNavIcon`（右栏 guide / better-sidebar tab / 顶栏按钮共用字形）。
 
-## 0.26.49-rc.1-rc.1 (2026-12-18)
+## 0.26.49-rc.1 (2026-12-18)
 
 - 预发布：bundle 列表磁贴图标改为 P2 里程碑旗（icon.svg + package.json `icon` 字段）；正式版为同构建双发。
 
