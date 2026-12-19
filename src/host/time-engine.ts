@@ -29,6 +29,13 @@ import { textOf } from './observer.js'
 import { sessionCwd } from './plan-parse.js'
 import { GOAL_SOURCE_KIND } from './goal.js'
 import { todoMirrorOf, hashTodos } from './todo.js'
+import {
+  connectApiBlockReason,
+  extractAttemptFailure,
+  isConnectApiAnomaly,
+  isConnectProvider,
+  normalizeProvider,
+} from './connect-api.js'
 
 /** sessionId → 时间引擎派生态（与 index.ts 共享同一 Map 实例）。 */
 export interface TimeEngineDeps {
@@ -111,6 +118,11 @@ export function createTimeEngine(deps: TimeEngineDeps): TimeEngine {
   // 本模块私有的完成列表（原 index.ts 的 let doneList）。
   let doneList: any[] = []
 
+// connect（trae / workbuddy）API 异常：会话当前 provider 与回合级失败记录（本模块私有）。
+// 口径见 src/host/connect-api.ts；两表都在 turn/end 与销毁事件里清理。
+const providerBySession = new Map<string, string>()
+const connectFailureBySession = new Map<string, { turn?: number; provider: string; code: string }>()
+
 // ==========================================================================
 // C. 时间引擎（widget fork；派生态与 board states 按 sessionId 并联）
 // ==========================================================================
@@ -185,6 +197,52 @@ function enforceCapacity(skipSid: any) {
     }
   }
   if (victim) taskMap.delete(victim)
+}
+
+/** connect provider 跟踪：`request/header` / `model/selection` 每次请求更新（支持中途切模型）。 */
+function noteConnectProvider(sid: any, provider: any) {
+  const p = normalizeProvider(provider)
+  if (p) providerBySession.set(String(sid), p)
+}
+
+/** `assistant/attempt` 的 finish error → 回合级 connect 异常记录（覆盖写）。 */
+function noteConnectAttempt(sid: any, data: any) {
+  const key = String(sid)
+  const provider = providerBySession.get(key) || ''
+  if (!isConnectProvider(provider)) return
+  const failure = extractAttemptFailure(data && data.stream)
+  if (!failure || !isConnectApiAnomaly(provider, failure)) return
+  const rec: { turn?: number; provider: string; code: string } = { provider, code: failure.code || 'UNKNOWN' }
+  const turn = Number(data && data.turn)
+  if (Number.isSafeInteger(turn) && turn >= 0) rec.turn = turn
+  connectFailureBySession.set(key, rec)
+}
+
+/**
+ * `turn/end`：只有回合**最终**因 connect 异常失败才落 blocked + 原因。
+ * 失败尝试可能被上下文压缩/宿主重试恢复（回合以 completed 收尾）——那种收尾只清记录。
+ */
+function handleConnectTurnEnd(sid: any, data: any) {
+  const key = String(sid)
+  const rec = connectFailureBySession.get(key)
+  const reason = data && data.reason
+  const kind = reason && reason.kind
+  if (kind !== 'error') {
+    if (rec) connectFailureBySession.delete(key)
+    return
+  }
+  if (!rec) return
+  const turn = Number(data && data.turn)
+  // turn 缺失（旧宿主）时按「最近一条」处理；有 turn 时必须同回合。
+  const matches = !Number.isSafeInteger(turn) || rec.turn === undefined || rec.turn === turn
+  connectFailureBySession.delete(key)
+  if (!matches) return
+  try {
+    blockGoal(key, connectApiBlockReason(rec.provider, { code: rec.code }))
+  } catch (_err) {}
+  try {
+    ctx.logger?.info?.(`[progress-union] connect API anomaly ${rec.provider}:${rec.code} — goal blocked on ${key}`)
+  } catch (_err) {}
 }
 
 /**
@@ -465,6 +523,14 @@ try {
   disposers.push(ctx.on('agent/disposed', ({ agent }: any) => {
     const ds = driveStatePeekOf(agent)
     if (ds) ds.stopping = true
+    // connect 识别状态随代理销毁清理，防跨会话串味/内存增长。
+    try {
+      const asid = String((agent && agent.session && agent.session.id) || (agent && agent.id) || '')
+      if (asid) {
+        providerBySession.delete(asid)
+        connectFailureBySession.delete(asid)
+      }
+    } catch (_err) {}
   }))
 } catch (_err) {}
 
@@ -473,6 +539,8 @@ try {
     // v0.6.0：会话销毁兜底——同步写一版 reason:'dispose'（覆盖 DSH 正常退出）。
     const sid = String((session && session.id) || (session && session.session && session.session.id) || '')
     if (!sid) return
+    providerBySession.delete(sid)
+    connectFailureBySession.delete(sid)
     const timer = archiveTimers.get(sid)
     if (timer) {
       clearTimeout(timer)
@@ -524,6 +592,24 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'assistant/message') {
       recordOutput(sid, event.data)
+      return
+    }
+    // connect（trae / workbuddy）API 异常：只从会话事件识别（不依赖 agent/request-error，
+    // 那个 waterfall 会被 dsh-session-guard 短接）。provider 取每次请求的实际值。
+    if (type === 'request/header') {
+      const d = event.data || {}
+      const hd = d.header && typeof d.header === 'object' ? d.header : undefined
+      const cfgd = (hd && hd.config) || d.config
+      noteConnectProvider(sid, cfgd && cfgd.provider)
+      return
+    }
+    if (type === 'model/selection') {
+      const d = event.data || {}
+      noteConnectProvider(sid, d.provider)
+      return
+    }
+    if (type === 'assistant/attempt') {
+      noteConnectAttempt(sid, event.data)
       return
     }
     // v0.7.0 R2：工具结果是下载真值的唯一来源（宿主在 tool/result 里带完整输出，
@@ -604,6 +690,8 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'turn/start') {
       reconcileCallsThisTurn.set(sid, 0)
+      // 新回合不继承上一回合的 connect 失败记录（防误判/内存增长）。
+      connectFailureBySession.delete(sid)
       // 0.12.0 R3：新回合从 0 计工具调用（上一回合的值留在 lastTurnCalls）。
       obsOf(sid).turnCalls = 0
       obsOf(sid).turnSteps = 0
@@ -675,6 +763,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
       return
     }
     if (type === 'turn/end') {
+      handleConnectTurnEnd(sid, event.data)
       // 0.12.0 R2/R3：收尾事实（未完成项 / doing 标题 / 本回合调用数）留给下一次
       // 模型请求做一次可见核对——宿主有 turn 阻断缝，本插件故意不用；注入是唯一不越权的面。
       try {
