@@ -9,10 +9,16 @@
 | 通道 | 目标版本 | 状态 |
 |---|---|---|
 | latest | 0.26.49 | latest |
-| fixed | 0.26.48 | live |
+| fixed | 0.26.49 | live |
 | nolatest | 0.26.2 | frozen |
 | rc | 0.26.49-rc.1 | live |
 <!-- channel-table:end -->
+
+## Unreleased
+
+### Fixed
+
+- **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
 ## 0.26.49 (2026-12-19)
 
