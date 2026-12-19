@@ -40,6 +40,22 @@
 `ok/A-fixed`；`npm pack dsh-progress-union@0.26.47` 与本地产物 shasum 一致（`e9167672…`）。
 0.18.3 及更早不受影响（它不 import `plan-title.js`）。
 
+## [Unreleased]
+
+**修复：板项标题等用户文本里的 `{{...}}` 被宿主当成提示词变量，让每轮装配抛 `malformed prompt variable reference`、回合直接中断。**
+
+- `src/host/bindings.ts`：新增注册壳 `literalPrompt()`，插件注册的 1 个 section（`progress-union-policy`）与 6 个 context（user-edits / kickoff / resume / observer / nudge / goal-checkpoint）全部显式声明 `interpolate: false`；宿主按字面文本渲染，不再扫描 `{{variable}}`。
+- 原文逐字节到达模型：不删字、不转义、不插不可见字符；`{{ position: 'relative', display: 'inline-flex' }}`、`{{model}}`、`{{}}`、未闭合 `{{` 均原样保留。
+- 回归测试 `test/bindings.test.mjs`：七处定义 `interpolate === false`，且 `text()` 与含敌意载荷的原文严格相等（宿主 `renderContextSections` 另做真机冒烟：带标志原样返回、不带标志复现原异常）。
+
+**修复：connect（`trae` / `workbuddy` 家族）API 异常时，`/progress-goal` 自动续轮不再越烧越多轮。**
+
+- 新增 `src/host/connect-api.ts`（零依赖纯逻辑）：`isConnectProvider` / `isConnectApiAnomaly` / `extractAttemptFailure` / `connectApiBlockReason`；口径 = provider 家族前缀 + 结构化 `failure.code`（`ABORTED` / `CONTEXT_WINDOW_EXCEEDED` / `IMAGE_OFFLOAD_REQUIRED` 之外的失败码都算异常），不读上游易变文案。
+- `src/host/time-engine.ts`：`request/header` / `model/selection` 跟踪会话当前 provider（同一会话中途切模型也跟得上），`assistant/attempt` 的 finish error 落回合级记录；`turn/end` **最终**为 `error` 且同回合命中时 `blockGoal` 落 `blocked` + 原因（`connect API 异常（trae:RATE_LIMIT），已停止自动续轮；修复后可 /progress-goal resume`），`roundsStarted` 不再增长；成功/取消/被恢复的回合只清记录不 block，随后 `idle` 与看门狗也不再派发。显式 `/progress-goal resume` 仍可重新点火。
+- 识别只走会话事件，不依赖 `agent/request-error`（该 waterfall 会被 `dsh-session-guard` 短接）；`session/disposed` / `agent/disposed` 清理 provider 与失败记录两表。
+- 回归测试 `test/connect-api.test.mjs`（纯逻辑矩阵、attempt stream 提取、原因文案 ≤200 字）与 `test/goal-connect-api.test.mjs`（trae 429 / workbuddy-global 403 / 502 / 非 connect / 豁免码 / 失败后 completed / provider 中途切换 / turn 不匹配 / 缺尝试事件 fail-open / resume 重新点火）。
+- BDD 阶梯：新增切片 46（`src/host/connect-api.ts` → `bdd/host/connect-api.feature`，0.26.49），`0.26.48` 记为在阶梯外发布；锚点门禁改为比较 src 集合（允许追加切片）并支持 `skippedVersions`。
+
 ## 0.26.48 (2026-12-18)
 
 **bundle 列表磁贴图标改为「P2 里程碑旗」：旗杆 + 三角旗 + 完成勾圆，固定色底板。**
