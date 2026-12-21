@@ -20,6 +20,18 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.50 (2026-12-22)
+
+**正式版封顶：4 个 rc（rc.1–rc.4）逻辑细分后收口。**
+
+### 本轮内容
+- **progress-goal 默认预算收到 25 轮，并新增可热调上限 `goalMaxRounds`**：volatile 配置叶子（整数 1–100，默认 25，设置页有数字输入，`DEFAULT_CONFIG` / `Config` / 面板 fallback 三处默认同步）。它同时是新目标默认预算与 `/progress-goal budget` / 旧状态归一化的当前上限：调低立即压低已有目标（`roundsStarted` 已超上限时下一次驱动落 `blocked`，理由含「达到预算上限 N 轮」，不重置轮数）；调高只影响新目标与后续 `budget`，旧目标保持原值、需手动 `budget` 加回；非法值回落 25、运行期 >100 截到 100。
+- **goal 轮快照去重**：`<progress-board-snapshot>` 去掉逐轮递增的 `[陈旧 N 轮]` / `最早 N 轮未动`，改为稳定 `[陈旧]`；板面与上轮逐字相同时本轮清单只发一行 `同第 K 轮` 指针，快照变化立即完整、未变每 5 轮重锚、goalId 变化/重启首轮完整；Objective、Round、开轮先清段、段预算、推进/收尾规则每轮保留。**S 快照离线估算**（2026-12-21 21:08 会话样本）：81 轮 goal 消息中快照字符 420,607 → 约 136,000（约 -57%；完整 28 次、紧凑 53 次），非真机 token 计数。
+- **lean 观察块结构门 + 催办内联**：`id:status` 排序指纹变化（新增/删除/status 翻转）立即重渲染；rev 变但只改 percent/current/next/note/标题时走 `emitSalience` + `refreshMs×3` 天花板，窗口内复用旧文本。删除独立 `progress-union-nudge` context（注册 7→6），lean 且滞后时在观察块（重）渲染时把 `<progress-nudge>` 行并入同一块；lean 标签去掉 `synced`，`full` 输出/行为不变。**S 快照离线估算**：187 条带 observer 快照按结构指纹 + 300s 天花板回放，保留 33/187 条、93,197 字符（-83%，乐观上限）；118 次 rev 变化中 87 次只改同状态文本、15 次行未变。
+
+### 兼容性
+回 latest 与 Latest 徽标；`fixed` 通道随 latest 前进到 0.26.50，`rc` 通道保留 0.26.50-rc.4。
+
 ## 0.26.50-rc.4 (2026-12-22)
 
 **RC 4/4 — 文档与 BDD 镜像收口。**
