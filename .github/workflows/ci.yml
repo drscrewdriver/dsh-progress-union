@@ -21,8 +21,11 @@ jobs:
       # 0.20.0 起有构建（tsc 生成仓根产物），但仓内仍不存 lockfile：单包、依赖极少。
       # --ignore-scripts 是必须的：否则 prepare 会在装依赖阶段就 build，
       # 而「构建失败」与「装依赖失败」会混成同一个红，看不出是哪一步。
+      # --legacy-peer-deps：typescript-eslint 8.x 的 peer 上界 <6.1.0，而编译用 typescript 7
+      # （lint 解析器经 lint.mjs 的 resolve 钩子走 typescript-6 别名）—— 双版本共存是刻意设计，
+      # 严格 peer 解析会 ERESOLVE。
       - name: 安装依赖
-        run: npm install --no-audit --no-fund --ignore-scripts
+        run: npm install --no-audit --no-fund --ignore-scripts --legacy-peer-deps
 
       # 门禁顺序：类型检查 → 构建（产生产物）→ 语法门（检查产物）→ 测试。
       # 产物不入 git，所以不 build 就跑 node --check 会直接 ENOENT。
