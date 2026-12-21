@@ -65,6 +65,7 @@ test('Config：assistant / observer 的每个叶子都带 volatile（否则设�
     'goalCheckpointMode',
     'goalCheckpointHistoryGate',
     'goalAutoSteps',
+    'goalMaxRounds',
     'segmentSteps',
     'staleMs',
     'idleEndMs',
@@ -97,6 +98,35 @@ test('Config：外层对象不得自己标 volatile（嵌套 volatile 会被宿�
     assert.ok(node, `缺少 ${key} 节点`)
     assert.equal((node.meta || {}).volatile, undefined, `${key} 这层不能标 volatile`)
   }
+})
+
+test('goalMaxRounds：volatile 叶子、默认 25、范围 1..100、表单与 zh/en 文案', () => {
+  const leaves = volatileLeaves(Config)
+  assert.equal(leaves['goalMaxRounds'], true, 'goalMaxRounds 必须是叶子级 .volatile()')
+  const node = (Config.dict || Config.inner || {}).goalMaxRounds
+  assert.ok(node, 'Config 必须有 goalMaxRounds 字段')
+  assert.equal(node.meta.default, 25)
+  assert.equal(node.meta.min, 1)
+  assert.equal(node.meta.max, 100)
+  const read = (input) => {
+    const ref = Config(input).goalMaxRounds
+    return ref && typeof ref.get === 'function' ? ref.get() : ref
+  }
+  assert.equal(read({}), 25)
+  assert.equal(read({ goalMaxRounds: 1 }), 1)
+  assert.equal(read({ goalMaxRounds: 100 }), 100)
+  assert.throws(() => Config({ goalMaxRounds: 0 }), '0 必须被 schema 拒绝')
+  assert.throws(() => Config({ goalMaxRounds: 101 }), '101 必须被 schema 拒绝')
+
+  const src = clientSource.replace(/\r\n/g, '\n')
+  assert.ok(src.includes("topNumberInput('goalMaxRounds', 25, 1, '轮')"), '设置页必须有 goalMaxRounds 数字输入')
+  assert.match(src, /\['staleMs',[^\]]*'goalMaxRounds'[^\]]*\]\.some\(\(k\) => scalarDirty\(k\)\)/, 'goalMaxRounds 必须计入 hasDirty')
+  const titles = [...src.matchAll(/setGoalMaxRounds:\s*'([^']*)'/g)].map((m) => m[1])
+  const hints = [...src.matchAll(/setGoalMaxRoundsHint:\s*'([^']*)'/g)].map((m) => m[1])
+  assert.equal(titles.length, 2, 'setGoalMaxRounds 必须 zh/en 各一份')
+  assert.equal(hints.length, 2, 'setGoalMaxRoundsHint 必须 zh/en 各一份')
+  assert.ok(titles.every((v) => v.trim().length > 0))
+  assert.ok(hints.every((v) => /1–100/.test(v)), '两份提示都要写明范围 1–100')
 })
 
 test('客户端：设置卡双座位（settings.section + plugins.bundle.config）且走 configForms 句柄', () => {
@@ -135,6 +165,7 @@ test('设置卡：v0.7.0 四组开关真的有表单入口（不能只存 schema
     // goal 轮检查点三键：只有 schema 没有表单 = 用户永远改不到。
     "topNumberInput('goalCheckpointSteps'",
     "topNumberInput('goalAutoSteps'",
+    "topNumberInput('goalMaxRounds', 25, 1, '轮')",
     "topNumberInput('segmentSteps'",
     "commit('goalCheckpointMode', v)",
     "commit('goalCheckpointHistoryGate', v)",
@@ -181,6 +212,8 @@ test('设置卡：每条写路径必须是 Config 里的 volatile 叶子', () =>
   // 不补上就等于开了个绕过本闸的后门（新写点必须同样落在 volatile 叶子上）。
   for (const m of src.matchAll(/path:\s*\['(\w+)',\s*'(\w+)'\]/g)) paths.add(`${m[1]}.${m[2]}`)
   for (const m of src.matchAll(/void commit\('(\w+)'/g)) paths.add(m[1])
+  // 顶层数字输入按变量 key 走 commit(key,next)，字面量扫描补上，避免绕过 volatile 叶子闸。
+  for (const m of src.matchAll(/topNumberInput\('(\w+)'/g)) paths.add(m[1])
   assert.ok(paths.size >= 27, `扫到的写路径只有 ${paths.size} 条，正则可能失效`)
   for (const p of [...paths].sort()) {
     assert.ok(p in leaves, `设置卡要写 ${p}，但 Config 里没这个键`)

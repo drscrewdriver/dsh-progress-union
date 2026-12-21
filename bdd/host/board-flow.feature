@@ -2,7 +2,7 @@
 # @bdd-anchor: BoardFlowDeps
 # @bdd-anchor: BoardFlow
 # @bdd-anchor: createBoardFlow
-# @bdd-hash: f962faf84dc6
+# @bdd-hash: 808815dcf432
 
 Feature: host/board-flow
   作为本仓维护者

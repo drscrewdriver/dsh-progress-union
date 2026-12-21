@@ -28,7 +28,7 @@ import {
   ensureItemKeys,
   mergeArchiveIntoState,
   sessionKey,
-  GOAL_DEFAULT_MAX_ROUNDS,
+  resolveGoalMaxRounds,
   type Loose,
 } from './board.js'
 import { createTodoMirror, todoMirrorOf, mirrorComplete, todoItemsToBoardChanges } from './todo.js'
@@ -234,7 +234,9 @@ function ensureState(sessionId: any) {
   else {
     const g = state.goal
     if (!GOAL_PHASES.has(g.phase)) g.phase = 'idle'
-    if (!Number.isSafeInteger(g.maxRounds) || g.maxRounds < 1) g.maxRounds = GOAL_DEFAULT_MAX_ROUNDS
+    const cap = resolveGoalMaxRounds(cfg.goalMaxRounds)
+    if (!Number.isSafeInteger(g.maxRounds) || g.maxRounds < 1) g.maxRounds = cap
+    else if (g.maxRounds > cap) g.maxRounds = cap
     if (!Number.isSafeInteger(g.roundsStarted) || g.roundsStarted < 0) g.roundsStarted = 0
     if (!Number.isSafeInteger(g.blockedStreak) || g.blockedStreak < 0) g.blockedStreak = 0
     if (g.activation !== 'armed' && g.activation !== 'disarmed') g.activation = 'disarmed'

@@ -49,8 +49,15 @@ export const MAX_GROUP = 80
 export const STATUSES = new Set<string>(BOARD_STATUSES)
 /** 0.18.0 R3：整理撤销环的批次数上限。再多就记不住「这一批到底改了什么」，撤销容易撤错。 */
 export const TIDY_LOG_MAX = 10
-/** goal 轮数预算默认值（emptyGoal / ensureState 共用）。 */
-export const GOAL_DEFAULT_MAX_ROUNDS = 256
+/** goal 轮数预算默认值（emptyGoal / 新目标共用）与配置允许的上限。 */
+export const GOAL_DEFAULT_MAX_ROUNDS = 25
+export const GOAL_MAX_ROUNDS_LIMIT = 100
+
+/** 统一解析单目标轮次预算上限：非整数/小于 1 回落到默认 25，大于 100 截到 100。 */
+export function resolveGoalMaxRounds(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return GOAL_DEFAULT_MAX_ROUNDS
+  return Math.min(value, GOAL_MAX_ROUNDS_LIMIT)
+}
 
 export function sessionKey(sessionId: string): string {
   return Buffer.from(sessionId, 'utf8').toString('base64url')

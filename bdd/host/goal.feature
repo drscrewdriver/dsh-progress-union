@@ -5,7 +5,7 @@
 # @bdd-anchor: GOAL_BLOCK_STREAK
 # @bdd-anchor: GOAL_KICK_DELAY_MS
 # @bdd-anchor: GoalDeps
-# @bdd-hash: 16b892a9efb2
+# @bdd-hash: 2714e56ecda6
 
 Feature: host/goal
   作为本仓维护者

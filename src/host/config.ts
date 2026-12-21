@@ -64,6 +64,9 @@ export const DEFAULT_CONFIG = {
   },
   // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
   goalAuto: 'suggest', // off | suggest | arm
+  // Per-goal round budget default and cap (1..100, hot-reloaded). Lowering the cap
+  // immediately clamps existing goals; raising it affects new goals and later /budget.
+  goalMaxRounds: 25,
   // 0.18.3 W0：用户插话让路（yield，默认）/ 显式停下（block）；G-INV 兜底周期（0=关）。
   goalPreempt: 'yield', // yield | block（旧值 'pause' 运行期按 block 处理）
   goalWatchdogMs: 60_000,
@@ -288,8 +291,8 @@ export function buildConfig(config: Record<string, any> | undefined, settings: a
       everyMs: everyRaw === undefined ? base.everyMs : Math.max(0, Number(everyRaw) || 0),
     }
   }
-  // 0.13.0：停滞阈值逐叶子解包（设置页改完立即生效）。
-  for (const key of ['staleMs', 'idleEndMs', 'fileStaleMs']) {
+  // 0.13.0：停滞阈值逐叶子解包（设置页改完立即生效）；goalMaxRounds 同样热生效。
+  for (const key of ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalMaxRounds']) {
     const raw = config && typeof config === 'object' ? config[key] : undefined
     Object.defineProperty(cfg, key, {
       get: () => readVolatile(raw, (DEFAULT_CONFIG as any)[key]),

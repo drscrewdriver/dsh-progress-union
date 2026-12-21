@@ -22,7 +22,7 @@
  * 0.26.0 收口时换真类型。
  */
 
-import { emptyGoal, summarize, itemView, boardFail, type Loose } from './board.js'
+import { emptyGoal, summarize, itemView, boardFail, resolveGoalMaxRounds, type Loose } from './board.js'
 import { isObject, text, finiteNumber } from './util.js'
 import { taskMatchesItem } from './plan-parse.js'
 import { createGoalRoundText } from './goal-round.js'
@@ -248,6 +248,7 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
     state.goal = {
       ...emptyGoal(),
       objective: clean,
+      maxRounds: resolveGoalMaxRounds(cfg.goalMaxRounds),
       phase: 'active',
       activation: 'armed',
     }
@@ -281,7 +282,7 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
     if (state.goal.phase === 'idle') throw new Error('没有目标可设置预算')
     const n = finiteNumber(value)
     if (n === undefined || !Number.isSafeInteger(n) || n < 1) throw new Error('预算必须是 ≥1 的整数')
-    state.goal.maxRounds = Math.min(n, 100000)
+    state.goal.maxRounds = Math.min(n, resolveGoalMaxRounds(cfg.goalMaxRounds))
     await saveGoal(sessionId)
     return goalView(sessionId)
   }

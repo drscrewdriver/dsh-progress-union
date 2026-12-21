@@ -284,7 +284,7 @@ export function ProgressUnionSettings(props) {
     })
 
   const hasDirty = ['assistant', 'observer', 'todo', 'download', 'toolGloss', 'ops'].some((g) => dirtyKeys(g).length > 0) || scalarDirty('todoSync') || scalarDirty('notifyMajorChanges') ||
-    ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'goalAutoSteps', 'segmentSteps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
+    ['staleMs', 'idleEndMs', 'fileStaleMs', 'goalCheckpointSteps', 'goalAutoSteps', 'goalMaxRounds', 'segmentSteps', 'goalCheckpointMode', 'goalCheckpointHistoryGate'].some((k) => scalarDirty(k))
   const mode = readField('assistant', 'mode', '')
 
   // ── 监控/审查 LLM 的 provider/model（R6）────────────────────────────────
@@ -473,6 +473,7 @@ export function ProgressUnionSettings(props) {
           onChange: (v) => { setDraft((prev) => ({ ...prev, goalCheckpointHistoryGate: v })); void commit('goalCheckpointHistoryGate', v) },
         })),
       h(SettingsRow, { label: t('setGoalAutoSteps'), hint: t('setGoalAutoStepsHint') }, topNumberInput('goalAutoSteps', 40, 1, '步')),
+      h(SettingsRow, { label: t('setGoalMaxRounds'), hint: t('setGoalMaxRoundsHint') }, topNumberInput('goalMaxRounds', 25, 1, '轮')),
       h(SettingsRow, { label: t('setSegmentSteps'), hint: t('setSegmentStepsHint') }, topNumberInput('segmentSteps', 30, 1, '步')),
     ),
     h(

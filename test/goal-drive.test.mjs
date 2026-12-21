@@ -87,7 +87,7 @@ test('建目标即点火：立刻派发第 1 轮并落盘 roundsStarted=1', asyn
   assert.equal(typeof message.source.goalId, 'string')
   assert.match(message.content[0].text, /<progress_goal_round>/)
   assert.match(message.content[0].text, /Objective: "把活干完"/)
-  assert.match(message.content[0].text, /Round: 1\/256/)
+  assert.match(message.content[0].text, /Round: 1\/25/)
   assert.match(message.content[0].text, /progress_goal_report/)
 
   const snap = await snapshotOf(h)

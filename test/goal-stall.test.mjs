@@ -37,7 +37,7 @@ function stalledGoal(overrides = {}) {
     id: 'goal_stall_fixture',
     objective: '完成计划',
     phase: 'active',
-    maxRounds: 256,
+    maxRounds: 25,
     roundsStarted: 1,
     blockedStreak: 0,
     blockedReason: null,

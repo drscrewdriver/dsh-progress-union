@@ -12,6 +12,9 @@ import test from 'node:test'
 
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-goal-test-'))
 const { SESSION, createHarness, jsonReq, callRoute } = await import('./harness.mjs')
+const { buildConfig, DEFAULT_CONFIG } = await import('../host/config.js')
+const { resolveGoalMaxRounds, GOAL_DEFAULT_MAX_ROUNDS, GOAL_MAX_ROUNDS_LIMIT } = await import('../host/board.js')
+const RECORD_KEY = Buffer.from(SESSION, 'utf8').toString('base64url')
 
 async function booted(config = {}) {
   const harness = createHarness({ config })
@@ -39,7 +42,7 @@ test('create/status/budget/pause/resume/clear 全命令链', async () => {
   assert.equal(r.kind, 'success')
   assert.match(r.text, /Status: active/)
   // v0.5.3：建目标即点火派发第 1 轮，轮次计数立刻为 1（旧版要等下一次回合收尾才动）。
-  assert.match(r.text, /Rounds: 1\/256/)
+  assert.match(r.text, /Rounds: 1\/25/)
 
   r = await cmd(h, 'budget 3')
   assert.match(r.text, /Rounds: 1\/3/)
@@ -56,6 +59,171 @@ test('create/status/budget/pause/resume/clear 全命令链', async () => {
   assert.equal(r.text, '目标已清除。')
   r = await cmd(h, 'status')
   assert.match(r.text, /没有目标/)
+})
+
+test('预算默认 25：budget 被默认上限截断，非法值返回 error', async () => {
+  assert.equal(DEFAULT_CONFIG.goalMaxRounds, 25)
+  assert.equal(buildConfig(undefined, undefined).cfg.goalMaxRounds, 25)
+  const h = await booted()
+  let r = await cmd(h, '目标预算默认')
+  assert.match(r.text, /Rounds: 1\/25/)
+  for (const [arg, want] of [['26', 25], ['100', 25], ['25', 25], ['3', 3]]) {
+    r = await cmd(h, `budget ${arg}`)
+    assert.equal(r.kind, 'success')
+    assert.match(r.text, new RegExp(`Rounds: 1/${want}`))
+  }
+  for (const bad of ['0', '1.5', 'abc']) {
+    r = await cmd(h, `budget ${bad}`)
+    assert.equal(r.kind, 'error', `budget ${bad} 必须被拒绝`)
+    assert.match(r.text, /预算必须是 ≥1 的整数/)
+  }
+})
+
+test('goalMaxRounds 可调：50/8/100 决定新目标预算与 budget 上限', async () => {
+  for (const item of [
+    { cap: 50, budgets: [['100', 50], ['3', 3]] },
+    { cap: 8, budgets: [['26', 8]] },
+    { cap: 100, budgets: [['101', 100], ['100000', 100]] },
+  ]) {
+    const h = await booted({ goalMaxRounds: item.cap })
+    let r = await cmd(h, `目标上限${item.cap}`)
+    assert.match(r.text, new RegExp(`Rounds: 1/${item.cap}`), `新目标应默认取当前上限 ${item.cap}`)
+    for (const [arg, want] of item.budgets) {
+      r = await cmd(h, `budget ${arg}`)
+      assert.equal(r.kind, 'success')
+      assert.match(r.text, new RegExp(`Rounds: 1/${want}`))
+    }
+  }
+})
+
+test('resolveGoalMaxRounds：非法回落 25，超过 100 截到 100', () => {
+  assert.equal(GOAL_DEFAULT_MAX_ROUNDS, 25)
+  assert.equal(GOAL_MAX_ROUNDS_LIMIT, 100)
+  for (const bad of [undefined, null, '50', 0, -1, 1.5, NaN, Infinity]) {
+    assert.equal(resolveGoalMaxRounds(bad), 25, `非法上限 ${String(bad)} 应回落 25`)
+  }
+  assert.equal(resolveGoalMaxRounds(1), 1)
+  assert.equal(resolveGoalMaxRounds(50), 50)
+  assert.equal(resolveGoalMaxRounds(100), 100)
+  assert.equal(resolveGoalMaxRounds(101), 100, '绕过 schema 的 101 必须在运行期截到 100')
+})
+
+function seededRecords(goalOverrides = {}) {
+  return {
+    [RECORD_KEY]: {
+      version: 1,
+      sessionId: SESSION,
+      revision: 3,
+      userRevision: 0,
+      agentSeenRevision: 3,
+      enabled: true,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      items: [],
+      userChanges: [],
+      todoMirror: null,
+      planSlug: '',
+      goal: {
+        id: 'goal_budget_fixture',
+        objective: '验证预算上限',
+        phase: 'active',
+        maxRounds: 256,
+        roundsStarted: 0,
+        blockedStreak: 0,
+        blockedReason: null,
+        activation: 'armed',
+        currentRound: 0,
+        pausedReason: '',
+        pausedAt: 0,
+        preemptIgnored: 0,
+        lastIgnoredKind: '',
+        lastIgnoredAt: 0,
+        ...goalOverrides,
+      },
+      archiveSeq: 0,
+      archiveError: '',
+      undoLog: [],
+      restoredFrom: null,
+    },
+  }
+}
+
+async function bootedWithGoal(config = {}, goal = {}) {
+  const harness = createHarness({ config, seed: seededRecords(goal) })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  return harness
+}
+
+async function fireIdle(harness) {
+  for (const listener of harness.listeners.filter((l) => l.type === 'agent/status')) {
+    listener.handler({ agent: harness.agent, status: 'idle' })
+  }
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+}
+
+test('旧状态归一：默认上限把 256 压到 25，超限 active 目标 blocked 且不重置轮数', async () => {
+  const h = await bootedWithGoal({}, { maxRounds: 256, roundsStarted: 30 })
+  let r = await cmd(h, 'status')
+  assert.match(r.text, /Rounds: 30\/25/)
+  await fireIdle(h)
+  const snap = await snapshotOf(h)
+  assert.equal(snap.goal.phase, 'blocked')
+  assert.match(String(snap.goal.blockedReason), /达到预算上限 25 轮/)
+  assert.equal(snap.goal.roundsStarted, 30, '归一不得静默重置已用轮数')
+  assert.equal(h.agent.followups.length, 0)
+})
+
+test('配置 goalMaxRounds=50：256→50，roundsStarted=30 的目标可继续派发第 31 轮', async () => {
+  const h = await bootedWithGoal({ goalMaxRounds: 50 }, { maxRounds: 256, roundsStarted: 30 })
+  let r = await cmd(h, 'status')
+  assert.match(r.text, /Rounds: 30\/50/)
+  await fireIdle(h)
+  const snap = await snapshotOf(h)
+  assert.equal(snap.goal.phase, 'active')
+  assert.equal(snap.goal.maxRounds, 50)
+  assert.equal(snap.goal.roundsStarted, 31)
+  assert.equal(h.agent.followups.length, 1)
+  assert.equal(h.agent.followups[0].source.round, 31)
+})
+
+test('buildConfig：goalMaxRounds live ref 25→50→8 即时反映', () => {
+  let cap = 25
+  const { cfg } = buildConfig({ goalMaxRounds: { get: () => cap } }, undefined)
+  assert.equal(cfg.goalMaxRounds, 25)
+  cap = 50
+  assert.equal(cfg.goalMaxRounds, 50)
+  cap = 8
+  assert.equal(cfg.goalMaxRounds, 8)
+})
+
+test('goalMaxRounds 热生效：调低即时压低并 blocked，调高只影响新目标与 budget', async () => {
+  let cap = 50
+  const h = await bootedWithGoal({ goalMaxRounds: { get: () => cap } }, { maxRounds: 50, roundsStarted: 30 })
+  let r = await cmd(h, 'status')
+  assert.match(r.text, /Rounds: 30\/50/)
+  cap = 25
+  r = await cmd(h, 'status')
+  assert.match(r.text, /Rounds: 30\/25/, '调低上限后下一次 ensureState 必须立即压低已有目标')
+  await fireIdle(h)
+  let snap = await snapshotOf(h)
+  assert.equal(snap.goal.maxRounds, 25)
+  assert.equal(snap.goal.phase, 'blocked')
+  assert.match(String(snap.goal.blockedReason), /达到预算上限 25 轮/)
+  assert.equal(snap.goal.roundsStarted, 30)
+
+  cap = 50
+  r = await cmd(h, 'status')
+  assert.match(r.text, /Rounds: 30\/25/, '调高上限不得自动延长旧目标')
+  r = await cmd(h, 'budget 50')
+  assert.match(r.text, /Rounds: 30\/50/, '旧目标可用 budget 手动加回')
+
+  await cmd(h, 'clear')
+  r = await cmd(h, '新目标按当前上限')
+  assert.match(r.text, /Rounds: 1\/50/)
+  snap = await snapshotOf(h)
+  assert.equal(snap.goal.maxRounds, 50)
 })
 
 test('progress_goal_report: complete 需证据 + 全板完成', async () => {
@@ -200,4 +368,3 @@ test('F5：goalPreempt=block 时抢占落 blocked(preempt:user)，且拒绝文�
   try { await report(h, { status: 'complete', evidence: ['x'] }) } catch (e) { err = e }
   assert.ok(err && /阻塞原因：preempt:user/.test(err.message), '拒绝文本必须带出阻塞原因，实际：' + (err && err.message))
 })
-

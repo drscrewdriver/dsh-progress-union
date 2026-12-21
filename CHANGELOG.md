@@ -20,6 +20,16 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.50-rc.1 (2026-12-22)
+
+**RC 1/4 — progress-goal 预算上限 `goalMaxRounds`。**
+
+### 本轮细分
+- 单目标轮次预算默认从 256 收到 25，新增 volatile 配置叶子 `goalMaxRounds`（整数 1–100，默认 25）：`DEFAULT_CONFIG` / `Config` schema / 设置面板三处默认同步；新目标默认取该值，`/progress-goal budget` 与旧状态归一化都以它为上限（调低立即压低已有目标，调高只影响新目标与后续 budget）；非法值回落 25、运行期 >100 截到 100。设置页数字输入可热调。
+
+### 兼容性
+rc 通道预发布，不影响 latest / 通道表 / Latest 徽标；正式版 0.26.50 最后封顶。
+
 ## 0.26.49 (2026-12-19)
 
 **修复：板项标题等用户文本里的 `{{...}}` 被宿主当成提示词变量，让每轮装配抛 `malformed prompt variable reference`、回合直接中断。**
