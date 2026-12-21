@@ -47,6 +47,13 @@ export function normalizeStatus(raw: any) {
   return STATUS_ALIASES.get(key)
 }
 
+/** 板结构指纹：只看每项 id 与 status（排序后拼串），非数组按空板处理。 */
+export function boardShapeSig(items: any): string {
+  return (Array.isArray(items) ? items : [])
+    .map((it) => `${String(it && it.id || '')}:${String(it && it.status || '')}`)
+    .sort().join('|')
+}
+
 // —— 0.10.0 观察块显著性门（salience gate）：确定性纯函数，无 Date.now / 随机 / 异步，保同态 ——
 // 兜底静默上限 = refreshMs × 此倍数（默认 100s×3=300s），防假阴性让模型长时间看不到板。
 export const OBS_SILENCE_CEIL_MULT = 3

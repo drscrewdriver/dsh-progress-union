@@ -10,6 +10,7 @@ import test from 'node:test'
 process.env.DSH_HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-test-'))
 const { SESSION, createHarness, jsonReq, callRoute, flush, withClock, fullDetail } = await import('./harness.mjs')
 const { salienceOf, dlBucketOf, obsFacts } = await import('../index.js')
+const { boardShapeSig } = await import('../host/runtime-pure.js')
 
 async function booted(config = {}) {
   const harness = createHarness({ config: fullDetail(config) })
@@ -301,6 +302,20 @@ test('salienceOf/dlBucketOf/obsFacts：纯函数权重与同态', () => {
   assert.deepEqual(obsFacts(o, { active: true, percent: 60 }), f)
 })
 
+test('boardShapeSig：只拼 id:status、排序；非数组为空串', () => {
+  assert.equal(boardShapeSig([
+    { id: 'b', status: 'todo', percent: 80, current: '文本改动' },
+    { id: 'a', status: 'done', title: '改标题' },
+  ]), 'a:done|b:todo')
+  assert.equal(boardShapeSig([{ id: 'b', status: 'todo' }, { id: 'a', status: 'done' }]), boardShapeSig([
+    { id: 'a', status: 'done', percent: 100 },
+    { id: 'b', status: 'todo', title: '另一标题' },
+  ]), '文本字段不影响结构指纹')
+  assert.equal(boardShapeSig([]), '')
+  assert.equal(boardShapeSig(null), '')
+  assert.equal(boardShapeSig({}), '')
+})
+
 test('显著性门：超窗但只换工具动作（score=0.3<0.8）→ 攒住不发新快照', async () => {
   const harness = await bootedSalience(0.8)
   const first = observerText(harness)
@@ -382,7 +397,8 @@ test('lean 默认：观察块只有清单 + 官方 todo 一行，无最近输出
   harness.emit('tool/call', { name: 'Bash', arguments: JSON.stringify({ command: 'git status' }) })
   harness.emit('tool/ptc-dispatch', { name: 'Bash', isError: true, content: [{ type: 'text', text: 'exit code 1' }] })
   const text = observerText(harness)
-  assert.match(text, /<progress-observer revision="1" synced="本回合">/)
+  assert.match(text, /<progress-observer revision="1">/)
+  assert.doesNotMatch(text, /synced="/, 'lean 观察块不带 synced 属性')
   assert.match(text, /- \[~\] 任务甲/)
   assert.match(text, /- \[ \] 任务乙/)
   for (const noise of ['最近输出', '最近动作', '最近失败', '最近改动', '助手审查', '▸ 每步工具前', '⬇']) {
@@ -399,37 +415,115 @@ test('lean 默认：观察块只有清单 + 官方 todo 一行，无最近输出
   assert.match(fullText, /最近动作：Bash/)
 })
 
-test('lean 档位翻转：synced 本回合→近期→滞后不重发清单大块；催办走独立小块', async () => {
+test('lean 档位翻转：无 synced、文本不因档位翻转而变；观察块重渲染时催办内联，无独立 nudge context', async () => {
   const harness = await bootedLean()
   const first = observerText(harness)
-  assert.match(first, /synced="本回合"/)
-  // 一步（未写板）→ 近期：大块逐字不变
+  assert.match(first, /^<progress-observer revision="\d+">/)
+  assert.doesNotMatch(first, /synced="/)
+  assert.equal(harness.contexts.get('progress-union-nudge'), undefined, '不再注册独立催办 context')
   harness.emit('step/start', {})
-  assert.equal(observerText(harness), first, 'synced 本回合→近期 不得重发大块')
-  // 超 6 步 → 滞后：大块仍逐字不变（synced 已从 lean 缓存键摘掉）
+  assert.equal(observerText(harness), first, 'synced 本回合→近期 不重发')
   for (let i = 0; i < 6; i++) harness.emit('step/start', {})
-  assert.equal(observerText(harness), first, 'synced 近期→滞后 不得重发大块')
-  // 滞后催办只在独立小块里，且只发一次（幂等）
-  const nudge = harness.contexts.get('progress-union-nudge')
-  assert.ok(nudge, 'lean 必须注册 progress-union-nudge 小块')
-  assert.match(nudge(), /<progress-nudge>.*进度已滞后/)
-  assert.equal(nudge(), nudge(), '同 rev 同档位催办小块逐字复用')
-  // full 模式催办仍在大块里，小块必须为空（避免同一句话出现两次）
+  assert.equal(observerText(harness), first, 'synced 近期→滞后本身也不改观察块文本')
+  // full 模式保持原样：大块带 synced 与催办行，且无独立小块
   const full = createHarness({ config: fullDetail() })
   await full.run()
   await callRoute(full, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   await execUpdate(full, { changes: [{ title: '任务甲', status: 'doing' }] })
   for (let i = 0; i < 6; i++) full.emit('step/start', {})
-  assert.equal(full.contexts.get('progress-union-nudge')(), '', 'full 催办小块必须为空')
+  const fullText = full.contexts.get('progress-union-observer')()
+  assert.match(fullText, /synced="滞后"/)
+  assert.match(fullText, /⚠ 进度已滞后（≥6 步未同步）/)
+  assert.equal(full.contexts.get('progress-union-nudge'), undefined)
 })
 
-test('lean 滞后催办：模型写板后小块清空（无变化 changes=[] 也算同步）', async () => {
-  const harness = await bootedLean()
+test('lean 滞后催办：超静默天花板重渲染时并入观察块，模型同步后重渲染消失', async () => {
+  const harness = createHarness({ config: { observer: { refreshMs: 5000, maxIdleMs: 1_000_000 } } })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }] })
   for (let i = 0; i < 6; i++) harness.emit('step/start', {})
-  const nudge = harness.contexts.get('progress-union-nudge')
-  assert.match(nudge(), /进度已滞后/)
-  await execUpdate(harness, { changes: [] })
-  assert.equal(nudge(), '', '同步后催办小块清空')
+  const clock = withClock()
+  try {
+    const lateText = observerText(harness)
+    assert.match(lateText, /<progress-nudge>⚠ 进度已滞后（≥6 步未同步）/)
+    assert.doesNotMatch(lateText, /synced="/)
+    await execUpdate(harness, { changes: [] })
+    clock.advance(5000 * 3 + 1000)
+    const syncedText = observerText(harness)
+    assert.doesNotMatch(syncedText, /<progress-nudge>/, '同步后下次重渲染不再带催办')
+    assert.doesNotMatch(syncedText, /滞后/)
+  } finally { clock.restore() }
+})
+
+test('lean 结构指纹门：同 status 只改 percent/current 不重渲染；status 变化与新增立即重渲染', async () => {
+  const harness = createHarness()
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  const added = await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing', percent: 0, current: '旧当前' }, { title: '任务乙', status: 'todo' }] })
+  const id = added.changed[0].id
+  const first = observerText(harness)
+  const revOf = async () => (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json().revision
+  const rev1 = await revOf()
+  await execUpdate(harness, { changes: [{ id, percent: 55, current: '新当前', next: '新下一步' }] })
+  const rev2 = await revOf()
+  assert.ok(rev2 > rev1, '文本型更新必须产生新 revision')
+  const held = observerText(harness)
+  assert.equal(held, first, '同 status 的文本型 rev 变化走显著性门：窗内返回旧文本')
+  assert.doesNotMatch(held, /新当前/)
+
+  await execUpdate(harness, { changes: [{ id, status: 'done' }] })
+  const afterDone = observerText(harness)
+  assert.notEqual(afterDone, held)
+  assert.match(afterDone, /\[x\] 任务甲/)
+
+  const added2 = await execUpdate(harness, { changes: [{ title: '任务丙', status: 'todo' }] })
+  const afterAdd = observerText(harness)
+  assert.notEqual(afterAdd, afterDone)
+  assert.match(afterAdd, /任务丙/)
+
+  // 删除项（结构变化）立即重渲染；status 回到 todo 也立即重渲染。
+  await execUpdate(harness, { changes: [{ id: added2.changed[0].id, remove: true }] })
+  const afterRemove = observerText(harness)
+  assert.notEqual(afterRemove, afterAdd)
+  assert.doesNotMatch(afterRemove, /任务丙/)
+  await execUpdate(harness, { changes: [{ id, status: 'todo' }] })
+  const afterTodo = observerText(harness)
+  assert.notEqual(afterTodo, afterRemove)
+  assert.match(afterTodo, /\[ \] 任务甲/)
+})
+
+test('lean 结构门：文本型 rev 变化在 refreshMs×3 天花板后重渲染', async () => {
+  const harness = createHarness({ config: { observer: { refreshMs: 5000, maxIdleMs: 1_000_000 } } })
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  const added = await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing', percent: 0, current: '旧当前' }, { title: '任务乙', status: 'todo' }] })
+  const id = added.changed[0].id
+  const first = observerText(harness)
+  const clock = withClock()
+  try {
+    clock.advance(5000 * 3 + 1000)
+    await execUpdate(harness, { changes: [{ id, percent: 42, current: '天花板后新文本' }] })
+    const out = observerText(harness)
+    assert.notEqual(out, first)
+    assert.match(out, /天花板后新文本/)
+  } finally { clock.restore() }
+})
+
+test('lean 催办内联：仅档位变 late 不改文本；结构变化触发重渲染时带催办', async () => {
+  const harness = createHarness()
+  await harness.run()
+  await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
+  await execUpdate(harness, { changes: [{ title: '任务甲', status: 'doing' }] })
+  const first = observerText(harness)
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {})
+  assert.equal(observerText(harness), first, '仅档位变 late 本身不改变观察块文本')
+  await execUpdate(harness, { changes: [{ title: '任务乙', status: 'todo' }] })
+  for (let i = 0; i < 6; i++) harness.emit('step/start', {}) // progress_update 重置了模型同步计数，再次推进到滞后
+  const out = observerText(harness)
+  assert.notEqual(out, first)
+  assert.match(out, /<progress-nudge>⚠ 进度已滞后/)
+  assert.match(out, /任务乙/)
 })
 
 test('lean 长板窗口：以 doing 为中心上下留 3、总行数 ≤7，隐藏项行内省略号不另起行', async () => {

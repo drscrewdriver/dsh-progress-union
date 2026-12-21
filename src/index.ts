@@ -149,10 +149,10 @@ export const Config = z.object({
   fileStaleMs: z.number().step(1000).min(1000).default(120000).volatile(),
   observer: z.object({
     enabled: z.boolean().default(true).volatile(),
-    // 0.11.0：观察块详略。lean（默认）= 只注入清单 + 权威 todo 一行 + 极简滞后提示，
-    // 砍掉最近输出/动作/失败/改动/助手草案/自动同步 current 等噪音（这些在 ≥0.2 宿主
-    // 每次文本变化都落一条 runtime-context 快照进历史，长会话累积成几万 token）。
-    // full = 保留 0.10.x 的完整观察块。
+    // 0.11.0：观察块详略。lean（默认）= 清单 + 权威 todo + 块内滞后催办（无 synced），
+    // 结构指纹（id:status）变化立即重渲染，文本型 rev 变化走 emitSalience/天花板；
+    // 砍掉最近输出/动作/失败/改动/助手草案/自动同步 current 等噪音（≥0.2 宿主的
+    // runtime-context 快照增长主要来自它们）。full = 保留 0.10.x 的完整观察块（行为不变）。
     detail: z.union(['lean', 'full']).default('lean').volatile(),
     maxIdleSteps: z.number().step(1).min(1).default(6).volatile(),
     maxIdleMs: z.number().step(1000).min(1000).default(180000).volatile(),
@@ -167,10 +167,10 @@ export const Config = z.object({
     // heartbeatMaxMs/heartbeatSteps 决定，这里只留「两次自补的最小间隔」防抖，降到 20s。
     autoSyncThrottleMs: z.number().step(1000).min(0).default(20000).volatile(),
     maxItems: z.number().step(1).min(1).default(12).volatile(),
-    // 观察块防抖窗口：≥0.2 宿主把 runtime-context 每次文本变化落一条快照消息进历史，
-    // 板版本与同步档位不变时窗口内复用上次文本，快照条数从「每步一条」降到每窗口至多一条。
+    // 观察块防抖窗口：≥0.2 宿主把 runtime-context 每次文本变化落一条快照消息进历史。
+    // lean 下按结构指纹（id:status）门控，窗口内复用上次文本；文本型 rev 变化走显著性/天花板。
     refreshMs: z.number().step(1000).min(5000).default(100000).volatile(),
-    // 0.10.0 显著性门：超窗后仅当 salienceOf ≥ 此值才发新快照；0=关闭门（退回每窗重渲染）。
+    // 0.10.0 显著性门：lean 文本型 rev 变化/同 rev 超窗后仅当 salienceOf ≥ 此值或达 refreshMs×3 天花板才发新快照；0=关闭门（退回超窗即重渲染）；full 行为不变。
     emitSalience: z.number().step(0.05).min(0).max(1).default(0.8).volatile(),
     // 0.13.0：大幅不符的升级阈值。buildPlanDrift 的 missing 或 doneMismatch 达到这个
     // 数量即视为「观察到的现实与计划表大幅对不上」→ 观察块切 full 完整清单，并在
@@ -556,7 +556,7 @@ export async function apply(ctx: any, config: any) {
     todoMirrorOf: (state) => todoMirrorOf(state as any),
   })
   const {
-    maybeEchoBack, observerContext, observerNudgeContext,
+    maybeEchoBack, observerContext,
     planCheckedStats, workSetOf, goalCheckpointContext, installAgentHook,
   } = injectFace
 
@@ -682,7 +682,7 @@ export async function apply(ctx: any, config: any) {
     registerProgressCommand, registerProgressGoalCommand, goalView, renderGoalViewText,
     clearGoal, pauseGoal, resumeGoal, setGoalBudget, editGoal, createGoal,
     applyGoalReport, performWrapUp, disposeGoalTimers, pendingContext, kickoffContext,
-    resumeContext, observerContext, observerNudgeContext, goalCheckpointContext,
+    resumeContext, observerContext, goalCheckpointContext,
     archiveDirOf, readArchiveVersion, verifyChecksum, loadLatestArchive, renderResumeBlock,
     captureArchive, archiveTimers, archiveHeadCache, sweepTimer, disposers, isObject,
     staleItems, MAX_CHANGES, PROGRESS_POLICY,

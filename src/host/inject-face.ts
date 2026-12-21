@@ -1,8 +1,8 @@
 /**
  * 注入面与回勾（0.26.0 Phase 14 从 src/index.ts 的 B4 段抽出）。
  *
- * 五个 systemPrompt 投影（观察块 observerContext / 滞后催办 observerNudgeContext /
- * goal 检查点 goalCheckpointContext / 后台自动整理 maybeAutoTidy）＋ plan 勾选快照
+ * systemPrompt 投影（观察块 observerContext〔lean 的滞后催办并入同一块〕 /
+ * goal 检查点 goalCheckpointContext）＋ 后台自动整理 maybeAutoTidy ＋ plan 勾选快照
  * （planCheckedStats / workSetOf）＋ board 回勾（maybeEchoBack：板项 done →
  * tasks.md 的 `- [ ]` → `- [x]`）＋ agent 事件钩子（installAgentHook：/progress-goal
  * 身份栅栏、协议注入、会话挂载补点火）。
@@ -16,7 +16,7 @@ import path from 'node:path'
 import { planBoardTidy, tidyChangesOf, type Loose } from './board.js'
 import { isDownloadItem } from './tool-gloss.js'
 import { GOAL_KICK_DELAY_MS } from './goal.js'
-import { OBS_SILENCE_CEIL_MULT, obsFacts, salienceOf } from './runtime-pure.js'
+import { OBS_SILENCE_CEIL_MULT, obsFacts, salienceOf, boardShapeSig } from './runtime-pure.js'
 import { isObject } from './util.js'
 
 /** 外部量：apply() 闭包里既有的绑定。 */
@@ -73,7 +73,6 @@ export interface InjectFace {
   maybeEchoBack: (sid: string) => number
   maybeAutoTidy: (sid: string) => Loose | null
   observerContext: (sid: string) => string
-  observerNudgeContext: (sid: string) => string
   planCheckedStats: (sid: string) => Loose | null
   workSetOf: (items: Loose[]) => string
   goalCheckpointContext: (sid: string) => string
@@ -230,18 +229,22 @@ function observerContext(sid: any) {
   // 0.18.0 R3（Phase 5）：后台确定性整理（节流，零 LLM）。auto 时直接落盘；否则只存建议。
   maybeAutoTidy(sid)
   const o = obsOf(sid)
+  const shapeSig = boardShapeSig(state.items)
   const at = now()
   const late = modelIsLate(sid, at)
   const synced = late ? '滞后' : o.stepsSinceModel > 0 ? '近期' : '本回合'
   const lean = cfg.observer.detail !== 'full'
-  // lean：synced 不进缓存键——档位翻转只影响催办小块，不动清单大块。
+  // lean：synced 不进缓存键——档位翻转不改变观察块文本；催办只在块重渲染时并入。
   const cacheSynced = lean ? 'lean' : synced
   const cache = o.obsCache
   if (cache && cache.rev === state.revision && cache.synced === cacheSynced && at - cache.at < cfg.observer.refreshMs) return cache.text
-  // 0.10.0 显著性门：rev+档位都没变（硬触发已让上面那条 return 放行）但已超 refreshMs 窗口时，
-  // 不再无条件重渲染，而是先算确定性显著分：仅当 score ≥ emitSalience 或静默触达兜底上限才发。
-  // emitSalience=0 时 score≥0 恒真 → 退回 0.9.2「超窗即重渲染」；硬触发（rev 变 / 档位变）永不进此门。
-  if (cache && cache.rev === state.revision && cache.synced === cacheSynced) {
+  // 0.10.0 显著性门：同 rev（或 lean 下 rev 变但 id+status 结构指纹不变）且已超 refreshMs 窗时，
+  // 先算确定性显著分：仅当 score ≥ emitSalience 或静默触达兜底上限才重渲染。
+  // lean 的结构变化（新增/删除/status 翻转）立即绕过此门；full 仍只认同 rev+同档位。
+  // emitSalience=0 时 score≥0 恒真 → 超窗即重渲染。
+  const sameRev = Boolean(cache) && cache.rev === state.revision
+  const soft = sameRev || (lean && Boolean(cache) && cache.shapeSig === shapeSig)
+  if (cache && cache.synced === cacheSynced && soft) {
     const thr = Number(cfg.observer.emitSalience) || 0
     const score = salienceOf(cache.facts, obsFacts(o, downloadView(state, at)))
     o.lastScore = score
@@ -330,29 +333,13 @@ function observerContext(sid: any) {
       lines.push('▸ 每步工具前用一行写清「▸ <动作> → <本步目的>」（例：▸ 读 index.js → 确认字段名再改），不复述整段计划。')
     }
   }
-  const out = `<progress-observer revision="${state.revision}" synced="${synced}">\n${lines.join('\n')}\n</progress-observer>`
-  o.obsCache = { at, rev: state.revision, synced: cacheSynced, text: out, facts: obsFacts(o, downloadView(state, at)) }
+  if (lean && late) {
+    lines.push(`<progress-nudge>⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>`)
+  }
+  const syncedAttr = lean ? '' : ` synced="${synced}"`
+  const out = `<progress-observer revision="${state.revision}"${syncedAttr}>\n${lines.join('\n')}\n</progress-observer>`
+  o.obsCache = { at, rev: state.revision, synced: cacheSynced, text: out, facts: obsFacts(o, downloadView(state, at)), shapeSig }
   return out
-}
-
-// 0.11.0 lean：把「滞后催办」拆成独立的小 context section。synced 档位翻转时
-// 只有这一行（几十字）变成新快照，清单大块保持不变；full 模式不注册，催办仍在
-// 大块里（原样），避免同一句话出现两次。以 lastNudge 记 rev+tier 幂等，减少抖动。
-function observerNudgeContext(sid: any) {
-  if (!cfg.observer.enabled || cfg.observer.detail === 'full' || !isEnabled(sid) || !boardHasWork(sid)) return ''
-  const state = states.get(sid)
-  const o = obsOf(sid)
-  const at = now()
-  const late = modelIsLate(sid, at)
-  const tier = late ? 'late' : 'ok'
-  if (o.lastNudgeTier === tier && o.lastNudgeRev === state.revision) return o.lastNudgeText || ''
-  const text = late
-    ? `<progress-nudge>⚠ 进度已滞后（≥${cfg.observer.maxIdleSteps} 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>`
-    : ''
-  o.lastNudgeTier = tier
-  o.lastNudgeRev = state.revision
-  o.lastNudgeText = text
-  return text
 }
 
 // 计划勾选快照：goal 轮检查点用「完成了几个 task / 整个 phase」作完成信号。
@@ -561,7 +548,6 @@ function installAgentHook(agent: any) {
     maybeEchoBack,
     maybeAutoTidy,
     observerContext,
-    observerNudgeContext,
     planCheckedStats,
     workSetOf,
     goalCheckpointContext,

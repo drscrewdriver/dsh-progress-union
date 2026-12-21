@@ -66,7 +66,6 @@ export interface BindingsDeps {
   kickoffContext: (sessionId: string) => string
   resumeContext: (sessionId: string) => string
   observerContext: (sessionId: string) => string
-  observerNudgeContext: (sessionId: string) => string
   goalCheckpointContext: (sessionId: string) => string
   /** 归档面。 */
   archiveDirOf: (sessionId: string) => string | null
@@ -98,7 +97,7 @@ export function registerBindings(deps: BindingsDeps): void {
     registerProgressCommand, registerProgressGoalCommand, goalView, renderGoalViewText,
     clearGoal, pauseGoal, resumeGoal, setGoalBudget, editGoal, createGoal,
     applyGoalReport, performWrapUp, disposeGoalTimers, pendingContext, kickoffContext,
-    resumeContext, observerContext, observerNudgeContext, goalCheckpointContext,
+    resumeContext, observerContext, goalCheckpointContext,
     archiveDirOf, readArchiveVersion, verifyChecksum, loadLatestArchive, renderResumeBlock,
     captureArchive, archiveTimers, archiveHeadCache, sweepTimer, disposers, isObject,
     staleItems, MAX_CHANGES, PROGRESS_POLICY,
@@ -413,17 +412,11 @@ function bindAgentContext(agent: any) {
         order: 59,
         text: () => resumeContext(sessionId),
       }))
-      // 观察块：清单 + 官方 todo + 滞后催办（full）；lean 下只留清单 + 官方 todo
+      // 观察块：清单 + 官方 todo + 滞后催办（full 原样）；lean 下催办在块重渲染时并入同一块
       const offObserver = agent.ctx.systemPrompt.context(literalPrompt({
         name: 'progress-union-observer',
         order: 62,
         text: () => observerContext(sessionId),
-      }))
-      // 0.11.0 lean：滞后催办独立小块，档位翻转时只重发这一行，不动清单大块。
-      const offNudge = agent.ctx.systemPrompt.context(literalPrompt({
-        name: 'progress-union-nudge',
-        order: 63,
-        text: () => observerNudgeContext(sessionId),
       }))
       //  goal 轮检查点——长回合出现完成信号时提示先收段总结。
       const offGoalCheckpoint = agent.ctx.systemPrompt.context(literalPrompt({
@@ -437,7 +430,6 @@ function bindAgentContext(agent: any) {
         offKickoff()
         offResume()
         offObserver()
-        offNudge()
         offGoalCheckpoint()
       }
     },

@@ -20,6 +20,16 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.50-rc.3 (2026-12-22)
+
+**RC 3/4 — lean 观察块结构门与催办内联。**
+
+### 本轮细分
+- lean 观察块按结构指纹 `id:status` 门控：新增/删除/status 翻转立即重渲染；rev 变但只改 percent/current/next/note/标题时走 `emitSalience` + `refreshMs×3` 天花板，窗口内复用旧文本。删除独立 `progress-union-nudge` context（注册 7→6），滞后催办 `<progress-nudge>` 行在观察块（重）渲染时并入同一块；lean 标签去掉 `synced`，full 输出/行为不变。S 快照离线估算：187 条带 observer 快照保留 33/187 条、93,197 字符（-83%）。
+
+### 兼容性
+rc 通道预发布，不影响 latest / 通道表 / Latest 徽标；正式版 0.26.50 最后封顶。
+
 ## 0.26.50-rc.2 (2026-12-22)
 
 **RC 2/4 — goal 轮焦点快照稳定化与去重复用。**

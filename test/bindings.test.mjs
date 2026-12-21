@@ -149,11 +149,11 @@ test('/progress-resume：无归档给错误文案，指定 seq 命中时回归�
   assert.equal(ok.text, 'BLOCK:7', 'renderResumeBlock 收到 {archive, degraded} 形状')
 })
 
-test('agent 绑定：created 时装 1 个 policy section + 6 个 context，disposed 时全部卸载', () => {
+test('agent 绑定：created 时装 1 个 policy section + 5 个 context，disposed 时全部卸载', () => {
   const { ctx } = bindingsOf()
   const agent = makeAgent('s1')
   ctx.handlers.get('agent/created')({ agent })
-  assert.equal(agent.sections.length, 7, '1 section + 6 context，实际 ' + agent.sections.length)
+  assert.equal(agent.sections.length, 6, '1 section + 5 context，实际 ' + agent.sections.length)
   const names = agent.sections.map((s) => s.definition.name)
   assert.deepEqual(names, [
     'progress-union-policy',
@@ -161,7 +161,6 @@ test('agent 绑定：created 时装 1 个 policy section + 6 个 context，dispo
     'progress-union-kickoff',
     'progress-union-resume',
     'progress-union-observer',
-    'progress-union-nudge',
     'progress-union-goal-checkpoint',
   ])
   const policy = agent.sections[0]
@@ -196,19 +195,17 @@ test('prompt 贡献全部声明为字面量：含 {{...}} 的用户文本逐字�
     kickoffContext: () => hostile,
     resumeContext: () => hostile,
     observerContext: () => hostile,
-    observerNudgeContext: () => hostile,
     goalCheckpointContext: () => hostile,
   })
   const agent = makeAgent('s99')
   ctx.handlers.get('agent/created')({ agent })
-  assert.equal(agent.sections.length, 7, '1 section + 6 context 数量不变')
+  assert.equal(agent.sections.length, 6, '1 section + 5 context 数量不变')
   assert.deepEqual(agent.sections.map((s) => s.definition.name), [
     'progress-union-policy',
     'progress-union-user-edits',
     'progress-union-kickoff',
     'progress-union-resume',
     'progress-union-observer',
-    'progress-union-nudge',
     'progress-union-goal-checkpoint',
   ])
   for (const { kind, definition } of agent.sections) {

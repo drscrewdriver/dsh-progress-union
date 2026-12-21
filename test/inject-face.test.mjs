@@ -89,7 +89,6 @@ test('观察块：observer.enabled=false 时投影为空串（不占 token）', 
     plan: null,
   })
   assert.equal(face.observerContext('s1'), '')
-  assert.equal(face.observerNudgeContext('s1'), '')
 })
 
 test('planCheckedStats：按 phase 统计已勾/总数/整段完成；未绑计划或 sync=off 给 null', () => {

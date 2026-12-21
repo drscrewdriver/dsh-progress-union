@@ -561,7 +561,8 @@ test('喂给模型的板必须带 id（否则它无法指认 edit/remove 哪一�
 // ── origin='ops' 不冒充主模型 ──────────────────────────────────────────
 
 test('ops 落盘不重置 stepsSinceModel：催办仍按原步数报滞后', async () => {
-  const harness = await booted({ reply: JSON.stringify({ changes: [{ kind: 'add', title: '拆项' }], answer: 'ok' }) })
+  // 用 full 模式的 synced 档位观测 stepsSinceModel（lean 已按新契约不带 synced）。
+  const harness = await booted({ config: { observer: { detail: 'full' } }, reply: JSON.stringify({ changes: [{ kind: 'add', title: '拆项' }], answer: 'ok' }) })
   for (let i = 0; i < 4; i += 1) harness.emit('step/start', {})
   const text = () => harness.contexts.get('progress-union-observer')()
   assert.match(text(), /synced="近期"/, '未跨阈值不再报原始步数（防抖）')

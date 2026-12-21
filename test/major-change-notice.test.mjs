@@ -158,7 +158,8 @@ test('没有活着的 agent / steer 抛错：只吞不炸，改板照常落盘',
 })
 
 test('提醒只占一条队列消息，不叠加催办也不接管滞后面板计时', async () => {
-  const harness = await booted()
+  // 该用例断言的是 full 模式的 synced 档位文案（lean 已按新契约不带 synced）。
+  const harness = await booted({ config: { observer: { detail: 'full' } } })
   for (let i = 0; i < 3; i += 1) harness.emit('step/start', {})
   const before = (await callRoute(harness, '/progress-union/snapshot', { method: 'GET', url: `/progress-union/snapshot?sessionId=${SESSION}`, headers: {} })).json()
   assert.match(harness.contexts.get('progress-union-observer')(), /synced="近期"/)
