@@ -20,6 +20,16 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.50-rc.2 (2026-12-22)
+
+**RC 2/4 — goal 轮焦点快照稳定化与去重复用。**
+
+### 本轮细分
+- `<progress-board-snapshot>` 去掉逐轮递增的 `[陈旧 N 轮]` / `最早 N 轮未动`，改为稳定 `[陈旧]`；板面与上轮逐字相同时本轮清单只发一行 `同第 K 轮` 指针（未变连续满 5 轮重锚一次，防压缩丢窗），goalId 变化/重启首轮完整；Objective、Round、开轮先清段、段预算、推进/收尾规则每轮保留。S 快照离线估算：goal 快照字符 420,607 → 约 136,000（约 -57%，完整 28 次、紧凑 53 次），非真机 token 计数。
+
+### 兼容性
+rc 通道预发布，不影响 latest / 通道表 / Latest 徽标；正式版 0.26.50 最后封顶。
+
 ## 0.26.50-rc.1 (2026-12-22)
 
 **RC 1/4 — progress-goal 预算上限 `goalMaxRounds`。**

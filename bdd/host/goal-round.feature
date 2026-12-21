@@ -1,9 +1,10 @@
 # @bdd-source: src/host/goal-round.ts
 # @bdd-anchor: GOAL_TAG
+# @bdd-anchor: GOAL_SNAPSHOT_REANCHOR_ROUNDS
 # @bdd-anchor: GoalRoundDeps
 # @bdd-anchor: GoalRoundText
 # @bdd-anchor: createGoalRoundText
-# @bdd-hash: 01352ed9fa58
+# @bdd-hash: daacf82a3a59
 
 Feature: host/goal-round
   作为本仓维护者
@@ -12,7 +13,7 @@ Feature: host/goal-round
 
   Scenario: 【现状】host/goal-round 的导出面与锚点一致
     Given 源码文件 "src/host/goal-round.ts" 存在于当前工作树
-    And 其导出面包含 `GOAL_TAG`、`GoalRoundDeps`、`GoalRoundText`、`createGoalRoundText`
+    And 其导出面包含 `GOAL_TAG`、`GOAL_SNAPSHOT_REANCHOR_ROUNDS`、`GoalRoundDeps`、`GoalRoundText`、`createGoalRoundText`
     When 运行本仓门禁测试（含 bdd-anchors 核对）
     Then 镜像 bdd/host/goal-round.feature 的锚点与源码导出一一对应
 

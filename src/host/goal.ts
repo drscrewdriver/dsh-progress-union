@@ -25,7 +25,7 @@
 import { emptyGoal, summarize, itemView, boardFail, resolveGoalMaxRounds, type Loose } from './board.js'
 import { isObject, text, finiteNumber } from './util.js'
 import { taskMatchesItem } from './plan-parse.js'
-import { createGoalRoundText } from './goal-round.js'
+import { createGoalRoundText, GOAL_SNAPSHOT_REANCHOR_ROUNDS } from './goal-round.js'
 
 // —— /progress-goal 迷你目标域常量（自建，不复用官方 goals 域；0.26.0 从 index.ts 搬入）——
 export const GOAL_PHASES = new Set<string>(['idle', 'active', 'paused', 'blocked', 'complete'])
@@ -491,7 +491,7 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
   // 0.26.0：轮内容渲染（板焦点快照 + followup content）搬进 src/host/goal-round.ts。
   //   外部量只有 states / cfg / obsOf 与助手轮次草案，逐个注入；
   //   解构出同名绑定，本文件原有调用点一字不改。
-  const { renderGoalRoundContent } = createGoalRoundText({
+  const { renderGoalRoundContent, renderGoalFocusSnapshot } = createGoalRoundText({
     states,
     cfg,
     obsOf,
@@ -581,7 +581,13 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
     checkpointObs.checkpointLevel = 0
     checkpointObs.budgetLatch = 0
     checkpointObs.checkpointText = ''
-    const content = renderGoalRoundContent(sessionId, round, goalView(sessionId))
+    const snapText = renderGoalFocusSnapshot(current, round).join('\n')
+    const track = checkpointObs.goalRoundSnap as { goalId: string; text: string; fullRound: number } | undefined
+    const reuse = Boolean(track && track.goalId === g.id && track.text === snapText
+      && round - track.fullRound < GOAL_SNAPSHOT_REANCHOR_ROUNDS)
+    const content = renderGoalRoundContent(sessionId, round, goalView(sessionId),
+      reuse && track ? { fullRound: track.fullRound } : undefined)
+    if (!reuse) checkpointObs.goalRoundSnap = { goalId: g.id, text: snapText, fullRound: round }
     const message = {
       id: `pg-${now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       role: 'user',

@@ -16,6 +16,8 @@ import type { Loose } from './board.js'
 
 /** 目标轮提示面文案常量（自建目标域用，不进官方 goals 域）。 */
 export const GOAL_TAG = '<progress_goal_round>'
+/** 快照未变时最多沿用多少轮，之后完整重锚一次（防压缩把上一份完整快照丢出窗口）。 */
+export const GOAL_SNAPSHOT_REANCHOR_ROUNDS = 5
 
 /** 注入的闭包量：全部由 src/host/goal.ts 的 createGoalDomain 提供。 */
 export interface GoalRoundDeps {
@@ -27,7 +29,7 @@ export interface GoalRoundDeps {
 
 export interface GoalRoundText {
   renderGoalFocusSnapshot: (state: Loose, round: number) => string[]
-  renderGoalRoundContent: (sessionId: string, round: number, view: Loose) => Loose[]
+  renderGoalRoundContent: (sessionId: string, round: number, view: Loose, snapshotReuse?: { fullRound: number }) => Loose[]
 }
 
 export function createGoalRoundText(deps: GoalRoundDeps): GoalRoundText {
@@ -35,6 +37,7 @@ export function createGoalRoundText(deps: GoalRoundDeps): GoalRoundText {
 
   // 0.13.0-rc.4 R5：goal 轮焦点快照。doing/blocked 全列 + 第一个非 done 起最多 5 个
   // todo + 本回合刚完成的 done 最多 3 个；其余折叠成一行（不进明细、不可误删）。
+  // 文本必须只由板内容决定：年龄是逐轮递增的，写进文本会让未变板面的快照每轮变样。
   function renderGoalFocusSnapshot(state: Loose, round: number): string[] {
     const items = (state && Array.isArray(state.items) ? state.items : [])
       .slice().sort((a, b) => a.order - b.order)
@@ -42,7 +45,7 @@ export function createGoalRoundText(deps: GoalRoundDeps): GoalRoundText {
     const marks: Record<string, string> = { done: '[x]', doing: '[~]', blocked: '[!]', todo: '[ ]' }
     const row = (item: Loose) => {
       const age = round > 0 && Number(item.touchedRound) > 0 ? round - Number(item.touchedRound) : 0
-      const stale = age >= 3 ? `[陈旧 ${age} 轮]` : ''
+      const stale = age >= 3 ? '[陈旧]' : ''
       const bits = [`${marks[item.status] || '[ ]'} ${item.id} ${item.title}（${item.percent}%）${stale}`]
       if ((item.status === 'doing' || item.status === 'blocked') && item.current) bits.push(`当前：${item.current}`)
       if (item.status === 'doing' && item.next) bits.push(`下一步：${item.next}`)
@@ -76,16 +79,19 @@ export function createGoalRoundText(deps: GoalRoundDeps): GoalRoundText {
     const rest = items.filter((it) => !focused.has(it.id))
     if (rest.length > 0) {
       const orders = rest.map((it) => Number(it.order) || 0)
-      const oldest = Math.min(...rest.map((it) => round > 0 && Number(it.touchedRound) > 0 ? round - Number(it.touchedRound) : 0))
-      lines.push(`…另有 ${rest.length} 项不在本轮焦点（order ${Math.min(...orders)}–${Math.max(...orders)}，最早 ${oldest} 轮未动）：本轮不处理，也不得因此删除；确认无关请标 blocked 并写一句理由。`)
+      lines.push(`…另有 ${rest.length} 项不在本轮焦点（order ${Math.min(...orders)}–${Math.max(...orders)}）：本轮不处理，也不得因此删除；确认无关请标 blocked 并写一句理由。`)
     }
     return lines
   }
 
   // 构造 followup 消息的 content，把板清单与助手轮次草案（若有）拼进去。
-  function renderGoalRoundContent(sessionId: string, round: number, view: Loose): Loose[] {
+  function renderGoalRoundContent(sessionId: string, round: number, view: Loose, snapshotReuse?: { fullRound: number }): Loose[] {
     const state = states.get(sessionId)
-    const checklist = state ? renderGoalFocusSnapshot(state, Math.trunc(Number(round) || 0)).join('\n') : '(空板)'
+    const checklist = state
+      ? (snapshotReuse
+          ? `同第 ${snapshotReuse.fullRound} 轮（板面无变化，仍以该轮 <progress-board-snapshot> 为准）`
+          : renderGoalFocusSnapshot(state, Math.trunc(Number(round) || 0)).join('\n'))
+      : '(空板)'
     const parts = [
       `${GOAL_TAG}`,
       `Objective: ${JSON.stringify(view.objective)}`,
