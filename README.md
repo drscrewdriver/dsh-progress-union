@@ -128,6 +128,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 | `archiveHandoffTurns` | `3` | handoff 回看 turn 数 |
 | `archiveInjectOnResume` | `true` | 重启后自动注入一次 |
 | `archiveMaxBytes` | `32768` | 单版上限 |
+| `goalMaxRounds` | `25` | 单目标轮次预算上限（整数 1–100，设置页可热调）；新目标默认取此值，也是 `/progress-goal budget` 上限。调低立即压低已有目标；调高只影响新目标，旧目标需用 `budget` 手动加 |
 
 ## 使用
 
@@ -141,7 +142,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 - `/progress-goal <objective>` 建目标即点火：立刻派发第 1 轮，不用再发一条消息催它。
 - 每轮走同一会话：回合收尾（`agent/status → idle`）派发下一轮；模型用 `progress_goal_report` 报
   `continue` / `complete`（须全板 done + evidence）/ `blocked`（同因连续 3 轮落 `blocked`）。
-- 预算用尽自动落 `blocked`；`/progress-goal budget <n>` 改上限，`/progress-goal resume` 重新武装并点火
+- 单目标预算默认 **25 轮**：设置项 `goalMaxRounds`（volatile、整数 1–100、默认 25，设置页可热调）同时决定新目标默认 `maxRounds` 与 `/progress-goal budget <n>` 上限。调低立即压低已有目标（`roundsStarted` 已超上限时下一次驱动落 `blocked`，不重置轮数）；调高只影响新目标与后续 `budget`，旧目标需手动 `budget` 加；旧状态 `maxRounds` 超当前上限时读取即归一到上限；非法值回落 25、运行期 >100 截到 100。预算用尽自动落 `blocked`；`/progress-goal resume` 重新武装并点火
   （**active 也能 resume**：重启/崩溃后目标还活着但驱动器没跑时，这是回到循环的那条路）。
 - **重启自愈**：宿主重启或崩溃后，armed 目标在会话重新挂载时会自动补一次点火（延迟约 2.5s，多会话
   错开排队）。上一次进程遗留的排队轮次会被撤掉重排，不会「既不执行又挡住新轮」；重启前已在 inbox
@@ -157,19 +158,21 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 ## 观察者（辅助主工作模型）
 
-板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以 0.9.2 起观察块做了两层防抖：`synced` 档位化（本回合/近期/滞后，不再报原始步数）+ 同板版本/同档位下 `refreshMs` 窗口内逐字复用上次文本（窗口越小越实时、越大越省 token）。
+板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以观察块有 `refreshMs` 窗口防抖；`detail: full` 保留 `synced` 档位（本回合/近期/滞后）与原显著性门。
 
-**0.11.0 起默认 `detail: lean`（精简）**：观察块只保留清单 + 权威 todo 一行；`synced` 档位翻转（本回合→近期→滞后）不再重发清单大块——实测两个长会话里 15/20、5/6 次注入都是档位翻转的硬触发（绕过显著性门）。滞后催办拆成独立小块 `<progress-nudge>`（几十字），翻转时只重发这一行，且同档位幂等：
+**默认 `detail: lean`（精简）**：观察块只保留清单 + 权威 todo 一行，且**不再输出 `synced` 属性**；档位翻转本身不改变观察块文本。催办不再拆独立 section：当 lean 且模型滞后、观察块因结构/显著事件/天花板而重渲染时，把 `<progress-nudge>` 行并入同一块。lean 的硬触发改为结构指纹 `id:status`（排序拼串）：新增/删除/status 翻转立即重渲染；rev 变了但指纹没变（只改 percent/current/next/note/标题）走既有 `emitSalience` + `3×refreshMs` 天花板，窗口内仍复用旧文本。示例（未滞后时无 nudge 行；nudge 在块内末尾）：
 
 ```
-<progress-observer revision="7" synced="滞后">
+<progress-observer revision="7">
 - [x] 接口改造（100%）
 - [~] 补集成测试（40%） · 下一步：跑全量
 - [!] 发版 · 阻塞：等确认
 [官方todo] 完成 1/3，未完：补集成测试、发版
-</progress-observer>
 <progress-nudge>⚠ 进度已滞后（≥6 步未同步）：先用 progress_update 同步（无变化传 changes=[]）再继续。</progress-nudge>
+</progress-observer>
 ```
+
+**goal 轮快照去重**：`<progress-board-snapshot>` 去掉逐轮增长的 `[陈旧 N 轮]` / `最早 N 轮未动` 年龄数字，只保留稳定 `[陈旧]`；板面与上轮逐字相同时，本轮清单只写一行 `同第 K 轮（板面无变化，仍以该轮 <progress-board-snapshot> 为准）`，不再重发明细。快照一变化立即完整渲染，未变连续满 5 轮重锚一次；goalId 变化或进程重启后的首轮完整。Objective、`Round: n/max`、开轮先清段、段预算与推进/收尾规则每轮保留。S 快照离线估算：goal 快照字符 420,607 → 约 136,000（约 -57%；完整 28 次、紧凑 53 次），不是真机 token 账单。
 
 **0.11.1 起 lean 清单开窗**：板项多于 7 条时，只列以 `doing` 为中心上下各 3 条（总行数 ≤7，贴边时取满 7 行不越界）；被隐藏的项用**行内** `…` 前缀/后缀标注（如 `- …[x] 任务04`、`- [ ] 任务10 …`），不另起占行的「另有 N 项」。这样即便板很长，每次写板注入的观察块也只有 7 行清单。≤7 条的短板不裁剪、无省略号。
 
@@ -206,14 +209,14 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 
 **0.14.0 心跳**：旧版没有显式心跳——自补只在 `maxIdleMs`（180s）/ `maxIdleSteps`（6 步）之后才跑，`autoSyncThrottleMs`（170s）只是防自补 rev bump 击穿显著性门的下限，实测历史会话归档 49 版的自补间隔 171–239s（中位 175s）。0.14.0 把两件事拆开：`heartbeatMaxMs`（默认 100s）= 时间上限，`heartbeatSteps`（默认 3）= 步数下限，任一命中即检查（检查挂在 `step/start` 上：单步本身超过 100s 时不会中途打断，下一步立即补）；`autoSyncThrottleMs`（默认 20s）退化为两次写入之间的最小间隔。板越久没写，刷新越接近时间上限；连发快步骤则由步数下限提前触发。
 
-**0.10.0 显著性门（salience gate）**：`revision` 变化、同步档位翻「滞后」（⚠ 行）、kickoff、归档接续都是**事实硬触发，永远即时重渲染、不受门限影响**（0.11.0 起 `lean` 下同步档位翻转不再算大块的硬触发，只驱动小块催办）。只有「rev + 档位都没变」的软路径才过门：`refreshMs` 窗口内仍逐字复用（0.9.2 行为），超窗后不再无条件重渲染，而是用纯函数 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3）——`≥ emitSalience` 或静默触达 `refreshMs×3` 兜底上限才发新快照，否则攒着。`emitSalience=0` 关闭该门、逐字退回 0.9.2。
+**0.10.0 显著性门（salience gate）**：`full` 保持原语义——revision 变化、同步档位翻档、kickoff、归档接续都是即时重渲染的事实硬触发；同 rev 同档位超窗后按 `salienceOf` 加权（工具失败 0.8 > 助手结论 0.5 > 下载跨档 0.4 > 动作漂移 0.3），`≥ emitSalience` 或静默触达 `refreshMs×3` 天花板才发新快照。`lean` 下缓存键只看结构指纹 `id:status`：新增/删除/status 翻转且 rev 变化立即重渲染；rev 变但只改 percent/current/next/note/标题时，与同 rev 一样走软门（`emitSalience` / `refreshMs×3` 天花板），窗口内逐字复用旧文本。`emitSalience=0` 关闭该门、逐字退回「超窗即重渲染」。
 
 配置（cordis.patch.yml 按实例覆盖）：
 
 ```yaml
 observer:
   enabled: true
-  detail: lean       # 0.11.0 默认 lean=清单(0.11.1 起≤7行窗口)+权威todo+小块催办；full=0.10.x 完整块
+  detail: lean       # 默认 lean=清单(≤7行窗口)+权威todo+块内催办（无 synced / 无独立 section）；full=0.10.x 完整块
   maxIdleSteps: 6
   maxIdleMs: 180000
   autoSyncCurrent: true
@@ -223,8 +226,8 @@ observer:
   maxItems: 12       # lean 窗口上限；full 清单改按 doing 的 [-5, +∞) 开窗，不再受此值截断
   maxOutputs: 2
   maxTools: 3
-  refreshMs: 100000   # 0.10.0：90s→100s；同 rev 同档位窗口内观察块文本不变 → 零新增快照
-  emitSalience: 0.8   # 0.10.0：显著性门阈值（0..1）；超窗后 score<此值则攒住不发，0=关闭门退回 0.9.2
+  refreshMs: 100000   # 观察块防抖窗口；lean 同结构指纹/同 rev 窗口内复用，文本型 rev 变化须显著或达 3× 天花板
+  emitSalience: 0.8   # 显著性门阈值（0..1）；lean 文本型 rev 变化/同 rev 超窗后 score<此值则攒住不发，0=关闭门退回「超窗即重渲染」
   escalateMismatchCount: 3   # 0.13.0：板↔tasks.md 大幅不符的升级阈值（0=关闭升级）
 
 # 0.13.0：停滞判定阈值（原硬编码常量，现可调；默认值与旧行为逐一等价）。
@@ -235,6 +238,10 @@ observer:
 staleMs: 600000
 idleEndMs: 600000
 fileStaleMs: 120000
+
+# 单目标轮次预算上限（默认 25，整数 1–100，设置页可热调）：新目标默认取此值，也是 budget 上限；
+# 调低立即压低已有目标，调高只影响新目标与后续 budget（旧目标需手动 budget 加）。
+goalMaxRounds: 25
 ```
 
 另外 `progress_update` 的返回已补拉通道：`inFlight`（≤6 条 doing/blocked 明细）+ `time`（steps/elapsedSec/etaMin/etaBasis/staleMin）——模型本来就必调的确认调用现在同时就是"观察"。

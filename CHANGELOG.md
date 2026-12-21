@@ -20,6 +20,16 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.50-rc.4 (2026-12-22)
+
+**RC 4/4 — 文档与 BDD 镜像收口。**
+
+### 本轮细分
+- README 补 `goalMaxRounds` 配置行与 YAML 示例，重写观察者 lean / 显著性门与 goal 快照去重三节；CHANGELOG 记录本轮四组改动；受影响切片的 BDD 影子镜像哈希随源码刷新（46 切片全对齐）。
+
+### 兼容性
+rc 通道预发布，不影响 latest / 通道表 / Latest 徽标；正式版 0.26.50 最后封顶。
+
 ## 0.26.50-rc.3 (2026-12-22)
 
 **RC 3/4 — lean 观察块结构门与催办内联。**
