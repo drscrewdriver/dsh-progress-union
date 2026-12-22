@@ -21,6 +21,17 @@
 
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.51 (2026-12-22)
+
+**正式版封顶：设置项更名移位 + 换目标重算预算。**
+
+### 本轮内容
+- **`goalMaxRounds` 设置项更名为「总目标轮次预算上限」并移到设置卡最后一行**（英文 `Total goal round budget cap`）：同一会话同一时间只有一个目标，旧「单目标」措辞易被读成可并存多个目标。提示同步说明：`/progress-goal edit` 换成不同目标文本 = 目标切换，按当前设置上限重算预算（`roundsStarted` 清零、新 goal id、phase=active、armed，不继承旧目标的已用轮数/阻塞/完成态）；同一目标文本的 edit 不算切换、不重算。当前目标可用 `/progress-goal budget <n>` 指定数量调整预算（上限仍为该设置值，范围 1–100、默认 25）；调低设置仍立即压低已有目标。
+
+### 兼容性
+回 latest 与 Latest 徽标；`fixed` 通道随 latest 前进到 0.26.51，`rc` 与 `next` 通道保留 0.26.51-rc.1。
+
+
 ## 0.26.51-rc.1 (2026-12-22)
 
 **RC 1/1 — 设置项更名移位 + 换目标重算预算。**
