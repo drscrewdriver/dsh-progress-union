@@ -230,3 +230,50 @@ test('官方目标 active 时让路：不排队', async () => {
   await goalCmd(h, '目标Z')
   assert.equal(h.agent.followups.length, 0, '官方目标在跑时不得抢轮')
 })
+
+test('续轮异常：turn/end blocked 且本回合没有任何模型步 → 目标立刻 blocked，不再连烧预算', async () => {
+  const h = await booted()
+  await update(h, [{ title: 't1', status: 'doing' }])
+  await goalCmd(h, '目标E')
+  await runTurn(h) // round 1 正常（enter + idle）→ 派发 round 2
+  assert.equal(h.agent.followups.length, 2)
+  h.emit('turn/start', { turn: 2 })
+  h.emit('turn/end', { turn: 2, reason: { kind: 'blocked' } })
+  await flush()
+  const snap = await snapshotOf(h)
+  assert.equal(snap.goal.phase, 'blocked')
+  assert.match(snap.goal.blockedReason, /续轮异常/)
+  assert.equal(snap.goal.roundsStarted, 2)
+  await idle(h)
+  assert.equal(h.agent.followups.length, 2, '异常落 blocked 后 idle 不得再派下一轮')
+})
+
+test('续轮异常：正常走完模型步（有 step/start）的回合收尾不误标异常', async () => {
+  const h = await booted()
+  await update(h, [{ title: 't1', status: 'doing' }])
+  await goalCmd(h, '目标N')
+  await runTurn(h)
+  h.emit('turn/start', { turn: 2 })
+  h.emit('step/start', { turn: 2, step: 1 })
+  h.emit('turn/end', { turn: 2, reason: { kind: 'blocked' } })
+  await flush()
+  const snap = await snapshotOf(h)
+  assert.equal(snap.goal.phase, 'active', '有过模型步的 blocked 回合不走「续轮异常」标记')
+})
+
+test('孤儿轮次剥离后只剩上下文提醒：整步 reject，不得让模型只见环境不见任务', async () => {
+  const h = await booted()
+  await update(h, [{ title: 't1', status: 'doing' }])
+  await goalCmd(h, '目标M')
+  const stale = h.claim(h.agent.followups[0])
+  const forged = { ...stale, id: 'stale-round-m', source: { ...stale.source, round: 42 } }
+  const reminders = ['agent-instructions', 'runtime-context', 'skill-catalog'].map((kind) => ({
+    id: 'rem-' + kind, role: 'user', content: [{ type: 'text', text: '<system-reminder>x</system-reminder>' }], source: { kind },
+  }))
+  const hook = h.agentHooks.find((x) => x.type === 'agent/pre-step')
+  const decision = await hook.handler(
+    { turn: 1, step: 1, messages: [forged] },
+    async () => ({ kind: 'enter', messages: [forged, ...reminders] }),
+  )
+  assert.equal(decision.kind, 'reject', '剥离后只剩提醒时不能 enter')
+})

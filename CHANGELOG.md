@@ -19,7 +19,20 @@
 
 ### Fixed
 
+- **goal 续轮在 pre-step 被误判孤儿（续轮消息被剥离 / 整步 reject、连烧 25 轮预算）**：见 0.26.52-rc.1——身份栅栏改为按「当前目标 + 当前轮次」自愈收养；孤儿剥离后仅剩上下文提醒时整步 reject；`turn/end blocked` 且无 `step/start` 的续轮立即标 `blocked`（Blocker 含「续轮异常」），不再自动重排。
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
+
+## 0.26.52-rc.1 (2026-12-22)
+
+**RC 1/1 — 续轮身份栅栏自愈 + 续轮异常标记。**
+
+### 本轮细分
+- **pre-step 身份栅栏自愈**：goal 续轮消息来源绑定「当前目标 + 当前轮次」（goalId 匹配、phase=active、activation=armed、round 等于 roundsStarted 或 currentRound）即为合法续轮；内存 `attempt` 丢失、被误标 stale 或与消息漂移时不再把真轮次当孤儿剥掉，而是重建 attempt 并放行。此前漂移时会把 goal 消息从 decision 摘掉、只留运行环境提醒给模型（模型答「没有具体任务」，回合还记成正常完成），下一轮起剥离后为空被整步 reject（turn/end blocked），直到 25 轮预算烧完。
+- **孤儿轮次剥离后仅剩环境提醒 → 整步 reject**：剥离后若剩余消息只有 `agent-instructions` / `runtime-context` / `skill-catalog` 三类上下文提醒，绝不 enter（不让模型只看环境不见任务）；有真实用户消息或其它业务消息时仍只摘孤儿、不连坐。
+- **续轮异常标记**：goal 派出的回合若 `turn/end` 为 `blocked` 且本回合没有任何 `step/start`（进入模型步前就被宿主拒绝），立即把目标落 `blocked` 并写明「续轮异常：第 N 轮在进入模型步前被宿主拒绝（turn blocked，无 step），已停止自动续轮；排查后可用 /progress-goal resume 重试」，不再在 idle 边沿重排下一轮——同一故障从「烧完 maxRounds」收敛为 1 次可见异常；走过模型步的 blocked 回合不误标。
+
+### 兼容性
+rc/next 通道预发布，不影响 latest（0.26.51）与 Latest 徽标；正式版另行收口。
 
 ## 0.26.51 (2026-12-22)
 

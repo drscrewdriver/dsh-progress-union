@@ -465,6 +465,12 @@ function protocolText(sid: any) {
 }
 
 const hookedAgents = new WeakSet()
+/** 纯上下文提醒消息：不是用户任务，也不能单独撑起一次 enter。 */
+const CONTEXT_REMINDER_KINDS = new Set(['agent-instructions', 'runtime-context', 'skill-catalog'])
+function isContextReminder(message: any): boolean {
+  const kind = String((message && message.source && message.source.kind) || '')
+  return CONTEXT_REMINDER_KINDS.has(kind)
+}
 function installAgentHook(agent: any) {
   if (!agent || !agent.id || !agent.ctx) return
   if (hookedAgents.has(agent)) return
@@ -477,7 +483,8 @@ function installAgentHook(agent: any) {
 
       // /progress-goal 身份栅栏：目标续轮消息必须精确匹配 attempt，否则拒绝本步。
       // 但拒绝要精确到「这一条」：整步 reject 会把同一步里用户真正说的话一起丢掉。
-      const goalRound = stepMessages.find((m: any) => isGoalRoundMessage(m))
+      const goalRounds = stepMessages.filter((m: any) => isGoalRoundMessage(m))
+      const goalRound = goalRounds[0]
       let orphanRound = false
       if (goalRound) {
         const ds = driveStateFor(agent)
@@ -485,16 +492,21 @@ function installAgentHook(agent: any) {
         const src = goalRound.source
         const current = states.get(sid)
         const g = current && current.goal
-        // 与目标本体的一致性：同一目标 + 仍 active/armed + 轮次正好等于已派发计数。
+        // 与目标本体的一致性：同一目标 + 仍 active/armed + 轮次对齐。
+        // 0.26.52：派发时 roundsStarted 与 currentRound 同时写成本轮；正在跑的这一轮以二者任一命中为准
+        // （只有 roundsStarted 会随后续计数前进，currentRound 只属于在飞的那一轮）。
+        const roundAligned = Boolean(g) && (src.round === Number(g.roundsStarted) || src.round === Number(g.currentRound))
         const goalCurrent = Boolean(
           g && g.id === src.goalId && g.phase === 'active' && g.activation === 'armed' &&
-          src.round === g.roundsStarted
+          roundAligned &&
+          goalRounds.every((m: any) => m.source.goalId === src.goalId && m.source.round === src.round && m.source.revision === src.revision)
         )
-        const valid = Boolean(attempt && sameGoalSource(goalRound, attempt) && !attempt.stale && goalCurrent)
-        if (valid) attempt.phase = 'claimed'
-        else if (goalCurrent && !attempt) {
-          // 重启自愈：宿主重启后内存 attempt 丢了，但这一轮在持久化 inbox 里还在，
-          // 且来源绑定本目标、轮次对齐 → 收养它（重建 attempt），别把排队中的一轮静默吞掉。
+        if (goalCurrent) {
+          // 认领 + 自愈（0.26.52）：来源绑定「当前目标 + 当前轮次」（source kind 由本插件独占），就是合法续轮。
+          // 内存 attempt 丢失、被误标 stale 或与消息漂移都不能把正在跑的这一轮当孤儿剥掉——旧逻辑只在
+          // `attempt 缺失或完全匹配` 时放行，漂移时会把 goal 消息从 decision 里摘掉，模型只见环境提醒、
+          // 回合却记成正常完成；下一轮又因剥离后空列表被 reject，直到 25 轮预算烧完。
+          if (attempt && sameGoalSource(goalRound, attempt)) attempt.phase = 'claimed'
           ds.attempt = {
             goalId: src.goalId,
             revision: src.revision,
@@ -502,6 +514,7 @@ function installAgentHook(agent: any) {
             messageId: goalRound.id,
             phase: 'claimed',
             stale: false,
+            at: attempt && sameGoalSource(goalRound, attempt) && attempt.at ? attempt.at : now(),
           }
         } else {
           // 孤儿轮次：目标已 clear/换目标/轮次已推进（或显式 stale）。
@@ -516,6 +529,9 @@ function installAgentHook(agent: any) {
         if (!decision || decision.kind !== 'enter' || !Array.isArray(decision.messages)) return decision
         const kept = decision.messages.filter((m: any) => !isGoalRoundMessage(m))
         if (kept.length === 0) return { kind: 'reject' }
+        // 0.26.52：剥掉孤儿轮次后若只剩运行环境提醒（instructions / runtime-context / skill-catalog），
+        // 必须整步 reject——把这些送进模型只会得到「没有具体任务」的一次空转，还会被记成正常完成。
+        if (kept.every((m: any) => isContextReminder(m))) return { kind: 'reject' }
         return { ...decision, messages: kept }
       }
       try {

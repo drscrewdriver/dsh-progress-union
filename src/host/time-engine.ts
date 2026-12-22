@@ -764,6 +764,21 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'turn/end') {
       handleConnectTurnEnd(sid, event.data)
+      // 0.26.52：续轮异常检测——goal 派出的回合在进入模型步前就被宿主拒绝（reject → turn/end blocked，
+      // 全程没有 step/start）：这不是「模型推进失败」，是续轮链路故障。立即把目标标 blocked 并写明异常，
+      // 停止自动续轮；否则同一故障会每轮复制一次，直到把 maxRounds 预算（默认 25 轮）全部烧光。
+      try {
+        const reasonKind = String((event.data && event.data.reason && event.data.reason.kind) || '')
+        const ob = obsOf(sid)
+        const st = states.get(sid)
+        const g = st && st.goal
+        const round = g && Number.isSafeInteger(Number(g.currentRound)) ? Number(g.currentRound) : 0
+        if (reasonKind === 'blocked' && !(Number(ob.turnSteps) > 0) && round > 0 &&
+            g.phase === 'active' && g.activation === 'armed') {
+          blockGoal(sid, `续轮异常：第 ${round} 轮在进入模型步前被宿主拒绝（turn blocked，无 step），已停止自动续轮；排查后可用 /progress-goal resume 重试`)
+          try { ctx.logger?.warn?.(`progress-union: goal round ${round} was blocked before any model step on session ${sid} — goal marked blocked (abnormal round)`) } catch (_err) {}
+        }
+      } catch (_err) {}
       // 0.12.0 R2/R3：收尾事实（未完成项 / doing 标题 / 本回合调用数）留给下一次
       // 模型请求做一次可见核对——宿主有 turn 阻断缝，本插件故意不用；注入是唯一不越权的面。
       try {
