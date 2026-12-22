@@ -11,8 +11,8 @@
 | latest | 0.26.51 | latest |
 | fixed | 0.26.51 | live |
 | nolatest | 0.26.2 | frozen |
-| rc | 0.26.51-rc.1 | live |
-| next | 0.26.51-rc.1 | live |
+| rc | 0.26.52-rc.1 | live |
+| next | 0.26.52-rc.1 | live |
 <!-- channel-table:end -->
 
 ## Unreleased
