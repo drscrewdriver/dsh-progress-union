@@ -53,7 +53,7 @@ export const TIDY_LOG_MAX = 10
 export const GOAL_DEFAULT_MAX_ROUNDS = 25
 export const GOAL_MAX_ROUNDS_LIMIT = 100
 
-/** 统一解析单目标轮次预算上限：非整数/小于 1 回落到默认 25，大于 100 截到 100。 */
+/** 统一解析总目标轮次预算上限：非整数/小于 1 回落到默认 25，大于 100 截到 100。 */
 export function resolveGoalMaxRounds(value: unknown): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) return GOAL_DEFAULT_MAX_ROUNDS
   return Math.min(value, GOAL_MAX_ROUNDS_LIMIT)

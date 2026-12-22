@@ -2,7 +2,7 @@
 # @bdd-anchor: DEFAULT_CONFIG
 # @bdd-anchor: RuntimeConfig
 # @bdd-anchor: buildConfig
-# @bdd-hash: 6811d5acaa40
+# @bdd-hash: 0fd154cb9799
 
 Feature: host/config
   作为本仓维护者

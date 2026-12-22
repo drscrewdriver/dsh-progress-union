@@ -1,6 +1,6 @@
 # @bdd-source: src/client/settings-panel.ts
 # @bdd-anchor: ProgressUnionSettings
-# @bdd-hash: 4edff67c110e
+# @bdd-hash: 94505969162a
 
 Feature: client/settings-panel
   作为本仓维护者

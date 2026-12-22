@@ -213,8 +213,9 @@ export const Config = z.object({
   // 0.12.0 R3/R4：超长回合的 goal 建议与段预算。
   //   goalAuto=off 时零注入（逐字退回 0.11.x）；suggest 只建议；arm 直接开插件目标。
   goalAuto: z.union(['off', 'suggest', 'arm']).default('suggest').volatile(),
-  // Per-goal round budget cap (1..100, default 25). New goals default to this value;
-  // lowering clamps existing goals immediately, raising only affects new goals and later budget.
+  // Total goal round budget cap (1..100, default 25). One goal at a time; switching goals
+  // recalculates the budget from this value. Lowering clamps the current goal immediately;
+  // raising only affects new goals and later /progress-goal budget <n>.
   goalMaxRounds: z.number().step(1).min(1).max(100).default(25).volatile(),
   // 0.18.3 R17：用户插话的语义。yield = 只让出当前轮、目标继续（默认）；
   // block = 显式停下等用户点继续。事件路径永不写 paused；旧值 'pause' 运行期按 'block' 处理。

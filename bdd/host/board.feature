@@ -5,7 +5,7 @@
 # @bdd-anchor: MAX_CHANGES
 # @bdd-anchor: MAX_USER_CHANGES
 # @bdd-anchor: MAX_TITLE
-# @bdd-hash: 33adad6950ff
+# @bdd-hash: fdf2b61bbe3a
 
 Feature: host/board
   作为本仓维护者

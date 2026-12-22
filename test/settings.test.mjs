@@ -127,6 +127,11 @@ test('goalMaxRounds：volatile 叶子、默认 25、范围 1..100、表单与 zh
   assert.equal(hints.length, 2, 'setGoalMaxRoundsHint 必须 zh/en 各一份')
   assert.ok(titles.every((v) => v.trim().length > 0))
   assert.ok(hints.every((v) => /1–100/.test(v)), '两份提示都要写明范围 1–100')
+  assert.deepEqual(titles, ['总目标轮次预算上限', 'Total goal round budget cap'], '标题必须是「总目标轮次预算上限」，不能写成「单目标」')
+  assert.ok(hints.every((v) => /edit/.test(v) && /budget <n>/.test(v)), '提示必须说明换目标重算预算与 budget <n> 指定数量调整')
+  const goalRowAt = src.indexOf("topNumberInput('goalMaxRounds'")
+  const segmentRowAt = src.indexOf("topNumberInput('segmentSteps'")
+  assert.ok(segmentRowAt >= 0 && goalRowAt > segmentRowAt, 'goalMaxRounds 必须排在段预算步数之后：本卡最后一行')
 })
 
 test('客户端：设置卡双座位（settings.section + plugins.bundle.config）且走 configForms 句柄', () => {

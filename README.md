@@ -128,7 +128,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 | `archiveHandoffTurns` | `3` | handoff 回看 turn 数 |
 | `archiveInjectOnResume` | `true` | 重启后自动注入一次 |
 | `archiveMaxBytes` | `32768` | 单版上限 |
-| `goalMaxRounds` | `25` | 单目标轮次预算上限（整数 1–100，设置页可热调）；新目标默认取此值，也是 `/progress-goal budget` 上限。调低立即压低已有目标；调高只影响新目标，旧目标需用 `budget` 手动加 |
+| `goalMaxRounds` | `25` | 总目标轮次预算上限（整数 1–100，设置页可热调，设置卡最后一行）；同一会话只有一个目标，新目标默认取此值，也是 `/progress-goal budget <n>` 的上限；`/progress-goal edit` 换成新目标 = 目标切换，按此值重算预算并清零轮数。调低立即压低已有目标；调高只影响新目标，当前目标可用 `budget <n>` 指定数量加回 |
 
 ## 使用
 
@@ -142,7 +142,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 - `/progress-goal <objective>` 建目标即点火：立刻派发第 1 轮，不用再发一条消息催它。
 - 每轮走同一会话：回合收尾（`agent/status → idle`）派发下一轮；模型用 `progress_goal_report` 报
   `continue` / `complete`（须全板 done + evidence）/ `blocked`（同因连续 3 轮落 `blocked`）。
-- 单目标预算默认 **25 轮**：设置项 `goalMaxRounds`（volatile、整数 1–100、默认 25，设置页可热调）同时决定新目标默认 `maxRounds` 与 `/progress-goal budget <n>` 上限。调低立即压低已有目标（`roundsStarted` 已超上限时下一次驱动落 `blocked`，不重置轮数）；调高只影响新目标与后续 `budget`，旧目标需手动 `budget` 加；旧状态 `maxRounds` 超当前上限时读取即归一到上限；非法值回落 25、运行期 >100 截到 100。预算用尽自动落 `blocked`；`/progress-goal resume` 重新武装并点火
+- 总目标轮次预算默认 **25 轮**：设置项 `goalMaxRounds`（volatile、整数 1–100、默认 25，设置页可热调）同时决定新目标默认 `maxRounds` 与 `/progress-goal budget <n>` 的上限。同一会话同一时间只有一个目标；`/progress-goal edit <新目标>` 换成不同目标文本 = 目标切换：按当前上限重算预算（`roundsStarted` 清零、新 goal id、phase=active、armed，不继承旧目标的已用轮数/阻塞/完成态）；编辑成同一目标文本不算切换、不重算。当前目标可用 `/progress-goal budget <n>` 指定数量调整预算（`min(n, 上限)`，`n` 须为 ≥1 整数）。调低设置立即压低已有目标（`roundsStarted` 已超上限时下一次驱动落 `blocked`，不重置轮数）；调高只影响新目标与后续 `budget`，旧目标需手动 `budget <n>` 加；旧状态 `maxRounds` 超当前上限时读取即归一到上限；非法值回落 25、运行期 >100 截到 100。预算用尽自动落 `blocked`；`/progress-goal resume` 重新武装并点火
   （**active 也能 resume**：重启/崩溃后目标还活着但驱动器没跑时，这是回到循环的那条路）。
 - **重启自愈**：宿主重启或崩溃后，armed 目标在会话重新挂载时会自动补一次点火（延迟约 2.5s，多会话
   错开排队）。上一次进程遗留的排队轮次会被撤掉重排，不会「既不执行又挡住新轮」；重启前已在 inbox
@@ -239,8 +239,9 @@ staleMs: 600000
 idleEndMs: 600000
 fileStaleMs: 120000
 
-# 单目标轮次预算上限（默认 25，整数 1–100，设置页可热调）：新目标默认取此值，也是 budget 上限；
-# 调低立即压低已有目标，调高只影响新目标与后续 budget（旧目标需手动 budget 加）。
+# 总目标轮次预算上限（默认 25，整数 1–100，设置页可热调）：同一会话只有一个目标；
+# 新目标默认取此值，也是 /progress-goal budget <n> 的上限；/progress-goal edit 换成新目标 = 目标切换，按此值重算预算（轮数清零）。
+# 调低立即压低已有目标，调高只影响新目标与后续 budget（当前目标用 budget <n> 指定数量加回）。
 goalMaxRounds: 25
 ```
 

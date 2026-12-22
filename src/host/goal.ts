@@ -264,8 +264,18 @@ export function createGoalDomain(deps: GoalDeps): GoalDomain {
     if (state.goal.phase === 'idle') throw new Error('没有可编辑的目标')
     const clean = text(objective, 600)
     if (!clean) throw new Error('目标内容不能为空')
-    state.goal.objective = clean
-    if (state.goal.phase === 'complete') {
+    if (clean !== state.goal.objective) {
+      // 换目标 = 目标切换：同一会话同一时间只有一个目标。新目标按当前总预算上限重算预算
+      // （轮数从 0 起、新 goal id），不继承旧目标已用掉的轮数、阻塞或完成状态。
+      state.goal = {
+        ...emptyGoal(),
+        objective: clean,
+        maxRounds: resolveGoalMaxRounds(cfg.goalMaxRounds),
+        phase: 'active',
+        activation: 'armed',
+      }
+    } else if (state.goal.phase === 'complete') {
+      state.goal.objective = clean
       state.goal.phase = 'active'
       state.goal.activation = 'armed'
       state.goal.roundsStarted = 0

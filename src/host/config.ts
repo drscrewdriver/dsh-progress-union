@@ -64,8 +64,9 @@ export const DEFAULT_CONFIG = {
   },
   // 0.12.0 R3/R4：超长回合 goal 建议 / 段预算 / 收段整理 / 失败诊断日志
   goalAuto: 'suggest', // off | suggest | arm
-  // Per-goal round budget default and cap (1..100, hot-reloaded). Lowering the cap
-  // immediately clamps existing goals; raising it affects new goals and later /budget.
+  // Total goal round budget default and cap (1..100, hot-reloaded). One goal at a time;
+  // switching goals recalculates from this value. Lowering clamps the current goal;
+  // raising affects new goals and later /progress-goal budget <n> only.
   goalMaxRounds: 25,
   // 0.18.3 W0：用户插话让路（yield，默认）/ 显式停下（block）；G-INV 兜底周期（0=关）。
   goalPreempt: 'yield', // yield | block（旧值 'pause' 运行期按 block 处理）

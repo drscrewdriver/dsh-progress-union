@@ -108,6 +108,51 @@ test('resolveGoalMaxRounds：非法回落 25，超过 100 截到 100', () => {
   assert.equal(resolveGoalMaxRounds(101), 100, '绕过 schema 的 101 必须在运行期截到 100')
 })
 
+test('edit 换成新目标 = 目标切换：从阻塞态重开并按住当前上限重算预算（轮数清零）', async () => {
+  // 旧目标：25 轮预算已用尽 → blocked；上限调到 50 后 edit 成新目标，应按 50 重算并从第 1 轮开始。
+  const h = await bootedWithGoal({ goalMaxRounds: 50 }, {
+    maxRounds: 25,
+    roundsStarted: 25,
+    phase: 'blocked',
+    activation: 'disarmed',
+    blockedReason: '达到预算上限 25 轮',
+  })
+  let r = await cmd(h, 'status')
+  assert.match(r.text, /Status: blocked/)
+  assert.ok(r.text.includes('Rounds: 25/25'), r.text)
+  r = await cmd(h, 'edit 新目标：做另一件事')
+  assert.equal(r.kind, 'success', r.text)
+  assert.ok(r.text.includes('Objective: "新目标：做另一件事"'), r.text)
+  assert.match(r.text, /Status: active/)
+  assert.ok(r.text.includes('Rounds: 1/50'), '换目标必须按当前上限 50 重算预算并立即点火第 1 轮：' + r.text)
+  let snap = await snapshotOf(h)
+  assert.notEqual(snap.goal.id, 'goal_budget_fixture', '换目标应生成新的 goal id')
+  assert.equal(snap.goal.maxRounds, 50)
+  assert.equal(snap.goal.roundsStarted, 1)
+  assert.equal(snap.goal.phase, 'active')
+  assert.equal(snap.goal.activation, 'armed')
+  assert.equal(snap.goal.blockedStreak, 0)
+  assert.equal(snap.goal.blockedReason, null)
+  assert.equal(snap.goal.currentRound, 1)
+  const switchedId = snap.goal.id
+
+  // 换完目标后可用指定数量调整当前目标预算（受总上限 50 约束）。
+  r = await cmd(h, 'budget 7')
+  assert.equal(r.kind, 'success')
+  assert.ok(r.text.includes('Rounds: 1/7'), r.text)
+  r = await cmd(h, 'budget 80')
+  assert.ok(r.text.includes('Rounds: 1/50'), 'budget 指定数量不得超过总目标轮次预算上限 50：' + r.text)
+
+  r = await cmd(h, 'budget 9')
+  assert.ok(r.text.includes('Rounds: 1/9'), r.text)
+  // 同一目标文本再 edit 不算切换：不重算预算、不换 id。
+  r = await cmd(h, 'edit 新目标：做另一件事')
+  assert.ok(r.text.includes('Rounds: 1/9'), '同一目标的 edit 不得重置预算：' + r.text)
+  snap = await snapshotOf(h)
+  assert.equal(snap.goal.id, switchedId, '同一目标的 edit 不得换 goal id')
+  assert.equal(snap.goal.maxRounds, 9)
+})
+
 function seededRecords(goalOverrides = {}) {
   return {
     [RECORD_KEY]: {
