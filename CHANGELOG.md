@@ -8,8 +8,8 @@
 <!-- channel-table:begin 由 _tools/channel-coverage.mjs --write-table 生成，勿手改 -->
 | 通道 | 目标版本 | 状态 |
 |---|---|---|
-| latest | 0.26.52 | latest |
-| fixed | 0.26.52 | live |
+| latest | 0.26.53 | latest |
+| fixed | 0.26.53 | live |
 | nolatest | 0.26.2 | frozen |
 | rc | 0.26.52-rc.1 | live |
 | next | 0.26.52-rc.1 | live |
