@@ -127,6 +127,19 @@ test('staleOf：板在场以 board.updatedAt 计，超 fileStaleMs 才报分钟�
   assert.equal(engine.staleOf('unknown', 1000000), 0, '无参照点给 0')
 })
 
+test('staleOf：板已关闭但仍有条目时照常按 updatedAt 报陈旧（暂停会话不得永远显示运行中）', () => {
+  const states = new Map()
+  const taskMap = new Map()
+  states.set('paused', { enabled: false, updatedAt: 1000000, items: [{ status: 'doing', percent: 10 }] })
+  states.set('running', { enabled: false, updatedAt: 1000000, items: [{ status: 'doing', percent: 10 }] })
+  taskMap.set('running', { active: true, lastActivityAt: 1000000 + 110000 })
+  const { engine } = engineOf({ states, taskMap, now: () => 1000000 })
+  assert.equal(engine.staleOf('paused', 1000000 + 130000), 2, '关板停摆：130 秒 → 2 分钟，enabled=false 不豁免')
+  assert.equal(engine.staleOf('paused', 1000000 + 60000), 0, '关板但仍在阈值内不报陈旧')
+  assert.equal(engine.staleOf('running', 1000000 + 130000), 0, '关板但回合还在跑：按 lastActivityAt 计，20 秒不算陈旧')
+  assert.equal(engine.staleOf('running', 1000000 + 240000), 2, '回合跑到 130 秒前仍有活动，追平 lastActivityAt')
+})
+
 test('构造期：事件订阅进 disposers，sweepTimer 是活的定时器且可清掉', () => {
   const { engine, disposers, handlers } = engineOf()
   assert.ok(disposers.length >= 6, '事件 disposer 都要进卸载栈，实际 ' + disposers.length)

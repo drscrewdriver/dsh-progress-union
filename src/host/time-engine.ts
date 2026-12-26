@@ -313,7 +313,11 @@ function staleOf(sessionId: any, atMs: any) {
   const t = taskMap.get(sessionId)
   let ref = 0
   if (state && state.enabled && state.items.length > 0) ref = Number(state.updatedAt) || 0
-  else if (t && t.active) ref = Number(t.lastActivityAt) || 0
+  // 关板后仍有条目：回合在跑时以自动层活动为准，回合停下（暂停/中断）后
+  // 必须回落到板自身的 updatedAt。否则 staleMin 恒为 0，消费方会把暂停的
+  // 会话永远当成运行中，而不是让它进入搁置区的停滞条。
+  if (!ref && t && t.active) ref = Number(t.lastActivityAt) || 0
+  if (!ref && state && Array.isArray(state.items) && state.items.length > 0) ref = Number(state.updatedAt) || 0
   if (!ref) return 0
   const gap = atMs - ref
   return gap > Number(cfg.fileStaleMs) ? Math.max(1, Math.round(gap / 60000)) : 0

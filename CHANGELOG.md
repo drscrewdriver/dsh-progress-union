@@ -22,6 +22,12 @@
 - **goal 续轮在 pre-step 被误判孤儿（续轮消息被剥离 / 整步 reject、连烧 25 轮预算）**：见 0.26.52-rc.1——身份栅栏改为按「当前目标 + 当前轮次」自愈收养；孤儿剥离后仅剩上下文提醒时整步 reject；`turn/end blocked` 且无 `step/start` 的续轮立即标 `blocked`（Blocker 含「续轮异常」），不再自动重排。
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.54 (2026-12-26)
+
+### Fixed
+
+- **板关闭但仍有条目的会话 staleMin 恒为 0（暂停会话被看板当成永远运行中）**：`staleOf` 原先只在 `state.enabled === true` 时用 `state.updatedAt` 计时；`/progress off` 或面板暂停后 `enabled=false` 且回合不再 active，参照点归零 → `staleMin` 永远 0。现在只要板里还有条目就按 `updatedAt` 照常计算陈旧分钟数，与 `buildAnchor` 仍发布 summary/items 的行为一致；dsh-union-taskboard 等消费方据 `staleMin` 把停滞未完成的会话归入搁置区停滞条。回归测试：`test/time-engine.test.mjs` 新增 `enabled:false` + 条目的用例。
+
 ## 0.26.53 (2026-12-26)
 
 **修复：betterSidebar 服务替换后进度板页签重绑（不再停在旧服务或丢失页签）。**
