@@ -22,6 +22,13 @@
 - **goal 续轮在 pre-step 被误判孤儿（续轮消息被剥离 / 整步 reject、连烧 25 轮预算）**：见 0.26.52-rc.1——身份栅栏改为按「当前目标 + 当前轮次」自愈收养；孤儿剥离后仅剩上下文提醒时整步 reject；`turn/end blocked` 且无 `step/start` 的续轮立即标 `blocked`（Blocker 含「续轮异常」），不再自动重排。
 - **`fixed` 通道随 `latest` 前进**：registry 上 `fixed` 停在 0.26.48，与本仓登记的语义（2026-12-17 起随 `latest` 前进）不符；已重指到 `0.26.49`，`_tools/channel-registry.json` 的 target 与上方通道表同步更新，`node _tools/channel-coverage.mjs --only dsh-progress-union --check` 全绿。
 
+## 0.26.53 (2026-12-26)
+
+**修复：betterSidebar 服务替换后进度板页签重绑（不再停在旧服务或丢失页签）。**
+
+- `src/client/index.ts`：进度板页签改经 `ctx.inject` 订阅 `betterSidebar` 作用域；首启已有服务、晚到或被替换时都注册到当前服务，服务撤回时恢复 native 页签并释放注册；旧作用域清理带归属守卫，不误删新服务的注册。
+- 测试：新增 `test/client-surface-rebind.test.mjs`，覆盖服务撤回、直接替换、重复回调不重注册与旧作用域清理时序。
+
 ## 0.26.52 (2026-12-22)
 
 **正式版封顶：续轮身份栅栏自愈 + 续轮异常标记。**
