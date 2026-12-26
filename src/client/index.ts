@@ -49,6 +49,11 @@ const registration = {
      */
     let surface = 'none'
     let nativeDisposer = null
+    // better-sidebar 当前绑定的 service 及其 tab 注册 disposer。
+    // 服务按生命周期重建（HMR / 插件更新）时，绑定随 inject scope 清理并重绑。
+    let boundBar = null
+    let boundBarDispose = null
+    let disposed = false
 
     // 双座位注册：顶层设置分节（settings.section）+ 插件详情页配置卡
     // （plugins.bundle.config，keyed by **包名**）。
@@ -95,7 +100,7 @@ const registration = {
      * 落回宿主那一路兜底（顶多是没开成，不能把整排 utilities 带崩）。
      */
     const openPanel = () => {
-      const service = surface === 'bar' ? betterSidebarRef.service : null
+      const service = surface === 'bar' && boundBar ? boundBar : null
       if (service && typeof service.openTab === 'function') {
         try {
           service.openTab({ type: BS_TAB_ID })
@@ -158,10 +163,8 @@ const registration = {
      * better-sidebar 的底部工作台（W2 页签）。右栏被接管后两边状态互不可见，
      * 所以判可见性时两处都问一遍；问不出来就当作「没展开」，入口只会打开。
      */
-    const betterSidebarRef = { service: null }
-
     const activeBetterSidebarTabId = () => {
-      const service = betterSidebarRef.service
+      const service = boundBar
       if (!service || typeof service.getSnapshot !== 'function') return ''
       let state
       try {
@@ -188,7 +191,7 @@ const registration = {
      * 所以先模拟点掉 ×（close 页签），再把整栏收起来；两步各自兜住软依赖。
      */
     const hideBoardIfShown = () => {
-      const service = betterSidebarRef.service
+      const service = boundBar
       try {
         if (service && activeBetterSidebarTabId() === BS_TAB_ID && typeof service.closeTab === 'function') {
           service.closeTab(BS_TAB_ID)
@@ -237,69 +240,84 @@ const registration = {
       openPanel()
     }
 
+    /*
+     * native 面（宿主原生右栏）用显式句柄管理：交接给 better-sidebar 时整席释放，
+     * bar 服务撤回时可以原样重新 seat。这里不能用根 ctx.effect —— 根 effect 只在
+     * 插件卸载时释放，服务重建带不走它，释放后也无法重建。
+     */
     const registerOnNative = () => {
-      if (surface !== 'none') return
+      if (disposed || surface !== 'none' || nativeDisposer) return
       surface = 'native'
       const disposers = []
-      safeEffect(
-        'right sidebar type',
-        () => {
-          const dispose = ctx.sidebarRightTabs.register({
-            id: RIGHT_TAB_ID,
-            kind: RIGHT_TAB_KIND,
-            priority: 'extension',
-            title: () => t('nav'),
-            /*
-             * 引导页条目 = 独立入口。没有它，类型虽然注册成功，却只存在于
-             * 「已打开的 tab」里：侧栏被 better-sidebar 接管时（它把宿主
-             * guide() 的条目搬进自己的开始页），用户没有任何地方能点开本板，
-             * 只能先点头部按钮，入口不可发现。
-             */
-            guide: [
-              {
-                id: RIGHT_TAB_ID,
-                order: 20,
-                title: () => t('nav'),
-                description: () => t('bsDesc'),
-                // 宿主契约：guide[].icon 缺席时引导页画占位方块（0.9.2 现场
-                // 「进度板无图标」）。ProgressNavIcon 已是 ({size}) => svg，
-                // 与 ComponentType<IconProps> 兼容，直接复用 BS 面同一枚字形。
-                icon: ProgressNavIcon,
-              },
-            ],
-          })
-          disposers.push(dispose)
-          return dispose
-        },
+      const seat = (label, register) => {
+        try {
+          const dispose = register()
+          if (typeof dispose === 'function') disposers.push(dispose)
+        } catch (error) {
+          console.warn('[progress-union] ' + label + ' 注册失败', error)
+        }
+      }
+      seat('right sidebar type', () =>
+        ctx.sidebarRightTabs.register({
+          id: RIGHT_TAB_ID,
+          kind: RIGHT_TAB_KIND,
+          priority: 'extension',
+          title: () => t('nav'),
+          /*
+           * 引导页条目 = 独立入口。没有它，类型虽然注册成功，却只存在于
+           * 「已打开的 tab」里：侧栏被 better-sidebar 接管时（它把宿主
+           * guide() 的条目搬进自己的开始页），用户没有任何地方能点开本板，
+           * 只能先点头部按钮，入口不可发现。
+           */
+          guide: [
+            {
+              id: RIGHT_TAB_ID,
+              order: 20,
+              title: () => t('nav'),
+              description: () => t('bsDesc'),
+              // 宿主契约：guide[].icon 缺席时引导页画占位方块（0.9.2 现场
+              // 「进度板无图标」）。ProgressNavIcon 已是 ({size}) => svg，
+              // 与 ComponentType<IconProps> 兼容，直接复用 BS 面同一枚字形。
+              icon: ProgressNavIcon,
+            },
+          ],
+        }),
       )
-      safeEffect(
-        'right sidebar body',
-        () => {
-          const dispose = ctx.slots.inject('sidebar.right.pane.tab', () =>
-            ctx.slots.register(
-              {
-                name: 'sidebar.right.pane.tab',
-                key: RIGHT_TAB_ID,
-                locale: NS,
-                inject: () => ({
-                  wakeAgent,
-                  usage: usageApi,
-                }),
-              },
-              ProgressSidePanel,
-            ),
-          )
-          disposers.push(dispose)
-          return dispose
-        },
+      seat('right sidebar body', () =>
+        ctx.slots.inject('sidebar.right.pane.tab', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.right.pane.tab',
+              key: RIGHT_TAB_ID,
+              locale: NS,
+              inject: () => ({
+                wakeAgent,
+                usage: usageApi,
+              }),
+            },
+            ProgressSidePanel,
+          ),
+        ),
       )
       nativeDisposer = () => {
-        for (const dispose of disposers) {
+        for (const dispose of disposers.splice(0)) {
           try {
             if (typeof dispose === 'function') dispose()
           } catch (_error) {
             // 半拆的原生座位不能挡住交接
           }
+        }
+      }
+    }
+
+    const releaseNative = () => {
+      const release = nativeDisposer
+      nativeDisposer = null
+      if (typeof release === 'function') {
+        try {
+          release()
+        } catch (_error) {
+          // 半拆的原生座位不能挡住交接
         }
       }
     }
@@ -352,29 +370,54 @@ const registration = {
      * 软依赖：用 deferred inject 等它出现，package.json 的 dsh.client.inject 与
      * dependencies 都不写它；未安装时此块保持 PENDING → 静默跳过，不影响 W1。
      */
-    const registerOnBar = (service) => {
-      if (!service || typeof service.registerTab !== 'function') return
-      if (surface === 'bar') return
-      if (surface === 'native') {
+    const releaseBarBinding = () => {
+      const dispose = boundBarDispose
+      boundBarDispose = null
+      const service = boundBar
+      boundBar = null
+      if (typeof dispose === 'function') {
+        try {
+          dispose()
+        } catch (_error) {
+          // 半拆的 bar 座位不能挡住回落 native / 换绑新服务
+        }
+      }
+      return service
+    }
+
+    /*
+     * 一次 better-sidebar 绑定的清理：只清理「仍然绑定该 service」的作用域。
+     * 迟到的旧 scope cleanup 因此不会误清新绑定；清理后 surface 回 none 并重新
+     * seat native（bar 服务消失时用户仍有宿主右栏可用）。
+     */
+    const cleanupBarScope = (service) => {
+      if (boundBar !== service) return
+      releaseBarBinding()
+      surface = 'none'
+      registerOnNative()
+    }
+
+    try {
+      ctx.inject(['betterSidebar'], (scope) => {
+        const svc =
+          scope && (scope.betterSidebar ?? (typeof scope.get === 'function' ? scope.get('betterSidebar') : undefined))
+        if (!svc || typeof svc.registerTab !== 'function') return
+        if (boundBar === svc) {
+          // 同一 service 的重复回调：注册已经在了，只保证作用域销毁时仍走清理（幂等）。
+          if (typeof scope.effect === 'function') scope.effect(() => () => cleanupBarScope(svc), 'progress-union: better-sidebar tab')
+          return () => cleanupBarScope(svc)
+        }
+        // 同一生命周期里直接换到另一个 service（未先清理旧 scope 的边界）：先释放旧注册。
+        if (boundBar) releaseBarBinding()
         // 交接：原生面整体让位（类型 + 座位一起释放）。BS 随后把本板镜像成宿主
         // 原生引导卡，引导页因此只剩一张「进度板」；裸宿主上永不走这一支。
-        const release = nativeDisposer
-        nativeDisposer = null
+        const hadNative = nativeDisposer !== null
+        releaseNative()
+        surface = 'bar'
+        boundBar = svc
+        let dispose
         try {
-          if (release) release()
-        } catch (_error) {
-          // 半拆的原生座位不能挡住交接
-        }
-        console.info('[progress-union] surface=bar（自 native 交接）')
-      } else {
-        console.info('[progress-union] surface=bar')
-      }
-      surface = 'bar'
-      betterSidebarRef.service = service
-      // disposer 绑插件作用域（与 dsh-brief-sidebar 同式），不绑到达上下文。
-      ctx.effect(
-        () =>
-          service.registerTab({
+          dispose = svc.registerTab({
             id: BS_TAB_ID,
             title: () => t('nav'),
             description: () => t('bsDesc'),
@@ -390,18 +433,35 @@ const registration = {
                 usage: usageApi,
                 wakeAgent,
               }),
-          }),
-        'progress-union: better-sidebar tab',
-      )
-    }
-
-    try {
-      ctx.inject(['betterSidebar'], (bs) => {
-        registerOnBar(bs.betterSidebar)
+          })
+        } catch (error) {
+          console.warn('[progress-union] better-sidebar tab 注册失败', error)
+          boundBar = null
+          surface = 'none'
+          registerOnNative()
+          return
+        }
+        boundBarDispose = typeof dispose === 'function' ? dispose : null
+        console.info(hadNative ? '[progress-union] surface=bar（自 native 交接）' : '[progress-union] surface=bar')
+        // 返回 cleanup（Cordis 在依赖撤回时调用）；同时挂进 scope.effect 兜底。
+        // 两者都落到幂等的 cleanupBarScope：第一次释放，第二次因 boundBar 已换而 no-op。
+        if (typeof scope.effect === 'function') scope.effect(() => () => cleanupBarScope(svc), 'progress-union: better-sidebar tab')
+        return () => cleanupBarScope(svc)
       })
     } catch (error) {
       console.warn('[progress-union] better-sidebar tab 注册失败', error)
     }
+
+    // 插件根只保留这一处卸载清扫：释放当前生效的 bar 绑定或 native 座位。
+    ctx.effect(
+      () => () => {
+        disposed = true
+        if (boundBar) releaseBarBinding()
+        surface = 'none'
+        releaseNative()
+      },
+      'progress-union: surface cleanup',
+    )
 
     // 原生面最后落：BS 已就绪时上面那步是同步回调，surface 已是 'bar'，这里直接
     // 返回；BS 后到时先落原生面，到达后再由 registerOnBar 交接回 bar。

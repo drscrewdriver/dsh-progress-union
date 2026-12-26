@@ -102,7 +102,9 @@ test('W1: 头部入口注册仍在，且带渲染兜底与分面隔离', () => {
   // 分面隔离：任一入口注册失败不得中止 apply（否则图标/迷你条/右栏页签一起消失）
   assert.match(src, /const safeEffect = \(label, register\) =>/, '必须有分面隔离助手')
   const safeCalls = src.match(/^\s+safeEffect\($/gm) || []
-  assert.equal(safeCalls.length, 6, '六个入口面（设置×2 / 右栏类型 / 右栏面板 / 头部 / 迷你条）都必须经 safeEffect 注册')
+  assert.equal(safeCalls.length, 4, '四个根 ctx 入口面（设置×2 / 头部 / 迷你条）必须经 safeEffect 注册')
+  const seatCalls = src.match(/^\s+seat\(/gm) || []
+  assert.equal(seatCalls.length, 2, '两个原生右栏座位（类型 / 面板）必须经显式 seat 句柄注册，可在交接后释放并重新 seat')
   const bare = src.match(/ctx\.effect\(\s*\n\s*\(\) =>\s*\n\s*ctx\.(slots|sidebarRightTabs)/g) || []
   assert.equal(bare.length, 0, '不得残留裸 ctx.effect 入口注册')
 })
@@ -111,9 +113,9 @@ test('W2: better-sidebar 页签是独立入口，内容仍是自有板子', () =
   const src = clientSource.replace(/\r\n/g, '\n')
   assert.match(src, /const BS_TAB_ID = 'dsh-progress-union:board'/, 'better-sidebar 页签 id 必须在')
   assert.doesNotMatch(src, /const BS_TAB_ID = 'progress-union'|const BS_TAB_ID = 'dsh-progress-union'\n/, '页签 id 不得与原生 kind 混用')
-  // 服务可能晚于 apply 就绪 → 必须 deferred inject，不能一次性 ctx.get
-  assert.match(src, /ctx\.inject\(\['betterSidebar'\], \(bs\) => \{/, '必须用 deferred inject 等待 betterSidebar')
-  assert.match(src, /typeof service\.registerTab !== 'function'/, '调用前必须探测 registerTab')
+  // 服务可能晚于 apply 就绪或按生命周期重建 → 必须走 inject 作用域回调，不能一次性 ctx.get
+  assert.match(src, /ctx\.inject\(\['betterSidebar'\], \(scope\) => \{/, '必须用 inject 作用域回调等待/重绑 betterSidebar')
+  assert.match(src, /typeof svc\.registerTab !== 'function'/, '调用前必须探测 registerTab')
   // 描述符字段齐全
   assert.match(src, /id: BS_TAB_ID,/)
   assert.match(src, /title: \(\) => t\('nav'\),/)
@@ -197,23 +199,33 @@ test('W5：两条注册路互斥——装了 better-sidebar 就不再注册宿�
   const src = clientSource.replace(/\r\n/g, '\n')
   const guard = src.indexOf('const registerOnNative = () => {')
   assert.ok(guard > 0, '原生两面（类型 + 座位）必须收进 registerOnNative()')
-  const guardEnd = src.indexOf('const registerOnBar', guard)
-  assert.ok(guardEnd > guard, 'registerOnNative 必须在 registerOnBar 之前定界')
+  const guardEnd = src.indexOf('const releaseNative = () => {', guard)
+  assert.ok(guardEnd > guard, 'registerOnNative 必须在 releaseNative 之前定界')
   const nativeBody = src.slice(guard, guardEnd)
-  assert.match(nativeBody, /if \(surface !== 'none'\) return/, '原生面必须先问互斥状态')
+  assert.match(nativeBody, /if \(disposed \|\| surface !== 'none' \|\| nativeDisposer\) return/, '原生面必须先问互斥/卸载状态')
   assert.match(nativeBody, /surface = 'native'/, '落原生面要记账')
   assert.equal((nativeBody.match(/ctx\.sidebarRightTabs\.register/g) || []).length, 1, '原生类型只注册一次')
   assert.match(nativeBody, /icon: ProgressNavIcon,/, '宿主契约：guide[].icon 缺席就画占位方块')
+  // native 面必须用显式句柄：可释放、可重新 seat；不得再挂根 ctx.effect
+  assert.doesNotMatch(nativeBody, /safeEffect\(|ctx\.effect\(/, 'native 座位不得挂根 ctx.effect（服务重建带不走）')
+  const seatCalls = nativeBody.match(/^\s+seat\(/gm) || []
+  assert.equal(seatCalls.length, 2, '原生两个座位（类型/面板）都必须经显式 seat 句柄注册')
   // BS 后到时必须交接回 bar 面（原生座位整体释放），否则两卡问题只是延后出现
   assert.match(
     src,
-    /if \(surface === 'native'\) \{[\s\S]*?release\(\)[\s\S]*?surface = 'bar'/,
+    /const hadNative = nativeDisposer !== null\n\s+releaseNative\(\)\n\s+surface = 'bar'/,
     'native→bar 交接必须真的释放原生座位',
   )
+  assert.match(src, /surface = 'none'\n\s+registerOnNative\(\)/, 'bar scope 清理必须恢复 native 面')
   // 收起判定两样 kind 都认（bar 面上宿主侧的 kind 是镜像用的 descriptor id）
   assert.match(src, /active\?\.kind !== RIGHT_TAB_KIND && active\?\.kind !== BS_TAB_ID/, 'bar 面上的镜像 kind 也要认')
-  // 延迟臂仍是 block 形态的 inject 回调（服务可能晚于 apply 就绪）
-  assert.match(src, /registerOnBar\(bs\.betterSidebar\)/, 'BS 到达后走 registerOnBar')
+  // 服务绑定走 inject 回调，以 service 身份重绑，不再是 registerOnBar 一次性 latch
+  assert.match(src, /ctx\.inject\(\['betterSidebar'\], \(scope\) => \{/, 'betterSidebar 到达进入 inject 回调并拿到 scope')
+  assert.match(src, /const svc =\n\s+scope && \(scope\.betterSidebar \?\?/, '回调内读取当前 service')
+  assert.match(src, /if \(boundBar === svc\) \{/, '同 service 重复回调不得重复注册')
+  assert.match(src, /if \(boundBar\) releaseBarBinding\(\)/, '不同 service 到达先释放旧绑定')
+  assert.match(src, /return \(\) => cleanupBarScope\(svc\)/, 'inject 回调返回 cleanup 供服务撤回时清理')
+  assert.doesNotMatch(src, /registerOnBar\(/, '不得残留一次性 registerOnBar latch')
   // 开关的「开」那一步必须复用 openPanel：直接写宿主 kind 的话，bar 面上是静默 no-op
   // （0.9.3 开发轮实测：改了 openPanel 没改 togglePanel，点头部图标依旧打不开）
   // 文件里有两处 togglePanel（组件内那处只是转调 props），必须锚在带 hideBoardIfShown 的入口面那一处
