@@ -156,6 +156,19 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
   - 副标题会带「目标已暂停 / 目标已受阻」；HTTP 面 `POST /progress-union/goal`
     `{sessionId, action:'pause'|'resume'|'status'}` → `{ok, goal}`（其它 action 400）。
 
+## 硬监工（0.26.56，只读 + 事实注入）
+
+`src/supervisor.ts`（构建为根 `supervisor.js`）是不 import DSH 的纯状态机。它从既有事件推导 turn 是否真的收口，并把「假死」拆成四类事实：
+
+- `retrying`：`assistant/attempt` 的预算/限流失败（budget_exceeded、429/401/403 等），记录 provider、attempts、等待时长；后续 assistant 输出或工具调用清除重试。
+- `watching`：`turn/end` 后仍有后台信号（`subagent/descriptor` 或 bash/run_code/job 等长工具名）。静默满 `quietGraceMs` 或观察超 `bgWatchMaxMs` 后 `tick()` 返回该会话，由 4s sweep 调 `endTask`。
+- `stalled`：turn 仍 open 且事件静默超 `stallMs`（stream-silent），或 agent 报 idle 但 turn 未收口超 `idleStallMs`（agent-idle-turn-open）。
+- `running / ended / idle`：正常推进、已收口或未观察。
+
+观测面：prompt context `progress-union-supervisor`（order 65，事实块 ≤ `sectionMaxChars`，空态 `''`，不催办也不触发 followup）；只读路由 `GET /progress-union/supervisor?sessionId=` 返回 `{ ok, enabled, phase, sessions }`；板快照顶层与每项附 `supervisor: { phase, stalledMs }`。
+
+配置在 `supervisor` 子对象（全部 volatile）：`enabled` 默认 true，`holdOnBackground` 默认 **false**（`turn/end` 仍立即 `endTask`，完全保持旧行为）；打开后背景信号未静默的任务保持 active 进入 watching，由 sweep 收口。`quietGraceMs` 30000、`stallMs` 300000、`idleStallMs` 120000、`bgWatchMaxMs` 900000、`sectionMaxChars` 800。监工不 kill job、不 cancel turn、不重派任务；内部异常被静默隔离，不影响进度板主链路。
+
 ## 观察者（辅助主工作模型）
 
 板上还有活干（enabled 且存在未完成项）时注入观察块 `<progress-observer>`。≥0.2 宿主会把每次 runtime-context 文本变化落成一条「Current runtime context」快照消息写进会话历史，所以观察块有 `refreshMs` 窗口防抖；`detail: full` 保留 `synced` 档位（本回合/近期/滞后）与原显著性门。

@@ -36,6 +36,7 @@ import {
   isConnectProvider,
   normalizeProvider,
 } from './connect-api.js'
+import type { Supervisor } from '../supervisor.js'
 
 /** sessionId → 时间引擎派生态（与 index.ts 共享同一 Map 实例）。 */
 export interface TimeEngineDeps {
@@ -92,6 +93,8 @@ export interface TimeEngineDeps {
   saveGoal: (sessionId: string) => Promise<Loose>
   /** agent 钩子（B4 段）。 */
   installAgentHook: (agent: Loose) => void
+  /** 0.26.56: optional read-only hard supervisor (absent = all hooks no-op, old behaviour). */
+  supervisor?: Supervisor
 }
 
 /** 对外面：index.ts 解构出同名绑定。 */
@@ -113,7 +116,13 @@ export function createTimeEngine(deps: TimeEngineDeps): TimeEngine {
     noteCwd, reconcileCallsThisTurn, blockGoal, driveStateFor, driveStatePeekOf,
     goalPreemptMode, requestGoalDrive, retryGoalDrive, sameGoalSource, saveGoal,
     installAgentHook,
+    supervisor,
   } = deps
+
+  const sup = (fn: (target: Supervisor) => void): void => {
+    if (supervisor === undefined) return
+    try { fn(supervisor) } catch (_err) { /* supervisor failure never breaks event handling */ }
+  }
 
   // 本模块私有的完成列表（原 index.ts 的 let doneList）。
   let doneList: any[] = []
@@ -164,6 +173,7 @@ function endTask(sid: any) {
   const t = taskMap.get(sid)
   if (!t || !t.active) return
   t.active = false
+  try { delete t.supervisor } catch (_err) {}
   const ended = now()
   // 学一条真实样本：某 step 发生时刻离任务结束还有多久（本机自校正 ETA 的原料）。
   try {
@@ -545,6 +555,7 @@ try {
     if (!sid) return
     providerBySession.delete(sid)
     connectFailureBySession.delete(sid)
+    try { supervisor?.remove(sid) } catch (_err) {}
     const timer = archiveTimers.get(sid)
     if (timer) {
       clearTimeout(timer)
@@ -573,6 +584,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     // 观察者原料：最近输出（assistant/message）与最近动作（tool/call）都是会话事实
     if (type === 'tool/call') {
       recordTool(sid, event.data)
+      { const dd = event.data || {}; sup(s => s.toolCalled(sid, String(dd.name || dd.tool || ''), now())) }
       return
     }
     // PTC（run_code 内 tools.*）的内层调用落在 ptc-dispatch：外层 tool/call 只有
@@ -580,6 +592,8 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     // 助手拿不到原料——这是「todolist 步骤弱化」的机械原因（实测 153 条）。
     if (type === 'tool/ptc-dispatch') {
       const dd = event.data || {}
+      sup(s => s.toolCalled(sid, String(dd.name || ''), now()))
+      if (Object.prototype.hasOwnProperty.call(dd, 'isError')) sup(s => s.toolFinished(sid, Boolean(dd.isError), now()))
       // 只记完成的 dispatch（有 isError 字段才代表终态）；dispatch-start 是起始事件，
       // 同一条会在终态再记一次，重复记会把窗口挤满。
       if (Object.prototype.hasOwnProperty.call(dd, 'isError')) {
@@ -596,6 +610,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'assistant/message') {
       recordOutput(sid, event.data)
+      sup(s => s.output(sid, now()))
       return
     }
     // connect（trae / workbuddy）API 异常：只从会话事件识别（不依赖 agent/request-error，
@@ -614,6 +629,24 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'assistant/attempt') {
       noteConnectAttempt(sid, event.data)
+      try {
+        const dd = event.data || {}
+        const failure = extractAttemptFailure(dd.stream)
+        const status = Number(failure && failure.status !== undefined ? failure.status : dd.status)
+        const code = String((failure && failure.code) || dd.code || (dd.reason && dd.reason.kind) || '')
+        if (failure !== null || /budget|rate.?limit|throttl|overload|retry/i.test(code) || [429, 401, 403].includes(status)) {
+          const provider = String(dd.provider || providerBySession.get(String(sid)) || '')
+          sup(s => s.retrySignal(sid, { provider, code, ...(Number.isFinite(status) && status > 0 ? { status } : {}) }, now()))
+        }
+      } catch (_err) {}
+      return
+    }
+    if (type === 'assistant/retry' || type === 'model/retry') {
+      try {
+        const dd = event.data || {}
+        const status = Number(dd.status || dd.statusCode || 0)
+        sup(s => s.retrySignal(sid, { provider: String(dd.provider || providerBySession.get(String(sid)) || ''), code: String(dd.code || dd.reason || 'retry'), ...(Number.isFinite(status) && status > 0 ? { status } : {}) }, now()))
+      } catch (_err) {}
       return
     }
     // v0.7.0 R2：工具结果是下载真值的唯一来源（宿主在 tool/result 里带完整输出，
@@ -624,6 +657,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
     }
     if (type === 'subagent/descriptor') {
       const dd = event.data || {}
+      sup(s => s.childSignal(sid, now()))
       const label = dd && typeof dd.label === 'string' ? dd.label.trim() : ''
       if (label) {
         const sub = taskOf(sid)
@@ -693,6 +727,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
       return
     }
     if (type === 'turn/start') {
+      sup(s => s.turnStarted(sid, now()))
       reconcileCallsThisTurn.set(sid, 0)
       // 新回合不继承上一回合的 connect 失败记录（防误判/内存增长）。
       connectFailureBySession.delete(sid)
@@ -743,6 +778,7 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
       return
     }
     if (type === 'step/start') {
+      sup(s => s.stepStarted(sid, now()))
       // 观察者：距上次写板的步数与周期自动补（无板/全完成时内部直接返回）
       const o = obsOf(sid)
       o.stepsSinceBoard += 1
@@ -767,6 +803,11 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
       return
     }
     if (type === 'turn/end') {
+      const supAt = now()
+      let supEnd = { settled: true, bgOpen: false, reason: 'disabled' }
+      if (supervisor !== undefined) {
+        try { supEnd = supervisor.turnEnded(sid, supAt) } catch (_err) {}
+      }
       handleConnectTurnEnd(sid, event.data)
       // 0.26.52：续轮异常检测——goal 派出的回合在进入模型步前就被宿主拒绝（reject → turn/end blocked，
       // 全程没有 step/start）：这不是「模型推进失败」，是续轮链路故障。立即把目标标 blocked 并写明异常，
@@ -805,7 +846,14 @@ disposers.push(ctx.on('session/event', (session: any, event: any) => {
       if (task.active) {
         task.open = false
         task.lastActivityAt = now()
-        endTask(sid)
+        const hold = supervisor !== undefined && cfg.supervisor?.enabled !== false && cfg.supervisor?.holdOnBackground === true
+        if (supEnd.settled || !hold) {
+          try { supervisor?.noteEndReason(sid, supEnd.reason) } catch (_err) {}
+          endTask(sid)
+        } else {
+          task.supervisor = { phase: 'watching', since: supAt }
+          try { supervisor?.noteEndReason(sid, supEnd.reason) } catch (_err) {}
+        }
       }
       return
     }
@@ -822,6 +870,7 @@ try {
       const task = taskMap.get(String(agent.id))
       if (task && task.active) task.lastActivityAt = now()
     }
+    if (agent && agent.id) sup(s => s.agentStatus(String(agent.id), st, now()))
     // /progress-goal 续轮：agent 空载时自动派发下一轮（用户主动消息会抢占 attempt 而停）。
     if (agent && st === 'idle') {
       requestGoalDrive(agent)
@@ -836,6 +885,18 @@ let archivePrunedAt = 0
 const sweepTimer = setInterval(() => {
   try {
     const atMs = now()
+    if (supervisor !== undefined) {
+      try {
+        const settledBySup = supervisor.tick(atMs)
+        for (const endSid of settledBySup.endSessions) {
+          const t = taskMap.get(endSid)
+          if (t && t.active) endTask(endSid)
+        }
+        for (const [sid, t] of taskMap) {
+          if (t && t.active && t.open !== true) t.supervisor = supervisor.summary(sid, atMs)
+        }
+      } catch (_err) {}
+    }
     for (const [sid, t] of taskMap) {
       if (t.active && t.open === true && atMs - t.lastActivityAt > Number(cfg.idleEndMs)) endTask(sid)
     }

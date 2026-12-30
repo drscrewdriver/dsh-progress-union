@@ -5,8 +5,8 @@
   "package": "dsh-progress-union",
   "baseVersion": "0.26.2",
   "from": "0.26.3",
-  "to": "0.26.49",
-  "totalSlices": 46,
+  "to": "0.26.50",
+  "totalSlices": 47,
   "versionFiles": [
     "package.json",
     "dsh.plugin.json",
@@ -575,6 +575,18 @@
       "published": {
         "rc": true,
         "release": true
+      }
+    },
+    {
+      "index": 47,
+      "src": "src/supervisor.ts",
+      "mirror": "bdd/supervisor.feature",
+      "version": "0.26.50",
+      "rcVersion": "0.26.50-rc.1",
+      "type": "B",
+      "published": {
+        "rc": false,
+        "release": false
       }
     }
   ],

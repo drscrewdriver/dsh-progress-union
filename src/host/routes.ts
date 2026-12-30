@@ -21,6 +21,7 @@ import { ANCHOR_ROUTES } from '../anchor.js'
 import { ARCHIVE_ROUTES, readArchiveVersion, readIndex, verifyChecksum } from '../archive.js'
 import { registerArchiveRoutes } from './archive-routes.js'
 import { finiteNumber } from './util.js'
+import type { Supervisor } from '../supervisor.js'
 
 // —— 路由与请求体标识（原 index.ts 模块级常量，只有本文件用） ——
 const ROUTE_BASE = '/progress-union'
@@ -83,6 +84,8 @@ export interface HostRoutesOptions {
   archiveDirOf: (sessionId: string) => string | null
   /** 时钟（装配层注入 Date.now，便于测试）。 */
   now: () => number
+  /** 0.26.56: optional read-only hard supervisor. */
+  supervisor?: Supervisor
 }
 
 /**
@@ -94,7 +97,7 @@ export function registerHostRoutes(options: HostRoutesOptions): void {
     webServer, routeDisposers, cfg, live, activeCount, buildTask, listActiveTasks,
     publicSnapshot, ensureState, applyChanges, undoBatch, controlGoal, setEnabled, isEnabled,
     buildAnchor, opsProviders, opsCatalog, runOps, opsMaxChain, loadLatestArchive,
-    archiveDirOf, now,
+    archiveDirOf, now, supervisor,
   } = options
   const OPS_MAX_CHAIN = opsMaxChain
 
@@ -173,6 +176,39 @@ export function registerHostRoutes(options: HostRoutesOptions): void {
       readArchiveVersion,
       verifyChecksum,
     })
+
+    // 0.26.56: supervisor read-only fact endpoint (union prefix only).
+    routeDisposers.push(
+      webServer.register({
+        kind: 'exact',
+        path: `${ROUTE_BASE}/supervisor`,
+        handler: (req, res) => {
+          if (req.method !== 'GET') {
+            res.writeHead(405, { allow: 'GET' })
+            res.end()
+            return
+          }
+          try {
+            const enabled = supervisor !== undefined && supervisor.enabled
+            const all = enabled && supervisor !== undefined ? supervisor.listSnapshots() : {}
+            const sessionId = readSessionId(req)
+            let sessions = all
+            let phase = 'idle'
+            if (sessionId) {
+              const one = all[sessionId]
+              sessions = one === undefined ? {} : { [sessionId]: one }
+              phase = one === undefined ? 'idle' : one.phase
+            } else {
+              const phases = Object.values(all).map((item: any) => item.phase)
+              if (phases.length === 1) phase = phases[0]
+            }
+            sendJson(res, 200, { ok: true, enabled, phase, ...(sessionId ? { sessionId } : {}), sessions })
+          } catch (_err) {
+            sendJson(res, 200, { ok: true, enabled: supervisor !== undefined && supervisor.enabled, phase: 'idle', sessions: {} })
+          }
+        },
+      }),
+    )
 
     // 鲸程兼容状态面（悬浮条轮询）
     routeDisposers.push(

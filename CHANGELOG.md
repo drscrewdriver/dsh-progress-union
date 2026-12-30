@@ -17,6 +17,14 @@
 
 ## Unreleased
 
+### Added
+
+- **只读硬监工（0.26.56）**：纯状态机 `src/supervisor.ts` → `supervisor.js` 观察 turn/step/tool/output、`agent/status`、`subagent/descriptor` 与 assistant 重试事件，区分 running / watching / retrying / stalled（stream-silent 或 agent-idle-turn-open）/ ended。
+- prompt context `progress-union-supervisor`（order 65）只陈述 ≤ `sectionMaxChars` 的事实，不催办、不 followup；`supervisor.enabled=false` 逐字恢复无注入。
+- 只读路由 `GET /progress-union/supervisor?sessionId=` 返回 `{ ok, enabled, phase, sessions }`，未知/非法 sessionId 返回空 sessions 不抛错；板快照在顶层与每项附加 `supervisor: { phase, stalledMs }`（关闭时零形状变化）。
+- `turn/end` 默认旧行为不变；`supervisor.holdOnBackground=true` 时后台长工具/子代理信号让任务进入 watching，由 4s sweep 的 `tick()` 在静默 `quietGraceMs` 或 `bgWatchMaxMs` 超限后调 `endTask`。source 锚：`src/host/time-engine.ts`、`src/host/bindings.ts`、`src/host/routes.ts`、`src/index.ts`。
+- 测试：`test/supervisor.test.mjs` 10 项纯状态机路径 + `test/supervisor-host.test.mjs` 6 项 harness 集成；全量 `node --test test/*.test.mjs` 736/736 通过。
+
 ### Fixed
 
 - **goal 续轮在 pre-step 被误判孤儿（续轮消息被剥离 / 整步 reject、连烧 25 轮预算）**：见 0.26.52-rc.1——身份栅栏改为按「当前目标 + 当前轮次」自愈收养；孤儿剥离后仅剩上下文提醒时整步 reject；`turn/end blocked` 且无 `step/start` 的续轮立即标 `blocked`（Blocker 含「续轮异常」），不再自动重排。

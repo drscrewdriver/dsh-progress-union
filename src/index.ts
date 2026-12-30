@@ -82,6 +82,7 @@ import { createArchiveWiring } from './host/archive-wiring.js'
 import { createAnchorView } from './host/anchor-view.js'
 import { createBoardFlow } from './host/board-flow.js'
 import { registerBindings } from './host/bindings.js'
+import { createSupervisor } from './supervisor.js'
 import {
   UNIT_NAME,
   normalizeStatus,
@@ -304,6 +305,16 @@ export const Config = z.object({
       model: z.string().default(''),
     })).default([]).volatile(),
   }).default({}),
+  // 0.26.56: 只读硬监工事实面。holdOnBackground 默认 false，保持旧 turn/end 行为。
+  supervisor: z.object({
+    enabled: z.boolean().default(true).volatile(),
+    holdOnBackground: z.boolean().default(false).volatile(),
+    quietGraceMs: z.number().step(1000).min(1000).default(30000).volatile(),
+    stallMs: z.number().step(1000).min(5000).default(300000).volatile(),
+    idleStallMs: z.number().step(1000).min(5000).default(120000).volatile(),
+    bgWatchMaxMs: z.number().step(1000).min(10000).default(900000).volatile(),
+    sectionMaxChars: z.number().step(50).min(200).default(800).volatile(),
+  }).default({}),
 })
 
 // —— 路由与存储标识（0.26.0：前缀常量与请求体上限随路由块搬进 src/host/routes.ts）——
@@ -322,6 +333,7 @@ export async function apply(ctx: any, config: any) {
   // 0.26.0：配置解包（DEFAULT_CONFIG / volatile getter / 嵌套节合并）搬进 src/host/config.ts。
   const settings = ctx.get('settings')
   const { cfg, now, liveAssistant, opsTidyNow } = buildConfig(config, settings)
+  const supervisor = createSupervisor(cfg.supervisor)
   // —— 状态容器 ——
   const states = new Map() // sessionId -> board state（槽位真相源）
   const lastKickoffAt = new Map()
@@ -592,6 +604,7 @@ export async function apply(ctx: any, config: any) {
     sameGoalSource: (message, attempt) => sameGoalSource(message, attempt),
     saveGoal: (sessionId) => saveGoal(sessionId),
     installAgentHook: (agent) => installAgentHook(agent),
+    supervisor,
   })
   const { activeCount, buildTask, listActiveTasks, computeEta, staleOf, sweepTimer } = timeEngine
   if (typeof sweepTimer?.unref === 'function') sweepTimer.unref()
@@ -641,6 +654,17 @@ export async function apply(ctx: any, config: any) {
   // 0.26.0：整块路由注册搬进 src/host/routes.ts——回执/读面/域入口逐个注入，
   // 路由表与分支顺序逐字保留（含 /progress-board 旧前缀别名一版）。
   const routeDisposers: Array<() => void> = []
+  // 板快照附 supervisor 摘要（每项 + 顶层）；关闭时保持原形状零漂移。
+  const snapshotWithSupervisor = (state: any) => {
+    const snap = publicSnapshot(state)
+    if (!supervisor.enabled) return snap
+    const info = supervisor.summary(state.sessionId, now())
+    return {
+      ...snap,
+      supervisor: info,
+      items: Array.isArray(snap.items) ? snap.items.map((item: any) => ({ ...item, supervisor: info })) : snap.items,
+    }
+  }
 
   registerHostRoutes({
     webServer,
@@ -650,7 +674,7 @@ export async function apply(ctx: any, config: any) {
     activeCount,
     buildTask,
     listActiveTasks,
-    publicSnapshot,
+    publicSnapshot: snapshotWithSupervisor,
     ensureState,
     applyChanges,
     undoBatch,
@@ -665,6 +689,7 @@ export async function apply(ctx: any, config: any) {
     loadLatestArchive,
     archiveDirOf,
     now,
+    supervisor,
   })
 
   ctx.effect(() => () => {
@@ -687,6 +712,7 @@ export async function apply(ctx: any, config: any) {
     archiveDirOf, readArchiveVersion, verifyChecksum, loadLatestArchive, renderResumeBlock,
     captureArchive, archiveTimers, archiveHeadCache, sweepTimer, disposers, isObject,
     staleItems, MAX_CHANGES, PROGRESS_POLICY,
+    supervisorContext: (sessionId) => supervisor.context(sessionId, now()),
   })
 
   // 注意：apply 不要 return 任何内省面。cordis 会把 apply 的 resolved value 当 effect

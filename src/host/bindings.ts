@@ -67,6 +67,8 @@ export interface BindingsDeps {
   resumeContext: (sessionId: string) => string
   observerContext: (sessionId: string) => string
   goalCheckpointContext: (sessionId: string) => string
+  /** 0.26.56: optional hard-supervisor factual context. Omitted = no extra section. */
+  supervisorContext?: (sessionId: string) => string
   /** 归档面。 */
   archiveDirOf: (sessionId: string) => string | null
   readArchiveVersion: (dir: string, seq: number) => Loose | null
@@ -97,7 +99,7 @@ export function registerBindings(deps: BindingsDeps): void {
     registerProgressCommand, registerProgressGoalCommand, goalView, renderGoalViewText,
     clearGoal, pauseGoal, resumeGoal, setGoalBudget, editGoal, createGoal,
     applyGoalReport, performWrapUp, disposeGoalTimers, pendingContext, kickoffContext,
-    resumeContext, observerContext, goalCheckpointContext,
+    resumeContext, observerContext, goalCheckpointContext, supervisorContext,
     archiveDirOf, readArchiveVersion, verifyChecksum, loadLatestArchive, renderResumeBlock,
     captureArchive, archiveTimers, archiveHeadCache, sweepTimer, disposers, isObject,
     staleItems, MAX_CHANGES, PROGRESS_POLICY,
@@ -424,6 +426,13 @@ function bindAgentContext(agent: any) {
         order: 64,
         text: () => goalCheckpointContext(sessionId),
       }))
+      const offSupervisor = typeof supervisorContext === 'function'
+        ? agent.ctx.systemPrompt.context(literalPrompt({
+            name: 'progress-union-supervisor',
+            order: 65,
+            text: () => supervisorContext(sessionId),
+          }))
+        : undefined
       return () => {
         offPolicy()
         offContext()
@@ -431,6 +440,7 @@ function bindAgentContext(agent: any) {
         offResume()
         offObserver()
         offGoalCheckpoint()
+        if (offSupervisor !== undefined) offSupervisor()
       }
     },
     'progress-union: prompt policy, user edits and empty-board kickoff',
