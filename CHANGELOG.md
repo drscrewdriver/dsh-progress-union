@@ -15,10 +15,11 @@
 | next | 0.26.52-rc.1 | live |
 <!-- channel-table:end -->
 
-## Unreleased
+## 0.26.56 (2027-01-02)
 
 ### Added
 
+- **`dsh.dataDirs` 协议 v2 声明**：`package.json` 的 `dsh` 字段新增机器可读数据目录声明，供备份/迁移/同步工具自动发现进度板数据。区域 `dsh-progress-data`（`root: "dshHome"`、`path: "dsh-progress"`、`role: "config"`）与 `dsh-progress-archive-data`（`root: "dshHome"`、`path: "dsh-progress-archive"`、`role: "config"`）；仅静态元数据，不改存储逻辑/配置/工具。注：KV 后端 `$DSH_HOME/storages/progress_union` 属协议 §5.13 保留路径，不能声明；根级单文件 `dsh-progress.json`、`dsh-progress-stats.json` 无法用目录条目表达。验证：`npx dsh-data-dirs@latest validate package.json --json` → `ok: true, protocolVersion: 2, areas: 2`，0 error / 0 warning。
 - **只读硬监工（0.26.56）**：纯状态机 `src/supervisor.ts` → `supervisor.js` 观察 turn/step/tool/output、`agent/status`、`subagent/descriptor` 与 assistant 重试事件，区分 running / watching / retrying / stalled（stream-silent 或 agent-idle-turn-open）/ ended。
 - prompt context `progress-union-supervisor`（order 65）只陈述 ≤ `sectionMaxChars` 的事实，不催办、不 followup；`supervisor.enabled=false` 逐字恢复无注入。
 - 只读路由 `GET /progress-union/supervisor?sessionId=` 返回 `{ ok, enabled, phase, sessions }`，未知/非法 sessionId 返回空 sessions 不抛错；板快照在顶层与每项附加 `supervisor: { phase, stalledMs }`（关闭时零形状变化）。
