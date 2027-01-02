@@ -96,6 +96,29 @@
     "dsh": ">=0.2.0-0 <0.5.0-0"
   },
   "dsh": {
+    "dataDirsVersion": 2,
+    "dataDirs": [
+      {
+        "id": "dsh-progress-data",
+        "root": "dshHome",
+        "path": "dsh-progress",
+        "role": "config",
+        "label": {
+          "zh": "进度板文件",
+          "en": "Progress board files"
+        }
+      },
+      {
+        "id": "dsh-progress-archive-data",
+        "root": "dshHome",
+        "path": "dsh-progress-archive",
+        "role": "config",
+        "label": {
+          "zh": "进度板会话归档",
+          "en": "Progress board archives"
+        }
+      }
+    ],
     "bundle": {
       "patch": "./cordis.patch.yml"
     },
