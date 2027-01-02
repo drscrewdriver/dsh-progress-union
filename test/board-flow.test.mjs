@@ -4,9 +4,10 @@
  */
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const { createBoardFlow } = await import('../host/board-flow.js')
-const board = await import('../host/board.js')
 
 function memoryStorage(hooks = {}) {
   const records = {}
@@ -89,16 +90,17 @@ test('ensureState：新会话建默认板（未启用 / revision 0 / 空清单 /
   assert.equal(flow.storageErrorOf(), '')
 })
 
-test('setEnabled + persist：写穿到 KV 的 sessions 表，快照回显 enabled/revision', async () => {
+test('setEnabled + persist：写板到 dsh-progress/board.json，快照回显 enabled/revision', async () => {
   const memory = memoryStorage()
   const flow = await createBoardFlow(flowDeps({ storage: memory.storage }))
   flow.setEnabled('s1', true)
   assert.equal(flow.isEnabled('s1'), true)
   await tick()
-  assert.equal(memory.puts.length, 1)
-  assert.equal(memory.puts[0].table, 'sessions')
-  assert.equal(memory.puts[0].key, board.sessionKey('s1'))
-  assert.equal(memory.puts[0].record.enabled, true)
+  assert.equal(memory.puts.length, 0, '不再写宿主 KV（storages）')
+  const file = join(process.env.DSH_HOME, 'dsh-progress', 'board.json')
+  const saved = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(saved.states.s1.enabled, true)
+  assert.equal(saved.states.s1.sessionId, 's1')
   const snapshot = flow.publicSnapshot(flow.ensureState('s1'))
   assert.equal(snapshot.ok, true)
   assert.equal(snapshot.enabled, true)
@@ -109,21 +111,21 @@ test('setEnabled + persist：写穿到 KV 的 sessions 表，快照回显 enable
   assert.equal(snapshot.summary.total, 0)
 })
 
-test('无 storage：退化为内存板，快照回显 persistent=false + 明确错误行', async () => {
+test('无宿主 storage 服务：文件存储照常可用，快照 persistent=true', async () => {
   const flow = await createBoardFlow(flowDeps({ storage: undefined }))
-  assert.equal(flow.isPersistent(), false)
-  assert.ok(flow.storageErrorOf().includes('不可用'), '错误文案要点明 storage 不可用：' + flow.storageErrorOf())
+  assert.equal(flow.isPersistent(), true)
+  assert.equal(flow.storageErrorOf(), '')
   const snapshot = flow.publicSnapshot(flow.ensureState('s2'))
-  assert.equal(snapshot.persistent, false)
-  assert.ok(String(snapshot.storageError).includes('不可用'))
+  assert.equal(snapshot.persistent, true)
+  assert.equal(snapshot.storageError, null)
   assert.equal(flow.isEnabled('s2'), false)
 })
 
-test('closeStorage：卸载兜底关闭 KV unit（无 storage 时静默）', async () => {
+test('closeStorage：文件存储下为无声空操作', async () => {
   const memory = memoryStorage()
   const flow = await createBoardFlow(flowDeps({ storage: memory.storage }))
   flow.closeStorage()
-  assert.equal(memory.closed(), 1)
+  assert.equal(memory.closed(), 0)
   const bare = await createBoardFlow(flowDeps({ storage: undefined }))
   bare.closeStorage()
 })

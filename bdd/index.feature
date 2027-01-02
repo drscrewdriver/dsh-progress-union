@@ -5,7 +5,7 @@
 # @bdd-anchor: mergeArchiveIntoState
 # @bdd-anchor: todoItemsToBoardChanges
 # @bdd-anchor: directChatRequest
-# @bdd-hash: cc0dc2d101e3
+# @bdd-hash: a4cf6988b32a
 
 Feature: index
   作为本仓维护者

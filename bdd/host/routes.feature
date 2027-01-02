@@ -2,7 +2,7 @@
 # @bdd-anchor: HostRouteRegistrar
 # @bdd-anchor: HostRoutesOptions
 # @bdd-anchor: registerHostRoutes
-# @bdd-hash: 7689419a657a
+# @bdd-hash: ddee21e46f45
 
 Feature: host/routes
   作为本仓维护者

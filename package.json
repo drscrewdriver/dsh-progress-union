@@ -1,6 +1,6 @@
 {
   "name": "dsh-progress-union",
-  "version": "0.26.56",
+  "version": "0.26.57",
   "type": "module",
   "description": "进度结合原型：dsh-progress-board 槽位真相源 × 鲸程 widget 时间/ETA 引擎；向压缩插件暴露只读三层进度锚点（service + HTTP 双平面）；0.6.0 起每回合落一版会话归档（handoff + 重启注入一次）。基于 l3j3y3/dsh-progress-board (MIT) 与 uuhihj/task-progress-bar dsh-progress-widget (MIT)。",
   "license": "MIT",
@@ -77,7 +77,7 @@
     "bdd"
   ],
   "scripts": {
-    "test": "node --test test/*.test.mjs && node scripts/check-bdd-anchors.mjs",
+    "test": "node --test --import ./test/setup-env.mjs test/*.test.mjs test/*.test.js && node scripts/check-bdd-anchors.mjs",
     "check:version": "node scripts/star-version.mjs --check",
     "prepack": "npm run build",
     "verify:live": "node scripts/verify-live-mirror.mjs",
@@ -96,27 +96,43 @@
     "dsh": ">=0.2.0-0 <0.5.0-0"
   },
   "dsh": {
-    "dataDirsVersion": 2,
+    "dataDirsVersion": 3,
     "dataDirs": [
       {
-        "id": "dsh-progress-data",
+        "id": "progress-union-data",
         "root": "dshHome",
         "path": "dsh-progress",
         "role": "config",
-        "label": {
-          "zh": "进度板文件",
-          "en": "Progress board files"
-        }
+        "exclude": [
+          "*.log",
+          "*.tmp",
+          "*.lock",
+          "*secret*",
+          "*credential*",
+          "*.key",
+          "*.pem"
+        ]
       },
       {
-        "id": "dsh-progress-archive-data",
+        "id": "progress-union-archive",
         "root": "dshHome",
         "path": "dsh-progress-archive",
         "role": "config",
-        "label": {
-          "zh": "进度板会话归档",
-          "en": "Progress board archives"
-        }
+        "exclude": [
+          "*.log",
+          "*.tmp",
+          "*.lock",
+          "*secret*",
+          "*credential*",
+          "*.key",
+          "*.pem"
+        ]
+      },
+      {
+        "id": "progress-union-diag",
+        "root": "dshHome",
+        "path": "progress-union-diag",
+        "role": "cache"
       }
     ],
     "bundle": {

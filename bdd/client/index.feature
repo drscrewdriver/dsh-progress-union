@@ -1,6 +1,6 @@
 # @bdd-source: src/client/index.ts
 # @bdd-anchor: module
-# @bdd-hash: b051c42b91d0
+# @bdd-hash: 66f17f197705
 
 Feature: client/index
   作为本仓维护者

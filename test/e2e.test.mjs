@@ -65,13 +65,13 @@ test('端到端：建板→用户改→ack→陈旧推进，锚点各阶段状�
   assert.equal(afterDone.board.summary.percent, 33) // (100+0+0)/3
 })
 
-test('KV 缺席：内存态可用，锚点照出且 persistent=false', async () => {
+test('无宿主 KV 服务：文件存储照常落盘，锚点 persistent=true', async () => {
   const harness = createHarness({ storageless: true })
   await harness.run()
   await callRoute(harness, '/progress-union/active', jsonReq('POST', '/progress-union/active', { sessionId: SESSION, active: true, source: 'command' }))
   await execUpdate(harness, { changes: [{ title: '仅内存', status: 'doing' }] })
   const anchor = harness.provided.get('progressAnchor').get(SESSION)
-  assert.equal(anchor.persistent, false)
+  assert.equal(anchor.persistent, true)
   assert.equal(anchor.board.summary.total, 1)
   assert.equal(anchor.board.inFlight[0].title, '仅内存')
 })

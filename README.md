@@ -85,7 +85,7 @@ import { ANCHOR_VERSION, ANCHOR_ROUTES, isAnchor, anchorLine } from 'dsh-progres
 
 | 位置 | 内容 | 谁写 | 用途 |
 | --- | --- | --- | --- |
-| `$DSH_HOME/storages/progress_union/sessions/*.json` | 板当前态（KV per-record，覆盖写） | 宿主 `persist()` | 真相源；无版本链 |
+| `$DSH_HOME/dsh-progress/board.json` | 板当前态（整板快照，tmp+rename 原子写） | 本插件 `persist()` | 真相源；首次启动从旧 KV 目录迁入并留 `.migrated-from-kv` 标记 |
 | `$DSH_HOME/dsh-progress-archive/<sha256(sid) 前16>/vNNNNNN.json` | 归档版本链 + `index.json` + 同名 `.md` | 本插件（turn / revision 去抖 / dispose） | 重启找回任务理解；外部脚本/CCI 可直读 |
 | `$DSH_HOME/dsh-progress/<sid>.json` | 旧文件上报协议（鲸程兼容层） | 模型/旧插件 | 仅板关闭时生效，与归档无关 |
 
@@ -135,7 +135,7 @@ curl "http://127.0.0.1:<web-port>/progress-union/archive/version?sessionId=<sid>
 - `/progress`（on）/ `/progress off`：语义与 board 原版一致——开过一次持续启用，收起侧栏不关闭。`/progress plan <slug>` 绑定计划，`/progress diag [n]` 看最近失败诊断。
 - 面板：右侧栏「进度」tab（半开/全面展开/直接编辑）；composer 上方迷你条含 `done/total · 预计剩 N min / 已超预估 / 中断`。
 - 单协议收敛：板启用的会话不再注入鲸程的文件上报协议（`progress_update` 是唯一写通道）；文件上报层、`$DSH_HOME/dsh-progress/` 读取与 `/dsh-progress/status` 全部按鲸程原行为保留。注意 0.9.2 起 `protocolHint` 默认关——未管理的会话不再被注入协议消息（需要鲸程兼容行为的在设置/patch 里显式开 `protocolHint: true`）。
-- ETA 学习样本沿用鲸程的 `$DSH_HOME/dsh-progress-stats.json`（≥20 条/桶即用本机分位），不迁移不损坏。
+- ETA 学习样本落在 `$DSH_HOME/dsh-progress/stats.json`（≥20 条/桶即用本机分位）；旧根 `dsh-progress-stats.json` 存在且新文件缺失时一次性复制到新根，旧文件保持原样。
 
 ### `/progress-goal`（长程目标自动续轮）
 

@@ -15,6 +15,15 @@
 | next | 0.26.52-rc.1 | live |
 <!-- channel-table:end -->
 
+## 0.26.57 (2027-01-02)
+
+### Changed
+
+- **板状态改为插件自有文件**：`$DSH_HOME/dsh-progress/board.json`（整板快照、tmp+rename 原子写；不再写宿主 KV 的 `storages/progress_union`）。首次启动若新文件不存在而旧 KV 目录存在，从 `storages/progress_union/sessions/*.json` 全量迁入并写 `.migrated-from-kv` 标记；旧目录保留为只读回退。
+- **进度/统计文件归位**：`PROGRESS_FILE` → `dsh-progress/progress.json`、`STATS_FILE` → `dsh-progress/stats.json`；旧根 `dsh-progress.json` / `dsh-progress-stats.json` 存在且新文件缺失时一次性复制到新根（旧文件不动）。`readFileTasks` 跳过插件自有文件（board/progress/stats）。
+- **`dsh.dataDirs` 升级 v3**：三区域 `progress-union-data`（dsh-progress，config，带凭据/日志 exclude）、`progress-union-archive`（dsh-progress-archive，config）、`progress-union-diag`（progress-union-diag，cache）。validator `--strict` ok（3 areas，0 error / 0 warning）。
+- 测试：新增 `test/datadir.test.js`（迁移/新根读写）；测试进程用 `--import ./test/setup-env.mjs` 隔离 DSH_HOME；全量 `npm test` 738/738 通过。
+
 ## 0.26.56 (2027-01-02)
 
 ### Added

@@ -99,11 +99,26 @@ export const PREEMPT_SOURCE_KINDS = new Set(['user'])
 
 // —— widget 侧时间与统计（DSH_HOME 与鲸程共文件，样本不迁移）——
 export const DSH_HOME = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
-export const PROGRESS_FILE = path.join(DSH_HOME, 'dsh-progress.json')
-export const PROGRESS_DIR = path.join(DSH_HOME, 'dsh-progress')
+export const PROGRESS_DATA_DIR = path.join(DSH_HOME, 'dsh-progress')
+export const PROGRESS_DIR = PROGRESS_DATA_DIR
+/** 旧版根级单文件:只读回退来源,首次读到即复制到新根。 */
+export const LEGACY_PROGRESS_FILE = path.join(DSH_HOME, 'dsh-progress.json')
+export const LEGACY_STATS_FILE = path.join(DSH_HOME, 'dsh-progress-stats.json')
+export const PROGRESS_FILE = path.join(PROGRESS_DATA_DIR, 'progress.json')
 export const PROGRESS_DIR_KEEP_MS = 24 * 60 * 60 * 1000
-export const STATS_FILE = path.join(DSH_HOME, 'dsh-progress-stats.json')
+export const STATS_FILE = path.join(PROGRESS_DATA_DIR, 'stats.json')
 export const STATS_MAX = 400
+/** 本插件自有文件(不是鲸程会话上报),目录扫描/清理必须跳过。 */
+export const RESERVED_PROGRESS_FILES = new Set(['board.json', 'progress.json', 'stats.json'])
+
+/** 旧根单文件存在而新根文件不存在时,一次性复制到新根(不改旧文件)。 */
+export function promoteLegacyFile(next: string, legacy: string): void {
+  try {
+    if (fs.existsSync(next) || !fs.existsSync(legacy)) return
+    fs.mkdirSync(path.dirname(next), { recursive: true })
+    fs.copyFileSync(legacy, next)
+  } catch (_err) {}
+}
 export const IDLE_END_MS = 10 * 60 * 1000 // 兜底：turn 打开但 10 分钟无活动视为卡死结束
 export const FILE_STALE_MS = 2 * 60 * 1000 // 上报/板数据 2 分钟未更新视为陈旧
 export const SWEEP_MS = 4000
@@ -180,7 +195,7 @@ export function readFileTasks(activeSids: any) {
   const active = activeSids instanceof Set ? activeSids : new Set()
   let names: any[]
   try {
-    names = fs.readdirSync(PROGRESS_DIR).filter((n) => n.endsWith('.json'))
+    names = fs.readdirSync(PROGRESS_DIR).filter((n) => n.endsWith('.json') && !RESERVED_PROGRESS_FILES.has(n))
   } catch (_err) {
     names = []
   }
@@ -206,6 +221,7 @@ export function readFileTasks(activeSids: any) {
       lastGoodByKey.delete(full)
     } catch (_err) {}
   }
+  promoteLegacyFile(PROGRESS_FILE, LEGACY_PROGRESS_FILE)
   const legacy = parseProgressFile(PROGRESS_FILE, PROGRESS_FILE)
   if (legacy) out.push({ ...legacy, reportId: legacy.session ? String(legacy.session) : 'legacy', source: 'legacy' })
   return out
@@ -302,6 +318,7 @@ export let statsLastWrite = 0
 export function loadStats() {
   if (statsCache) return statsCache
   try {
+    promoteLegacyFile(STATS_FILE, LEGACY_STATS_FILE)
     const p = JSON.parse(fs.readFileSync(STATS_FILE, 'utf8'))
     statsCache = p && Array.isArray(p.samples)
       ? p.samples.filter((x: any) => x && isFinite(x.s) && isFinite(x.r)).slice(-STATS_MAX)
@@ -345,6 +362,7 @@ export function flushStats() {
   statsLastWrite = now
   statsDirty = false
   try {
+    fs.mkdirSync(PROGRESS_DATA_DIR, { recursive: true })
     const tmp = STATS_FILE + '.tmp'
     fs.writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: now, samples: statsCache }))
     fs.renameSync(tmp, STATS_FILE)

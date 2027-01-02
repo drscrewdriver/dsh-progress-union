@@ -11,11 +11,12 @@ import test from 'node:test'
 
 const HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'union-stats-'))
 process.env.DSH_HOME = HOME
-const STATS = path.join(HOME, 'dsh-progress-stats.json')
+const LEGACY_STATS = path.join(HOME, 'dsh-progress-stats.json')
+const STATS = path.join(HOME, 'dsh-progress', 'stats.json')
 
 // 鲸程原样写出的文件：s=第几步，r=当时离任务结束还剩几秒。
 const LEGACY = Array.from({ length: 25 }, (_, i) => ({ s: 1, r: 60 + i * 10 }))
-fs.writeFileSync(STATS, JSON.stringify({ version: 1, updatedAt: 1000, samples: LEGACY }))
+fs.writeFileSync(LEGACY_STATS, JSON.stringify({ version: 1, updatedAt: 1000, samples: LEGACY }))
 
 const { SESSION, createHarness, jsonReq, callRoute, withClock } = await import('./harness.mjs')
 
@@ -45,9 +46,9 @@ test('既有样本被读取成本机学习档，且新样本追加回写不损�
     assert.deepEqual(saved.samples.at(-1), { s: 1, r: 30 }, '新样本追加在尾部')
     assert.equal(saved.samples.length, LEGACY.length + 1)
 
-    // 不迁移：DSH_HOME 里没有第二份 stats 文件
-    const extra = fs.readdirSync(HOME).filter((f) => /progress.*stats/.test(f) && f !== path.basename(STATS))
-    assert.deepEqual(extra, [], '没有生成迁移副本')
+    // 旧根文件保留不动；新样本只写新根 dsh-progress/stats.json
+    const legacy = JSON.parse(fs.readFileSync(LEGACY_STATS, 'utf8'))
+    assert.deepEqual(legacy.samples, LEGACY, 'legacy root file is left untouched')
   } finally {
     clock.restore()
   }

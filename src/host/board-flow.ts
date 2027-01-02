@@ -27,13 +27,15 @@ import {
   newGoalId,
   ensureItemKeys,
   mergeArchiveIntoState,
-  sessionKey,
   resolveGoalMaxRounds,
   type Loose,
 } from './board.js'
 import { createTodoMirror, todoMirrorOf, mirrorComplete, todoItemsToBoardChanges } from './todo.js'
 import { GOAL_PHASES } from './goal.js'
-import { isObject, clone } from './util.js'
+import { isObject } from './util.js'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 
 /** 外部量：apply() 闭包里的既有绑定（构造期只读，运行期由箭头延迟解析）。 */
 export interface BoardFlowDeps {
@@ -145,7 +147,7 @@ export interface BoardFlow {
 
 export async function createBoardFlow(deps: BoardFlowDeps): Promise<BoardFlow> {
   const {
-    cfg, now, storage, states, pendingArchiveHint,
+    cfg, now, states, pendingArchiveHint,
     archiveHeadCache, archiveMemoOf, loadLatestArchive, maybeEchoBack,
     maybeNotifyMajorChange, notifyAnchor, scheduleArchive, enforceGoalComplete,
     liveAssistant, assistantReady, obsErrorOfLive, assistantRegistration, obsOf,
@@ -155,10 +157,10 @@ export async function createBoardFlow(deps: BoardFlowDeps): Promise<BoardFlow> {
     llm, UNIT_NAME, TODO_RECONCILE_SYSTEM, normalizeStatus,
   } = deps
 
-  // —— 本模块私有的可变闭包量（原 index.ts 的 let unit / storageError / writeChain）——
-  let unit: any
+  // —— 本模块私有的可变闭包量 ——
   let storageError = ''
   let writeChain: Promise<unknown> = Promise.resolve()
+  let fileStoreReady = false
 
 // ==========================================================================
 // A. board 核心（fork 语义原样：revision / 409 / 全成全败 / ack / userChanges）
@@ -175,37 +177,52 @@ function setEnabled(sessionId: any, enabled: any) {
   void persist(sessionId)
 }
 
-if (storage) {
-  try {
-    const backendName = storage.backend.names().find((name: any) => {
-      try {
-        return Boolean(storage.backend.get(name).kv)
-      } catch (_error) {
-        return false
+// 板状态落 $DSH_HOME/dsh-progress/board.json（插件自有文件），首次启动时从旧宿主 KV
+// 目录（$DSH_HOME/storages/<UNIT_NAME>/sessions/*.json）一次性迁入并留迁移标记。
+const boardDataDir = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'dsh-progress')
+const boardFile = path.join(boardDataDir, 'board.json')
+const legacyKvDir = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'storages', UNIT_NAME)
+
+function writeBoardFileSync(): void {
+  fs.mkdirSync(boardDataDir, { recursive: true })
+  const payload = { version: 1, updatedAt: now(), states: Object.fromEntries(states) }
+  const tmp = `${boardFile}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmp, JSON.stringify(payload), 'utf8')
+  fs.renameSync(tmp, boardFile)
+}
+
+function adoptRecord(record: any): boolean {
+  if (!isObject(record) || typeof record.sessionId !== 'string' || !Array.isArray(record.items)) return false
+  states.set(record.sessionId, record)
+  return true
+}
+
+try {
+  if (fs.existsSync(boardFile)) {
+    const parsed = JSON.parse(fs.readFileSync(boardFile, 'utf8'))
+    const map = isObject(parsed) && isObject(parsed.states) ? parsed.states : {}
+    for (const record of Object.values(map) as any[]) adoptRecord(record)
+  } else if (fs.existsSync(legacyKvDir)) {
+    let migrated = 0
+    const sessionsDir = path.join(legacyKvDir, 'sessions')
+    try {
+      for (const name of fs.readdirSync(sessionsDir)) {
+        if (!name.endsWith('.json')) continue
+        try {
+          const stored = JSON.parse(fs.readFileSync(path.join(sessionsDir, name), 'utf8'))
+          const record = isObject(stored) && isObject(stored.record) ? stored.record : stored
+          if (adoptRecord(record)) migrated += 1
+        } catch (_err) { /* skip one unreadable record, migrate the rest */ }
       }
-    })
-    if (backendName) {
-      unit = await storage.backend.get(backendName).kv.open({
-        name: UNIT_NAME,
-        version: 1,
-        tables: ['sessions'],
-        hasGlobal: false,
-        layout: 'per-record',
-      })
-      const all = await unit.loadAll()
-      for (const stored of Object.values(all.tables.sessions || {}) as any[]) {
-        const record = isObject(stored) && isObject(stored.record) ? stored.record : stored
-        if (!isObject(record) || typeof record.sessionId !== 'string' || !Array.isArray(record.items)) continue
-        states.set(record.sessionId, record)
-      }
-    } else {
-      storageError = '没有可用的 KV 存储后端，进度只保存在内存中。'
+    } catch (_err) {}
+    if (migrated > 0) {
+      writeBoardFileSync()
+      try { fs.writeFileSync(path.join(boardDataDir, '.migrated-from-kv'), legacyKvDir + '\n', 'utf8') } catch (_err) {}
     }
-  } catch (error) {
-    storageError = `进度存储初始化失败，进度只保存在内存中：${error instanceof Error ? error.message : String(error)}`
   }
-} else {
-  storageError = 'storage 服务不可用，进度只保存在内存中。'
+  fileStoreReady = true
+} catch (error) {
+  storageError = `进度存储初始化失败，进度只保存在内存中：${error instanceof Error ? error.message : String(error)}`
 }
 
 function ensureState(sessionId: any) {
@@ -266,11 +283,10 @@ function persist(sessionId: any) {
   if (current) {
     try { enforceGoalComplete(current) } catch (_err) {}
   }
-  if (!unit) return writeChain
-  const snapshot = clone(states.get(sessionId))
+  if (!fileStoreReady) return writeChain
   writeChain = writeChain
     .then(async () => {
-      await unit.putRecord('sessions', sessionKey(sessionId), snapshot)
+      writeBoardFileSync()
       if (storageError.startsWith('进度保存失败')) storageError = ''
     })
     .catch((error) => {
@@ -600,7 +616,7 @@ function publicSnapshot(state: any) {
     enabled: state.enabled === true,
     pendingUserChanges: state.userChanges.filter((change: any) => change.revision > state.agentSeenRevision).length,
     updatedAt: state.updatedAt,
-    persistent: Boolean(unit) && !storageError.includes('失败'),
+    persistent: fileStoreReady && !storageError.includes('失败'),
     storageError: storageError || null,
     // v0.6.2：恢复来源（null=自建板）；面板据此区分「接续板」与「新板」
     restoredFrom: isObject(state.restoredFrom) ? { ...state.restoredFrom } : null,
@@ -712,13 +728,13 @@ const { findItem, adoptRequestedId, applyOneChange, applyChanges, undoBatch } = 
 
 
   function isPersistent(): boolean {
-    return Boolean(unit) && !storageError.includes('失败')
+    return fileStoreReady && !storageError.includes('失败')
   }
   function storageErrorOf(): string {
     return storageError
   }
   function closeStorage(): void {
-    if (unit) unit.close().catch(() => {})
+    // 文件存储无常驻句柄；写链在各自的 persist() 调用内完成刷新。
   }
 
   return {

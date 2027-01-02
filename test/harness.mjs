@@ -2,7 +2,11 @@
  * 共享 mock 基座：纯内存 services 驱动 apply()，不起真宿主。
  * 形状对齐 l3j3y3/dsh-progress-board test/host.test.mjs 的 createHarness。
  */
+import './setup-env.mjs'
 import { apply } from '../index.js'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 
 export const SESSION = 'session-union-test'
 
@@ -11,8 +15,49 @@ export function fullDetail(config = {}) {
   return { ...config, observer: { detail: 'full', ...(config.observer || {}) } }
 }
 
+function boardPath() {
+  const home = process.env.DSH_HOME || join(homedir(), '.dsh')
+  const dir = join(home, 'dsh-progress')
+  return { dir, file: join(dir, 'board.json') }
+}
+
+function seedStates(seed) {
+  const states = {}
+  for (const stored of Object.values(seed || {})) {
+    const record = stored && typeof stored === 'object' && stored.record && typeof stored.record === 'object' ? stored.record : stored
+    if (!record || typeof record !== 'object' || typeof record.sessionId !== 'string' || !Array.isArray(record.items)) continue
+    states[record.sessionId] = record
+  }
+  return states
+}
+
+/** Live view of board.json keyed like the old host-KV records (base64url session id). */
+function recordsView(file) {
+  const byKey = () => {
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      const states = parsed && typeof parsed === 'object' && parsed.states && typeof parsed.states === 'object' ? parsed.states : {}
+      return Object.fromEntries(Object.entries(states).map(([sid, rec]) => [Buffer.from(sid, 'utf8').toString('base64url'), rec]))
+    } catch { return {} }
+  }
+  return new Proxy({}, {
+    get(_t, prop) { return typeof prop === 'string' ? byKey()[prop] : undefined },
+    has(_t, prop) { return typeof prop === 'string' && prop in byKey() },
+    ownKeys() { return Object.keys(byKey()) },
+    getOwnPropertyDescriptor(_t, prop) {
+      const value = typeof prop === 'string' ? byKey()[prop] : undefined
+      return value === undefined ? undefined : { value, enumerable: true, configurable: true, writable: false }
+    },
+  })
+}
+
 export function createHarness({ seed = {}, config = {}, withProjection = true, withProvide = true, storageless = false, llm = undefined, settings = undefined, cwd = '', services = {}, sessionTitle = undefined, delegationDepth = 0, sessionId = SESSION } = {}) {
-  const records = { ...seed }
+  const { dir: boardDir, file: boardFile } = boardPath()
+  const seededStates = seedStates(seed)
+  mkdirSync(boardDir, { recursive: true })
+  try { rmSync(boardFile, { force: true }) } catch {}
+  writeFileSync(boardFile, JSON.stringify({ version: 1, updatedAt: Date.now(), states: seededStates }), 'utf8')
+  const records = recordsView(boardFile)
   const routes = new Map()
   const toolMap = new Map()
   const commandMap = new Map()

@@ -1,7 +1,7 @@
 # @bdd-source: src/host/bindings.ts
 # @bdd-anchor: BindingsDeps
 # @bdd-anchor: registerBindings
-# @bdd-hash: 7f96cd0237af
+# @bdd-hash: e9a81f505849
 
 Feature: host/bindings
   作为本仓维护者
